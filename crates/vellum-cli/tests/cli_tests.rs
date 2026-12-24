@@ -54,26 +54,40 @@ fn cli_inspect_paginate_search_and_bench_json_roundtrip() {
     let epub_str = epub_path.to_str().unwrap();
     let db_str = db_path.to_str().unwrap();
 
-    // 1. inspect --json
+    // 1. inspect --json (must be byte-for-byte deterministic)
     let out = Command::new(cli_bin())
         .args(["inspect", epub_str, "--json"])
         .output()
         .expect("inspect");
     assert_eq!(out.status.code(), Some(0));
+    let out_repeat = Command::new(cli_bin())
+        .args(["inspect", epub_str, "--json"])
+        .output()
+        .expect("inspect repeat");
+    assert_eq!(out_repeat.status.code(), Some(0));
+    assert_eq!(out.stdout, out_repeat.stdout);
     let inspected: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("valid inspect json");
     assert!(inspected["spine_count"].as_u64().unwrap_or(0) >= 2);
-    assert!(inspected["open_ms"].as_f64().is_some());
+    assert!(inspected.get("open_ms").is_none());
 
-    // 2. paginate --json --page 0
+    // 2. paginate --json --page 0 (must be byte-for-byte deterministic and expose page text)
     let out = Command::new(cli_bin())
         .args(["paginate", epub_str, "--chapter", "0", "--page", "0", "--json"])
         .output()
         .expect("paginate");
     assert_eq!(out.status.code(), Some(0));
+    let out_repeat = Command::new(cli_bin())
+        .args(["paginate", epub_str, "--chapter", "0", "--page", "0", "--json"])
+        .output()
+        .expect("paginate repeat");
+    assert_eq!(out_repeat.status.code(), Some(0));
+    assert_eq!(out.stdout, out_repeat.stdout);
     let paginated: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("valid paginate json");
     assert!(paginated["page_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(paginated.get("layout_ms").is_none());
+    assert!(paginated["pages"][0]["text"].as_str().is_some());
     assert!(paginated["selected_page"]["items"].is_array());
 
     // 3. search --db --json (first run indexes, second run reuses persisted index)

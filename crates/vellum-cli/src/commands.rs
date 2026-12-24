@@ -50,7 +50,6 @@ pub fn run_inspect(args: &InspectArgs) -> Result<CmdOutcome, String> {
             "cover_href": meta.cover_href,
             "spine_count": summary.chapter_count,
             "toc_count": toc_count,
-            "open_ms": round3(open_ms),
             "toc": summary.toc,
         });
         println!(
@@ -133,12 +132,25 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
     };
 
     if args.json {
+        let pages_json: Vec<serde_json::Value> = layout
+            .pages
+            .iter()
+            .map(|p| {
+                json!({
+                    "page_index": p.page_index,
+                    "item_count": p.item_count,
+                    "char_offset_start": p.char_offset_start,
+                    "char_offset_end": p.char_offset_end,
+                    "text": p.text_preview,
+                    "text_preview": p.text_preview,
+                })
+            })
+            .collect();
         let out = json!({
             "path": args.epub_path,
             "chapter": layout.chapter_index,
             "chapter_title": layout.chapter_title,
             "page_count": layout.page_count,
-            "layout_ms": round3(layout_ms),
             "viewport": {
                 "width": viewport.width,
                 "height": viewport.height,
@@ -146,7 +158,7 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
                 "font_size": viewport.base_font_size,
                 "line_height": viewport.line_height,
             },
-            "pages": layout.pages,
+            "pages": pages_json,
             "selected_page": selected_page,
         });
         println!(
