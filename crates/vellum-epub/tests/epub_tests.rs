@@ -465,7 +465,10 @@ fn stress_epub_determinism_sentinels_and_lazy_open_performance() {
 
     // 2. Full-scale 100-chapter x 10,000-word (~1M words / ~3,000 pages) stress EPUB
     let full_cfg = StressConfig::default();
-    let tmp_path = std::env::temp_dir().join("vellum_m1_stress_test.epub");
+    let tmp_path = std::env::temp_dir().join(format!(
+        "vellum_m1_stress_test_{}.epub",
+        std::process::id()
+    ));
     write_stress_epub(&full_cfg, &tmp_path).expect("write stress epub");
 
     let t_open = Instant::now();
@@ -497,3 +500,191 @@ fn stress_epub_determinism_sentinels_and_lazy_open_performance() {
         "[stress 100ch x 10k words] open={open_ms:.2}ms, ch0(cold)={ch0_ms:.2}ms, ch49(warm)={ch49_ms:.2}ms"
     );
 }
+
+#[test]
+fn reader_style_font_size_scale_does_not_compound_across_dom_depth() {
+    let html = r#"<!DOCTYPE html>
+    <html><body>
+      <div><div><p id="nested"><span>Nested text</span></p></div></div>
+      <h1 id="title">Heading One</h1>
+      <p id="abs_px" style="font-size: 16px;">Absolute sixteen px</p>
+      <p id="rel_em" style="font-size: 1.2em;">Relative em</p>
+    </body></html>"#;
+
+    let reader_15 = ReaderStyle {
+        font_size_scale: 1.5,
+        ..ReaderStyle::default()
+    };
+    let doc = html_to_chapter_document(0, "scale.xhtml", html, &reader_15, |_| None);
+    assert_chapter_invariants(&doc);
+
+    let find_block = |id: &str| -> &Block {
+        doc.blocks
+            .iter()
+            .find(|b| b.id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing block #{id}"))
+    };
+
+    // body > div > div > p > span must stay at 1.5 (not compound to 1.5^depth == 4.0)
+    let nested = find_block("nested");
+    assert!(
+        (nested.style.font_size_em - 1.5).abs() < 1e-4,
+        "expected nested block font_size_em=1.5, got {}",
+        nested.style.font_size_em
+    );
+    match &nested.inlines[0] {
+        Inline::Text { style, .. } => {
+            assert!(
+                (style.font_size_em - 1.5).abs() < 1e-4,
+                "expected nested inline font_size_em=1.5, got {}",
+                style.font_size_em
+            );
+        }
+        other => panic!("expected Inline::Text, got {other:?}"),
+    }
+
+    // UA <h1> is 1.8 * 1.5 = 2.7
+    let title = find_block("title");
+    assert!(
+        (title.style.font_size_em - 2.7).abs() < 1e-4,
+        "expected h1 font_size_em=2.7, got {}",
+        title.style.font_size_em
+    );
+
+    // Absolute 16px = 1.0em * 1.5 = 1.5
+    let abs_px = find_block("abs_px");
+    assert!(
+        (abs_px.style.font_size_em - 1.5).abs() < 1e-4,
+        "expected 16px font_size_em=1.5, got {}",
+        abs_px.style.font_size_em
+    );
+
+    // Relative 1.2em on scaled parent (1.5) = 1.8
+    let rel_em = find_block("rel_em");
+    assert!(
+        (rel_em.style.font_size_em - 1.8).abs() < 1e-4,
+        "expected 1.2em font_size_em=1.8, got {}",
+        rel_em.style.font_size_em
+    );
+
+    // Downscaling (0.8) also must not compound across nesting depth
+    let reader_08 = ReaderStyle {
+        font_size_scale: 0.8,
+        ..ReaderStyle::default()
+    };
+    let doc_small = html_to_chapter_document(0, "scale.xhtml", html, &reader_08, |_| None);
+    let nested_small = doc_small
+        .blocks
+        .iter()
+        .find(|b| b.id.as_deref() == Some("nested"))
+        .unwrap();
+    assert!(
+        (nested_small.style.font_size_em - 0.8).abs() < 1e-4,
+        "expected nested block font_size_em=0.8, got {}",
+        nested_small.style.font_size_em
+    );
+}
+
+#[test]
+fn table_sections_with_display_none_are_stripped() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head><style>.gone { display: none; }</style></head>
+      <body>
+        <table>
+          <thead style="display: none"><tr><th>SECRET_THEAD_HIDDEN</th></tr></thead>
+          <tbody class="gone"><tr><td>SECRET_TBODY_HIDDEN</td></tr></tbody>
+          <tbody><tr><td>VISIBLE_CELL_CONTENT</td></tr></tbody>
+          <tfoot style="display: none"><tr><td>SECRET_TFOOT_HIDDEN</td></tr></tfoot>
+        </table>
+      </body>
+    </html>"#;
+
+    let doc = html_to_chapter_document(0, "table.xhtml", html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&doc);
+    assert!(!doc.plain_text.contains("SECRET_THEAD_HIDDEN"));
+    assert!(!doc.plain_text.contains("SECRET_TBODY_HIDDEN"));
+    assert!(!doc.plain_text.contains("SECRET_TFOOT_HIDDEN"));
+    assert!(doc.plain_text.contains("VISIBLE_CELL_CONTENT"));
+}
+
+#[test]
+fn container_rejects_percent_encoded_traversal_entry() {
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">id-1</dc:identifier>
+    <dc:title>Traversal Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+    let ch1 = br#"<html><body><p>Safe chapter</p></body></html>"#;
+
+    let bytes = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/ch1.xhtml", ch1),
+        ("%2e%2e/escape.xhtml", b"SECRET_ENCODED"),
+    ]);
+
+    let book = EpubBook::from_bytes(bytes).expect("valid book should open");
+    let err = book
+        .read_resource("%2e%2e/escape.xhtml")
+        .expect_err("percent-encoded traversal entry must be rejected");
+    assert!(
+        matches!(err, EpubError::InvalidPath(_)),
+        "expected InvalidPath, got {err:?}"
+    );
+}
+
+#[test]
+fn container_resolves_literal_percent_encoded_zip_entry_from_opf() {
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">id-2</dc:identifier>
+    <dc:title>Encoded Entry Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="chap%201%20%C3%A9.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+    let ch1 = "<html><body><h1>Café Chapter</h1><p>Loaded from literal percent-encoded entry.</p></body></html>".as_bytes();
+
+    let bytes = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/chap%201%20%C3%A9.xhtml", ch1),
+    ]);
+
+    let book = EpubBook::from_bytes(bytes).expect("book should open");
+    let doc = book
+        .load_chapter(0, &ReaderStyle::default())
+        .expect("literal percent-encoded ZIP entry should resolve cleanly");
+    assert_chapter_invariants(&doc);
+    assert!(doc.plain_text.contains("Café Chapter"));
+    assert!(doc
+        .plain_text
+        .contains("Loaded from literal percent-encoded entry."));
+}
+

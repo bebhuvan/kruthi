@@ -708,9 +708,21 @@ impl<'a> ExtractCtx<'a> {
                 continue;
             }
             match el.tag() {
-                "thead" => self.collect_table_rows(child_id, table_style, table_inline, true, out_rows),
-                "tbody" | "tfoot" => {
-                    self.collect_table_rows(child_id, table_style, table_inline, false, out_rows)
+                "thead" | "tbody" | "tfoot" => {
+                    let (sec_disp, sec_style, sec_inline) = self.cascade.compute_style(
+                        self.arena,
+                        child_id,
+                        table_style,
+                        table_inline,
+                        self.reader_style,
+                        false,
+                        self.scratch,
+                    );
+                    if sec_disp == Display::None {
+                        continue;
+                    }
+                    let is_thead = el.tag() == "thead";
+                    self.collect_table_rows(child_id, &sec_style, &sec_inline, is_thead, out_rows);
                 }
                 "tr" => {
                     let (tr_disp, tr_style, tr_inline) = self.cascade.compute_style(

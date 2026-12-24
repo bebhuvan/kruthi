@@ -37,8 +37,25 @@ impl<R: Read + Seek> EpubContainer<R> {
             if let Some(Ok(raw_name)) = archive.name_for_index(idx) {
                 if let Ok(norm) = normalize_archive_path(&raw_name) {
                     if !norm.is_empty() {
+                        let decoded_norm = if raw_name.contains('%') {
+                            match percent_decode(&raw_name).and_then(|d| normalize_archive_path(&d))
+                            {
+                                Ok(dn) => Some(dn),
+                                Err(_) => continue,
+                            }
+                        } else {
+                            None
+                        };
+
                         exact_index.entry(norm.clone()).or_insert(idx);
                         lower_index.entry(norm.to_lowercase()).or_insert(idx);
+
+                        if let Some(dn) = decoded_norm {
+                            if !dn.is_empty() && dn != norm {
+                                exact_index.entry(dn.clone()).or_insert(idx);
+                                lower_index.entry(dn.to_lowercase()).or_insert(idx);
+                            }
+                        }
                     }
                 }
             }
@@ -72,16 +89,19 @@ impl<R: Read + Seek> EpubContainer<R> {
     /// stripping and ASCII whitespace trimming). If absent, it is tolerated so long as
     /// `META-INF/container.xml` exists.
     pub fn validate_mimetype(&self) -> Result<(), EpubError> {
-        if let Ok(bytes) = self.read_bytes("mimetype") {
-            let stripped = strip_utf8_bom(&bytes);
-            let text = std::str::from_utf8(stripped).map_err(|source| EpubError::Utf8 {
-                path: "mimetype".to_string(),
-                source,
-            })?;
-            let trimmed = text.trim();
-            if trimmed != "application/epub+zip" {
-                return Err(EpubError::InvalidMimetype(trimmed.to_string()));
-            }
+        let bytes = match self.read_bytes("mimetype") {
+            Ok(bytes) => bytes,
+            Err(EpubError::MissingEntry(_)) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let stripped = strip_utf8_bom(&bytes);
+        let text = std::str::from_utf8(stripped).map_err(|source| EpubError::Utf8 {
+            path: "mimetype".to_string(),
+            source,
+        })?;
+        let trimmed = text.trim();
+        if trimmed != "application/epub+zip" {
+            return Err(EpubError::InvalidMimetype(trimmed.to_string()));
         }
         Ok(())
     }
@@ -125,6 +145,12 @@ impl<R: Read + Seek> EpubContainer<R> {
     /// Resolve a path to a ZIP entry index with exact -> case-insensitive -> percent-decoded fallback.
     fn resolve_entry_index(&self, path: &str) -> Result<usize, EpubError> {
         let norm = normalize_archive_path(path)?;
+        let decoded_norm = if path.contains('%') {
+            let decoded = percent_decode(&norm)?;
+            Some(normalize_archive_path(&decoded)?)
+        } else {
+            None
+        };
         if let Some(&idx) = self.exact_index.get(&norm) {
             return Ok(idx);
         }
@@ -133,13 +159,12 @@ impl<R: Read + Seek> EpubContainer<R> {
             return Ok(idx);
         }
         // Fallback: percent-decode if the caller passed a raw encoded path
-        if let Ok(decoded) = percent_decode(&norm) {
-            if decoded != norm {
-                let decoded_norm = normalize_archive_path(&decoded)?;
-                if let Some(&idx) = self.exact_index.get(&decoded_norm) {
+        if let Some(ref dn) = decoded_norm {
+            if dn != &norm {
+                if let Some(&idx) = self.exact_index.get(dn) {
                     return Ok(idx);
                 }
-                if let Some(&idx) = self.lower_index.get(&decoded_norm.to_lowercase()) {
+                if let Some(&idx) = self.lower_index.get(&dn.to_lowercase()) {
                     return Ok(idx);
                 }
             }

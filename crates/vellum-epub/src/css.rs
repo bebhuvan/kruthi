@@ -1230,7 +1230,7 @@ impl<'a> CascadeIndex<'a> {
         let mut display = default_display_for_tag(el.tag());
 
         // 2. Apply UA tag defaults
-        apply_ua_defaults(el.tag(), &mut block, &mut inline);
+        apply_ua_defaults(el.tag(), reader_style.font_size_scale, &mut block, &mut inline);
 
         // 3. Collect candidate rules from index
         scratch.clear();
@@ -1290,6 +1290,7 @@ impl<'a> CascadeIndex<'a> {
                 &decl.property,
                 parent_font_size,
                 parent_inline_font_size,
+                reader_style.font_size_scale,
                 &mut display,
                 &mut block,
                 &mut inline,
@@ -1297,8 +1298,8 @@ impl<'a> CascadeIndex<'a> {
         }
 
         // Clamp font sizes and line height to sane bounds
-        block.font_size_em = (block.font_size_em * reader_style.font_size_scale).clamp(0.4, 4.0);
-        inline.font_size_em = (inline.font_size_em * reader_style.font_size_scale).clamp(0.4, 4.0);
+        block.font_size_em = block.font_size_em.clamp(0.4, 4.0);
+        inline.font_size_em = inline.font_size_em.clamp(0.4, 4.0);
         block.line_height = block.line_height.clamp(1.0, 3.0);
         block.text_indent_em = block.text_indent_em.clamp(-4.0, 8.0);
         block.margin_top_em *= reader_style.margin_scale;
@@ -1341,7 +1342,10 @@ impl<'a> CascadeIndex<'a> {
 
 /// Construct the root `ComputedBlockStyle` seeded with `ReaderStyle` defaults.
 pub fn root_block_style(reader_style: &ReaderStyle) -> ComputedBlockStyle {
-    let mut style = ComputedBlockStyle::default();
+    let mut style = ComputedBlockStyle {
+        font_size_em: reader_style.font_size_scale.clamp(0.4, 4.0),
+        ..ComputedBlockStyle::default()
+    };
     if let Some(ref ff) = reader_style.font_family {
         style.font_family = ff.clone();
     }
@@ -1377,16 +1381,17 @@ fn default_display_for_tag(tag: &str) -> Display {
 
 fn apply_ua_defaults(
     tag: &str,
+    font_size_scale: f32,
     block: &mut ComputedBlockStyle,
     inline: &mut ComputedInlineStyle,
 ) {
     match tag {
-        "h1" => apply_heading_ua(block, inline, 1.8),
-        "h2" => apply_heading_ua(block, inline, 1.45),
-        "h3" => apply_heading_ua(block, inline, 1.25),
-        "h4" => apply_heading_ua(block, inline, 1.1),
-        "h5" => apply_heading_ua(block, inline, 1.0),
-        "h6" => apply_heading_ua(block, inline, 0.9),
+        "h1" => apply_heading_ua(block, inline, 1.8 * font_size_scale),
+        "h2" => apply_heading_ua(block, inline, 1.45 * font_size_scale),
+        "h3" => apply_heading_ua(block, inline, 1.25 * font_size_scale),
+        "h4" => apply_heading_ua(block, inline, 1.1 * font_size_scale),
+        "h5" => apply_heading_ua(block, inline, 1.0 * font_size_scale),
+        "h6" => apply_heading_ua(block, inline, 0.9 * font_size_scale),
         "p" => {
             block.margin_top_em = 0.0;
             block.margin_bottom_em = 0.6;
@@ -1403,12 +1408,12 @@ fn apply_ua_defaults(
         }
         "pre" => {
             block.font_family = FontFamily::Monospace;
-            block.font_size_em = 0.88;
+            block.font_size_em = 0.88 * font_size_scale;
             block.white_space = WhiteSpace::Pre;
             block.margin_top_em = 0.6;
             block.margin_bottom_em = 0.6;
             inline.font_family = FontFamily::Monospace;
-            inline.font_size_em = 0.88;
+            inline.font_size_em = 0.88 * font_size_scale;
             inline.is_code = true;
         }
         "ul" | "ol" => {
@@ -1479,6 +1484,7 @@ fn apply_property(
     prop: &Property,
     parent_font_size: f32,
     parent_inline_font_size: f32,
+    font_size_scale: f32,
     display: &mut Display,
     block: &mut ComputedBlockStyle,
     inline: &mut ComputedInlineStyle,
@@ -1487,11 +1493,11 @@ fn apply_property(
         Property::FontSize(fs) => {
             let resolve = |parent: f32| match *fs {
                 FontSizeValue::Em(v) => parent * v,
-                FontSizeValue::Rem(v) => v,
-                FontSizeValue::Px(v) => v / 16.0,
-                FontSizeValue::Pt(v) => v / 12.0,
+                FontSizeValue::Rem(v) => v * font_size_scale,
+                FontSizeValue::Px(v) => (v / 16.0) * font_size_scale,
+                FontSizeValue::Pt(v) => (v / 12.0) * font_size_scale,
                 FontSizeValue::Percent(v) => parent * v,
-                FontSizeValue::AbsoluteEm(v) => v,
+                FontSizeValue::AbsoluteEm(v) => v * font_size_scale,
                 FontSizeValue::Relative(factor) => parent * factor,
             };
             block.font_size_em = resolve(parent_font_size);
