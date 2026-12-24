@@ -11,6 +11,9 @@ use crate::error::EpubError;
 /// Cap pre-allocation from untrusted ZIP central directory size headers (16 MiB).
 const MAX_PREALLOC_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Maximum allowed decompressed size of a single ZIP archive entry (64 MiB).
+pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Lazy random-access EPUB container backed by a ZIP archive.
 ///
 /// Only the ZIP Central Directory is indexed on open; individual entries are
@@ -172,14 +175,21 @@ impl<R: Read + Seek> EpubContainer<R> {
         Err(EpubError::MissingEntry(norm))
     }
 
-    /// Decompress and return the raw bytes of an archive entry.
+    /// Decompress and return the raw bytes of an archive entry, bounded by [`MAX_ENTRY_BYTES`].
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, EpubError> {
         let idx = self.resolve_entry_index(path)?;
         let mut archive = self.archive.lock().map_err(|_| EpubError::LockPoisoned)?;
-        let mut entry = archive.by_index(idx)?;
+        let entry = archive.by_index(idx)?;
         let cap = entry.size().min(MAX_PREALLOC_BYTES) as usize;
         let mut buf = Vec::with_capacity(cap);
-        entry.read_to_end(&mut buf)?;
+        let mut limited = entry.take(MAX_ENTRY_BYTES + 1);
+        limited.read_to_end(&mut buf)?;
+        if buf.len() as u64 > MAX_ENTRY_BYTES {
+            return Err(EpubError::EntryTooLarge {
+                path: path.to_string(),
+                limit: MAX_ENTRY_BYTES,
+            });
+        }
         Ok(buf)
     }
 

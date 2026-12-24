@@ -1503,3 +1503,96 @@ fn regression_extreme_font_size_clamped_to_max_and_finite() {
     };
     assert_measurers_finite(&direct_spec);
 }
+
+#[test]
+fn adversarial_fuzzy_anchor_repetitive_text_bounded_latency() {
+    let text = "a".repeat(30_000);
+    let doc = make_doc(0, vec![para(&text, ComputedBlockStyle::default())]);
+
+    let mut exact = "a".repeat(80);
+    exact.push('b');
+    let anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 0,
+            href: Some(doc.href.clone()),
+            char_offset: 100,
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 0,
+            href: Some(doc.href.clone()),
+            char_offset: 181,
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: "aaaa".to_string(),
+            exact,
+            suffix: "aaaa".to_string(),
+        },
+    };
+
+    let t0 = Instant::now();
+    let res = resolve_anchor(&anchor, &doc);
+    let elapsed = t0.elapsed();
+
+    assert!(
+        elapsed.as_millis() < 250,
+        "repetitive-text fuzzy anchor resolution took {:?} (expected < 250ms)",
+        elapsed
+    );
+    match res {
+        AnchorResolution::Resolved {
+            tier, confidence, ..
+        } => {
+            assert_eq!(tier, ResolutionTier::Fuzzy);
+            assert!(
+                confidence >= 0.95,
+                "expected high similarity on 1-edit repetitive match, got {confidence}"
+            );
+        }
+        AnchorResolution::Unresolved => {
+            panic!("expected Fuzzy resolution on 1-edit repetitive match");
+        }
+    }
+}
+
+#[test]
+fn adversarial_deeply_nested_block_tree_layout_and_cfi_no_overflow() {
+    // Construct a 500-deep Block::Container chain directly (simulating an external BookSource).
+    let leaf_text = "Deeply nested leaf paragraph.";
+    let mut node = para(leaf_text, ComputedBlockStyle::default());
+    node.id = Some("deep-leaf".to_string());
+    for _ in 0..500 {
+        node = Block {
+            id: None,
+            kind: BlockKind::Container,
+            style: ComputedBlockStyle::default(),
+            inlines: Vec::new(),
+            children: vec![node],
+            char_offset: 0,
+            byte_offset: 0,
+            char_len: leaf_text.chars().count(),
+        };
+    }
+
+    let top_text = "Top-level sibling paragraph.";
+    let top_block = para(top_text, ComputedBlockStyle::default());
+    let doc = ChapterDocument {
+        spine_index: 0,
+        href: "deep.xhtml".to_string(),
+        title: None,
+        blocks: vec![top_block, node],
+        plain_text: format!("{top_text}\n{leaf_text}"),
+        total_chars: top_text.chars().count() + 1 + leaf_text.chars().count(),
+    };
+
+    // Layout must not overflow the stack and must still lay out top-level content cleanly.
+    let layout = layout_chapter(&doc, &Viewport::default(), &ProportionalMeasurer);
+    assert!(!layout.pages.is_empty());
+
+    // CFI generation & resolution must not overflow the stack.
+    let cfi = generate_cfi(&doc, 5);
+    assert!(cfi.starts_with("epubcfi("));
+    let _ = resolve_cfi("epubcfi(/6/2!/4/2[deep-leaf]/1:0)", &doc);
+}
+

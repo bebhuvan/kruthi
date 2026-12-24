@@ -688,3 +688,156 @@ fn container_resolves_literal_percent_encoded_zip_entry_from_opf() {
         .contains("Loaded from literal percent-encoded entry."));
 }
 
+#[test]
+fn adversarial_deeply_nested_html_and_spans_do_not_overflow_stack() {
+    // 1. <div> nested 3,000 times
+    let mut div_html = String::from("<!DOCTYPE html><html><body>");
+    for _ in 0..3_000 {
+        div_html.push_str("<div>");
+    }
+    div_html.push_str("<p>Deep div payload</p>");
+    for _ in 0..3_000 {
+        div_html.push_str("</div>");
+    }
+    div_html.push_str("</body></html>");
+
+    let div_doc = html_to_chapter_document(0, "divs.xhtml", &div_html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&div_doc);
+
+    // 2. <span> nested 10,000 times
+    let mut span_html = String::from("<!DOCTYPE html><html><body><p>Prefix ");
+    for _ in 0..10_000 {
+        span_html.push_str("<span>");
+    }
+    span_html.push_str("Deep span payload");
+    for _ in 0..10_000 {
+        span_html.push_str("</span>");
+    }
+    span_html.push_str("</p></body></html>");
+
+    let span_doc = html_to_chapter_document(0, "spans.xhtml", &span_html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&span_doc);
+    assert!(span_doc.plain_text.contains("Prefix"));
+
+    // 3. EPUB 3 Nav <ol><li> nested 3,000 times (with unclosed <meta> to exercise html5ever fallback)
+    let mut nav_html = String::from(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><nav epub:type=\"toc\">",
+    );
+    for i in 0..3_000 {
+        nav_html.push_str(&format!("<ol><li><a href=\"ch1.xhtml\">Level {i}</a>"));
+    }
+    for _ in 0..3_000 {
+        nav_html.push_str("</li></ol>");
+    }
+    nav_html.push_str("</nav></body></html>");
+
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">deep-nav</dc:identifier>
+    <dc:title>Deep Nav Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+    let ch1 = br#"<html><body><p>Chapter 1</p></body></html>"#;
+
+    let bytes = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav_html.as_bytes()),
+        ("OEBPS/ch1.xhtml", ch1),
+    ]);
+
+    let book = EpubBook::from_bytes(bytes).expect("deeply nested EPUB 3 Nav should open cleanly");
+    assert!(!book.toc().is_empty(), "top-level TOC entries should still parse");
+}
+
+#[test]
+fn adversarial_zip_bomb_entry_rejected_with_bounded_memory() {
+    use std::io::Write;
+    use vellum_epub::container::MAX_ENTRY_BYTES;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">zip-bomb</dc:identifier>
+    <dc:title>Zip Bomb Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut cursor);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        zw.start_file("mimetype", stored).unwrap();
+        zw.write_all(b"application/epub+zip").unwrap();
+        zw.start_file("META-INF/container.xml", deflated).unwrap();
+        zw.write_all(container_xml).unwrap();
+        zw.start_file("OEBPS/content.opf", deflated).unwrap();
+        zw.write_all(opf).unwrap();
+
+        // Write a tiny deflated chapter that expands to MAX_ENTRY_BYTES + 1 MiB.
+        zw.start_file("OEBPS/ch1.xhtml", deflated).unwrap();
+        zw.write_all(b"<html><body><p>").unwrap();
+        let chunk = vec![b' '; 1024 * 1024];
+        let target_chunks = (MAX_ENTRY_BYTES as usize / chunk.len()) + 1;
+        for _ in 0..target_chunks {
+            zw.write_all(&chunk).unwrap();
+        }
+        zw.write_all(b"</p></body></html>").unwrap();
+        zw.finish().unwrap();
+    }
+
+    let bytes = cursor.into_inner();
+    assert!(
+        bytes.len() < 1024 * 1024,
+        "compressed zip bomb fixture should be tiny (<1 MiB), got {} bytes",
+        bytes.len()
+    );
+
+    let book = EpubBook::from_bytes(bytes).expect("lazy open should succeed without reading bomb");
+    let err = book
+        .read_resource("OEBPS/ch1.xhtml")
+        .expect_err("oversized deflated entry must be rejected");
+    assert!(
+        matches!(err, EpubError::EntryTooLarge { limit, .. } if limit == MAX_ENTRY_BYTES),
+        "expected EntryTooLarge, got {err:?}"
+    );
+
+    let ch_err = book
+        .load_chapter(0, &ReaderStyle::default())
+        .expect_err("load_chapter must also reject oversized entry");
+    assert!(
+        matches!(ch_err, EpubError::EntryTooLarge { limit, .. } if limit == MAX_ENTRY_BYTES),
+        "expected EntryTooLarge from load_chapter, got {ch_err:?}"
+    );
+}
+
+

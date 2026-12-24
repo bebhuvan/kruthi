@@ -25,16 +25,19 @@ impl DomArena {
         &self.nodes[id]
     }
 
-    /// Collect all descendant text under `node_id` into `out`.
+    /// Collect all descendant text under `node_id` into `out` iteratively.
     pub fn collect_text(&self, node_id: NodeId, out: &mut String) {
-        match &self.nodes[node_id].kind {
-            NodeKind::Text(t) => out.push_str(t),
-            NodeKind::Document | NodeKind::Element(_) => {
-                for &child in &self.nodes[node_id].children {
-                    self.collect_text(child, out);
+        let mut stack = vec![node_id];
+        while let Some(id) = stack.pop() {
+            match &self.nodes[id].kind {
+                NodeKind::Text(t) => out.push_str(t),
+                NodeKind::Document | NodeKind::Element(_) => {
+                    for &child in self.nodes[id].children.iter().rev() {
+                        stack.push(child);
+                    }
                 }
+                NodeKind::Comment | NodeKind::Doctype => {}
             }
-            NodeKind::Comment | NodeKind::Doctype => {}
         }
     }
 }

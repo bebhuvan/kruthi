@@ -10,6 +10,9 @@ use crate::ir::{
     Inline, ReaderStyle, WhiteSpace,
 };
 
+/// Maximum DOM nesting depth traversed during HTML5-to-IR extraction.
+const MAX_DOM_DEPTH: usize = 256;
+
 /// Convert raw chapter HTML5/XHTML into a style-resolved [`ChapterDocument`] IR.
 ///
 /// `resolve_stylesheet` is called for each `<link rel="stylesheet" href="...">`
@@ -37,6 +40,7 @@ where
     collect_head_assets(
         &arena,
         arena.document,
+        0,
         &mut head_title,
         &mut linked_sheets,
         &mut inline_sheets,
@@ -98,7 +102,7 @@ where
         (root_block, root_inline)
     };
 
-    let blocks = ctx.extract_container_children(body_id, &body_block_style, &body_inline_style);
+    let blocks = ctx.extract_container_children(body_id, &body_block_style, &body_inline_style, 0);
     let first_heading = ctx.first_heading_title;
 
     let title = head_title
@@ -123,9 +127,11 @@ enum SheetRef {
     Inline(usize),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_head_assets<F>(
     arena: &DomArena,
     node_id: NodeId,
+    depth: usize,
     head_title: &mut Option<String>,
     linked: &mut Vec<Arc<Stylesheet>>,
     inline: &mut Vec<Stylesheet>,
@@ -134,6 +140,9 @@ fn collect_head_assets<F>(
 ) where
     F: FnMut(&str) -> Option<Arc<Stylesheet>>,
 {
+    if depth >= MAX_DOM_DEPTH {
+        return;
+    }
     if let NodeKind::Element(ref el) = arena.nodes[node_id].kind {
         match el.tag() {
             "title" if head_title.is_none() => {
@@ -180,6 +189,7 @@ fn collect_head_assets<F>(
         collect_head_assets(
             arena,
             child,
+            depth + 1,
             head_title,
             linked,
             inline,
@@ -189,15 +199,16 @@ fn collect_head_assets<F>(
     }
 }
 
-fn find_body(arena: &DomArena, node_id: NodeId) -> Option<NodeId> {
-    if let NodeKind::Element(ref el) = arena.nodes[node_id].kind {
-        if el.tag() == "body" {
-            return Some(node_id);
+fn find_body(arena: &DomArena, root: NodeId) -> Option<NodeId> {
+    let mut stack = vec![root];
+    while let Some(node_id) = stack.pop() {
+        if let NodeKind::Element(ref el) = arena.nodes[node_id].kind {
+            if el.tag() == "body" {
+                return Some(node_id);
+            }
         }
-    }
-    for &child in &arena.nodes[node_id].children {
-        if let Some(found) = find_body(arena, child) {
-            return Some(found);
+        for &child in arena.nodes[node_id].children.iter().rev() {
+            stack.push(child);
         }
     }
     None
@@ -272,7 +283,11 @@ impl<'a> ExtractCtx<'a> {
         parent_id: NodeId,
         parent_block: &ComputedBlockStyle,
         parent_inline: &ComputedInlineStyle,
+        depth: usize,
     ) -> Vec<Block> {
+        if depth >= MAX_DOM_DEPTH {
+            return Vec::new();
+        }
         let mut blocks = Vec::new();
         let mut pending_inlines: Vec<NodeId> = Vec::new();
 
@@ -292,8 +307,15 @@ impl<'a> ExtractCtx<'a> {
                             parent_block,
                             parent_inline,
                             &mut blocks,
+                            depth,
                         );
-                        self.extract_block_element(child_id, parent_block, parent_inline, &mut blocks);
+                        self.extract_block_element(
+                            child_id,
+                            parent_block,
+                            parent_inline,
+                            &mut blocks,
+                            depth + 1,
+                        );
                     } else {
                         pending_inlines.push(child_id);
                     }
@@ -306,6 +328,7 @@ impl<'a> ExtractCtx<'a> {
             parent_block,
             parent_inline,
             &mut blocks,
+            depth,
         );
 
         blocks
@@ -317,12 +340,14 @@ impl<'a> ExtractCtx<'a> {
         parent_block: &ComputedBlockStyle,
         parent_inline: &ComputedInlineStyle,
         out_blocks: &mut Vec<Block>,
+        depth: usize,
     ) {
-        if pending.is_empty() {
+        if pending.is_empty() || depth >= MAX_DOM_DEPTH {
+            pending.clear();
             return;
         }
         let nodes = std::mem::take(pending);
-        if !self.has_meaningful_inline_content(&nodes, parent_block.white_space) {
+        if !self.has_meaningful_inline_content(&nodes, parent_block.white_space, depth) {
             return;
         }
         self.builder.ensure_block_separator();
@@ -339,6 +364,7 @@ impl<'a> ExtractCtx<'a> {
                 None,
                 &mut state,
                 &mut inlines,
+                depth + 1,
             );
         }
 
@@ -357,7 +383,10 @@ impl<'a> ExtractCtx<'a> {
         }
     }
 
-    fn has_meaningful_inline_content(&self, nodes: &[NodeId], ws: WhiteSpace) -> bool {
+    fn has_meaningful_inline_content(&self, nodes: &[NodeId], ws: WhiteSpace, depth: usize) -> bool {
+        if depth >= MAX_DOM_DEPTH {
+            return false;
+        }
         for &nid in nodes {
             match &self.arena.nodes[nid].kind {
                 NodeKind::Text(t) => {
@@ -376,7 +405,11 @@ impl<'a> ExtractCtx<'a> {
                     if matches!(el.tag(), "img" | "br") {
                         return true;
                     }
-                    if self.has_meaningful_inline_content(&self.arena.nodes[nid].children, ws) {
+                    if self.has_meaningful_inline_content(
+                        &self.arena.nodes[nid].children,
+                        ws,
+                        depth + 1,
+                    ) {
                         return true;
                     }
                 }
@@ -392,7 +425,11 @@ impl<'a> ExtractCtx<'a> {
         parent_block: &ComputedBlockStyle,
         parent_inline: &ComputedInlineStyle,
         out_blocks: &mut Vec<Block>,
+        depth: usize,
     ) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         let NodeKind::Element(ref el) = self.arena.nodes[node_id].kind else {
             return;
         };
@@ -425,6 +462,7 @@ impl<'a> ExtractCtx<'a> {
                     style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
                 if self.first_heading_title.is_none() && (level == 1 || level == 2) {
                     if let Some(last) = out_blocks.last() {
@@ -451,6 +489,7 @@ impl<'a> ExtractCtx<'a> {
                     style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
             }
             "pre" => {
@@ -465,6 +504,7 @@ impl<'a> ExtractCtx<'a> {
                     pre_style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
             }
             "hr" => {
@@ -499,6 +539,7 @@ impl<'a> ExtractCtx<'a> {
                     style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
             }
             "ul" | "ol" => {
@@ -540,6 +581,7 @@ impl<'a> ExtractCtx<'a> {
                                 li_style,
                                 &li_inline,
                                 &mut item_blocks,
+                                depth + 1,
                             );
                         }
                     }
@@ -581,6 +623,7 @@ impl<'a> ExtractCtx<'a> {
                     style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
             }
             "figure" => {
@@ -591,6 +634,7 @@ impl<'a> ExtractCtx<'a> {
                     style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
             }
             "figcaption" => {
@@ -601,6 +645,7 @@ impl<'a> ExtractCtx<'a> {
                     style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
             }
             "aside" => {
@@ -612,13 +657,14 @@ impl<'a> ExtractCtx<'a> {
                     style,
                     &inline_style,
                     out_blocks,
+                    depth + 1,
                 );
             }
             "table" => {
                 let start_char = self.builder.char_count;
                 let start_byte = self.builder.buf.len();
                 let mut rows = Vec::new();
-                self.collect_table_rows(node_id, &style, &inline_style, false, &mut rows);
+                self.collect_table_rows(node_id, &style, &inline_style, false, &mut rows, depth + 1);
                 if !rows.is_empty() {
                     let first_char = rows[0].char_offset;
                     let first_byte = rows[0].byte_offset;
@@ -648,7 +694,8 @@ impl<'a> ExtractCtx<'a> {
             }
             _ => {
                 // Structural wrappers: div, section, article, main, header, footer, nav, etc.
-                let mut children = self.extract_container_children(node_id, &style, &inline_style);
+                let mut children =
+                    self.extract_container_children(node_id, &style, &inline_style, depth + 1);
                 let has_meaningful_box = elem_id.is_some()
                     || style.break_before != BreakBehavior::Auto
                     || style.break_after != BreakBehavior::Auto
@@ -704,7 +751,11 @@ impl<'a> ExtractCtx<'a> {
         table_inline: &ComputedInlineStyle,
         in_thead: bool,
         out_rows: &mut Vec<Block>,
+        depth: usize,
     ) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         for &child_id in &self.arena.nodes[node_id].children {
             let NodeKind::Element(ref el) = self.arena.nodes[child_id].kind else {
                 continue;
@@ -727,7 +778,14 @@ impl<'a> ExtractCtx<'a> {
                         continue;
                     }
                     let is_thead = el.tag() == "thead";
-                    self.collect_table_rows(child_id, &sec_style, &sec_inline, is_thead, out_rows);
+                    self.collect_table_rows(
+                        child_id,
+                        &sec_style,
+                        &sec_inline,
+                        is_thead,
+                        out_rows,
+                        depth + 1,
+                    );
                 }
                 "tr" => {
                     let (tr_disp, tr_style, tr_inline) = self.cascade.compute_style(
@@ -784,6 +842,7 @@ impl<'a> ExtractCtx<'a> {
                                     c_style,
                                     &c_inline,
                                     &mut cells,
+                                    depth + 1,
                                 );
                             }
                         }
@@ -811,6 +870,7 @@ impl<'a> ExtractCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn extract_nested_block(
         &mut self,
         node_id: NodeId,
@@ -819,7 +879,11 @@ impl<'a> ExtractCtx<'a> {
         style: ComputedBlockStyle,
         inline_style: &ComputedInlineStyle,
         out_blocks: &mut Vec<Block>,
+        depth: usize,
     ) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         let has_block_child = self.arena.nodes[node_id].children.iter().any(|&c| {
             matches!(
                 self.arena.nodes[c].kind,
@@ -830,7 +894,7 @@ impl<'a> ExtractCtx<'a> {
         if has_block_child {
             let start_char = self.builder.char_count;
             let start_byte = self.builder.buf.len();
-            let children = self.extract_container_children(node_id, &style, inline_style);
+            let children = self.extract_container_children(node_id, &style, inline_style, depth + 1);
             if !children.is_empty() {
                 let first_char = children[0].char_offset;
                 let first_byte = children[0].byte_offset;
@@ -858,10 +922,19 @@ impl<'a> ExtractCtx<'a> {
                 });
             }
         } else {
-            self.extract_leaf_text_block(node_id, elem_id, kind, style, inline_style, out_blocks);
+            self.extract_leaf_text_block(
+                node_id,
+                elem_id,
+                kind,
+                style,
+                inline_style,
+                out_blocks,
+                depth + 1,
+            );
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn extract_leaf_text_block(
         &mut self,
         node_id: NodeId,
@@ -870,7 +943,11 @@ impl<'a> ExtractCtx<'a> {
         style: ComputedBlockStyle,
         inline_style: &ComputedInlineStyle,
         out_blocks: &mut Vec<Block>,
+        depth: usize,
     ) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         self.builder.ensure_block_separator();
         let start_char = self.builder.char_count;
         let start_byte = self.builder.buf.len();
@@ -885,6 +962,7 @@ impl<'a> ExtractCtx<'a> {
                 None,
                 &mut state,
                 &mut inlines,
+                depth + 1,
             );
         }
 
@@ -912,7 +990,11 @@ impl<'a> ExtractCtx<'a> {
         current_link: Option<&str>,
         state: &mut InlineState,
         out_inlines: &mut Vec<Inline>,
+        depth: usize,
     ) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         match &self.arena.nodes[node_id].kind {
             NodeKind::Text(raw) => {
                 self.push_text_run(raw, parent_inline, current_link, state, out_inlines);
@@ -1006,6 +1088,7 @@ impl<'a> ExtractCtx<'a> {
                                 link_ref,
                                 state,
                                 out_inlines,
+                                depth + 1,
                             );
                         }
                         state.white_space = prev_ws;
@@ -1137,15 +1220,16 @@ impl<'a> ExtractCtx<'a> {
     }
 }
 
-fn find_svg_image(arena: &DomArena, node_id: NodeId) -> Option<&ElementData> {
-    if let NodeKind::Element(ref el) = arena.nodes[node_id].kind {
-        if el.tag() == "image" {
-            return Some(el);
+fn find_svg_image(arena: &DomArena, root: NodeId) -> Option<&ElementData> {
+    let mut stack = vec![root];
+    while let Some(node_id) = stack.pop() {
+        if let NodeKind::Element(ref el) = arena.nodes[node_id].kind {
+            if el.tag() == "image" {
+                return Some(el);
+            }
         }
-    }
-    for &c in &arena.nodes[node_id].children {
-        if let Some(found) = find_svg_image(arena, c) {
-            return Some(found);
+        for &c in arena.nodes[node_id].children.iter().rev() {
+            stack.push(c);
         }
     }
     None

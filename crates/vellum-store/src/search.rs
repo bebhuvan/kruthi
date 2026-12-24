@@ -141,13 +141,22 @@ pub fn chunk_plain_text(plain_text: &str, target_words: usize) -> Vec<TextChunk<
     chunks
 }
 
+/// Maximum number of unique terms emitted by [`escape_fts5_query`].
+///
+/// Bounding term count and deduplicating repeated tokens prevents quadratic FTS5
+/// query planning/execution DoS on adversarial inputs while preserving all
+/// legitimate user searches.
+pub const MAX_FTS5_QUERY_TERMS: usize = 64;
+
 /// Convert arbitrary user text into a guaranteed-valid FTS5 `MATCH` expression.
 ///
 /// Supports safe trailing `*` prefix matching (e.g. `archipel*` -> `"archipel"*`),
 /// quotes reserved FTS5 operators (`AND`, `OR`, `NOT`, `NEAR`) and punctuation,
-/// and returns `None` when no searchable alphanumeric terms exist.
+/// deduplicates repeated terms preserving first-seen order, caps the query at
+/// [`MAX_FTS5_QUERY_TERMS`] unique terms, and returns `None` when no searchable
+/// alphanumeric terms exist.
 pub fn escape_fts5_query(raw: &str) -> Option<String> {
-    let mut terms = Vec::new();
+    let mut terms: Vec<String> = Vec::new();
     for part in raw.split(|c: char| c.is_whitespace() || c == '"' || c == '\0') {
         if part.is_empty() {
             continue;
@@ -159,10 +168,16 @@ pub fn escape_fts5_query(raw: &str) -> Option<String> {
         if !core.chars().any(char::is_alphanumeric) {
             continue;
         }
-        if is_prefix {
-            terms.push(format!("\"{core}\"*"));
+        let formatted = if is_prefix {
+            format!("\"{core}\"*")
         } else {
-            terms.push(format!("\"{core}\""));
+            format!("\"{core}\"")
+        };
+        if !terms.contains(&formatted) {
+            terms.push(formatted);
+            if terms.len() >= MAX_FTS5_QUERY_TERMS {
+                break;
+            }
         }
     }
     if terms.is_empty() {

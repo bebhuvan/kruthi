@@ -974,22 +974,31 @@ impl VellumEngine {
             chapters.reverse();
         }
 
-        // Retrieve FTS5 search hits bounded to <= boundary chapter when spoiler-free.
+        // Retrieve FTS5 search hits. Under `StrictUpTo(pos)`, restrict FTS5 retrieval to
+        // strictly earlier chapters (`pos.chapter_index.checked_sub(1)`) because FTS5
+        // `snippet()` extracts a ~24-token window anywhere inside a ~750-word chunk while
+        // reporting the chunk's starting `char_offset`, which could otherwise leak unread
+        // text past `pos.char_offset` in the current chapter (whose read prefix
+        // `[0, pos.char_offset)` is already included directly in `chapters`).
         let mut ai_hits = Vec::new();
         if options.max_search_hits > 0 {
             if let Some(ref query) = options.search_query {
                 if !query.trim().is_empty() {
-                    let max_chapter = match policy {
-                        SpoilerPolicy::StrictUpTo(pos) => Some(pos.chapter_index),
-                        SpoilerPolicy::AllowFullBook => None,
+                    let search_max_chapter = match policy {
+                        SpoilerPolicy::StrictUpTo(pos) => {
+                            pos.chapter_index.checked_sub(1).map(Some)
+                        }
+                        SpoilerPolicy::AllowFullBook => Some(None),
                     };
-                    let hits = self.store.search(
-                        query,
-                        Some(book_id),
-                        max_chapter,
-                        options.max_search_hits,
-                    )?;
-                    ai_hits = hits.into_iter().map(search_hit_to_ai).collect();
+                    if let Some(max_chapter) = search_max_chapter {
+                        let hits = self.store.search(
+                            query,
+                            Some(book_id),
+                            max_chapter,
+                            options.max_search_hits,
+                        )?;
+                        ai_hits = hits.into_iter().map(search_hit_to_ai).collect();
+                    }
                 }
             }
         }
@@ -1019,7 +1028,16 @@ impl VellumEngine {
             .search_hits(ai_hits)
             .highlights(ai_highlights);
 
-        Ok(builder.build())
+        let mut built = builder.build();
+        if let SpoilerPolicy::StrictUpTo(pos) = policy {
+            if chapter_count > 0 {
+                let skipped_future =
+                    chapter_count.saturating_sub((pos.chapter_index as usize).saturating_add(1));
+                built.excluded_future_chapters =
+                    built.excluded_future_chapters.saturating_add(skipped_future);
+            }
+        }
+        Ok(built)
     }
 
     fn open_entry(&self, book_id: &str) -> Result<&OpenBookEntry, VellumError> {

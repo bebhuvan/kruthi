@@ -149,7 +149,7 @@ impl AiProvider for GeminiProvider {
 
     fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, AiError> {
         let raw_model = resolve_model(request, self.config.default_model.as_deref())?;
-        let model_id = raw_model.strip_prefix("models/").unwrap_or(raw_model);
+        let model_id = sanitize_gemini_model_id(raw_model)?;
         let body = self.serialize_generate_body(request)?;
 
         let req = HttpRequest {
@@ -191,7 +191,7 @@ impl AiProvider for GeminiProvider {
         on_event: &mut dyn FnMut(StreamEvent) -> ControlFlow<()>,
     ) -> Result<ChatResponse, AiError> {
         let raw_model = resolve_model(request, self.config.default_model.as_deref())?;
-        let model_id = raw_model.strip_prefix("models/").unwrap_or(raw_model);
+        let model_id = sanitize_gemini_model_id(raw_model)?;
         let body = self.serialize_generate_body(request)?;
 
         let req = HttpRequest {
@@ -402,3 +402,140 @@ impl From<GeminiUsageMetadata> for TokenUsage {
         }
     }
 }
+
+/// Validate and normalize a Gemini model ID before interpolating it into a URL path.
+///
+/// Strips an optional leading `"models/"` prefix, rejects empty IDs, and rejects path
+/// traversal (`..`, `/`, `\`), query/fragment/percent delimiters (`?`, `#`, `%`), and
+/// whitespace/control characters while preserving arbitrary valid custom model IDs.
+fn sanitize_gemini_model_id(raw_model: &str) -> Result<&str, AiError> {
+    let model_id = raw_model.strip_prefix("models/").unwrap_or(raw_model);
+    if model_id.is_empty()
+        || model_id.contains("..")
+        || model_id.chars().any(|c| {
+            matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_whitespace() || c.is_control()
+        })
+    {
+        return Err(AiError::InvalidConfig(format!(
+            "invalid Gemini model ID '{raw_model}': must be a non-empty single path segment without traversal, query/fragment delimiters, or whitespace"
+        )));
+    }
+    Ok(model_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::transport::HttpResponse;
+    use crate::types::{ChatMessage, ProviderConfig};
+
+    struct RecordingTransport {
+        calls: Arc<AtomicUsize>,
+        sse_mode: bool,
+    }
+
+    impl HttpTransport for RecordingTransport {
+        fn send(&self, req: HttpRequest) -> Result<HttpResponse, AiError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let body = if self.sse_mode || req.url.contains("alt=sse") {
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+                    .to_string()
+            } else {
+                "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}"
+                    .to_string()
+            };
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Box::new(Cursor::new(body.into_bytes())),
+            })
+        }
+    }
+
+    fn make_provider(calls: Arc<AtomicUsize>, sse_mode: bool) -> GeminiProvider {
+        let cfg = ProviderConfig {
+            kind: ProviderKind::Gemini,
+            api_key: Some("test-key".into()),
+            base_url: Some("https://generativelanguage.googleapis.com".into()),
+            default_model: None,
+            timeout_ms: 5_000,
+            extra_headers: Vec::new(),
+        };
+        GeminiProvider::new(cfg, Arc::new(RecordingTransport { calls, sse_mode }))
+    }
+
+    #[test]
+    fn adversarial_gemini_rejects_malicious_and_empty_model_ids() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = make_provider(calls.clone(), false);
+
+        let bad_models = [
+            "models/",
+            "../other",
+            "../../v1/other?key=evil#frag",
+            "gemini?key=x",
+            "gemini#frag",
+            "gemini%2Ffoo",
+            "gemini\\foo",
+            "gemini 2.5",
+            "gemini\n2.5",
+            "models/foo/bar",
+            "models/..",
+        ];
+
+        for bad in bad_models {
+            let req = ChatRequest::new(bad, vec![ChatMessage::user("hi")]);
+            let complete_err = provider
+                .complete(&req)
+                .expect_err("complete() must reject invalid model");
+            assert!(
+                matches!(complete_err, AiError::InvalidConfig(_)),
+                "expected InvalidConfig for complete('{bad}'), got {complete_err:?}"
+            );
+
+            let stream_err = provider
+                .stream(&req, &mut |_| ControlFlow::Continue(()))
+                .expect_err("stream() must reject invalid model");
+            assert!(
+                matches!(stream_err, AiError::InvalidConfig(_)),
+                "expected InvalidConfig for stream('{bad}'), got {stream_err:?}"
+            );
+        }
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "invalid model IDs must be rejected before any HTTP request is sent"
+        );
+    }
+
+    #[test]
+    fn gemini_accepts_valid_custom_and_prefixed_model_ids() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = make_provider(calls.clone(), false);
+
+        for good in [
+            "gemini-3.5-ultra-exp",
+            "models/gemini-2.5-pro",
+            "tuned-model_v1.2",
+        ] {
+            let req = ChatRequest::new(good, vec![ChatMessage::user("hi")]);
+            let resp = provider
+                .complete(&req)
+                .unwrap_or_else(|e| panic!("complete() should accept '{good}': {e}"));
+            assert_eq!(resp.content, "ok");
+
+            let stream_resp = provider
+                .stream(&req, &mut |_| ControlFlow::Continue(()))
+                .unwrap_or_else(|e| panic!("stream() should accept '{good}': {e}"));
+            assert_eq!(stream_resp.content, "ok");
+        }
+
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+    }
+}
+

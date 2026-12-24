@@ -179,48 +179,54 @@ pub fn generate_cfi(doc: &ChapterDocument, char_offset: usize) -> String {
     cfi
 }
 
+const MAX_BLOCK_DEPTH: usize = 128;
+
 fn find_block_path<'a>(
-    blocks: &'a [Block],
+    mut blocks: &'a [Block],
     target: usize,
     path: &mut Vec<(usize, Option<&'a str>)>,
 ) -> usize {
-    if blocks.is_empty() {
-        return 0;
-    }
-
-    // Prefer an exact containing block; if on a separator or past the end, pick the nearest preceding block.
-    let mut chosen_idx = 0_usize;
-    let mut found = false;
-
-    for (idx, b) in blocks.iter().enumerate() {
-        let end = b.char_offset + b.char_len;
-        if b.char_offset <= target && (target < end || (b.char_len == 0 && target == b.char_offset))
-        {
-            chosen_idx = idx;
-            found = true;
-            break;
+    for _ in 0..MAX_BLOCK_DEPTH {
+        if blocks.is_empty() {
+            return 0;
         }
-    }
 
-    if !found {
-        // Find last block whose start <= target.
+        // Prefer an exact containing block; if on a separator or past the end, pick the nearest preceding block.
+        let mut chosen_idx = 0_usize;
+        let mut found = false;
+
         for (idx, b) in blocks.iter().enumerate() {
-            if b.char_offset <= target {
+            let end = b.char_offset + b.char_len;
+            if b.char_offset <= target
+                && (target < end || (b.char_len == 0 && target == b.char_offset))
+            {
                 chosen_idx = idx;
-            } else {
+                found = true;
                 break;
             }
         }
-    }
 
-    let block = &blocks[chosen_idx];
-    path.push((chosen_idx, block.id.as_deref()));
+        if !found {
+            // Find last block whose start <= target.
+            for (idx, b) in blocks.iter().enumerate() {
+                if b.char_offset <= target {
+                    chosen_idx = idx;
+                } else {
+                    break;
+                }
+            }
+        }
 
-    if !block.children.is_empty() {
-        find_block_path(&block.children, target, path)
-    } else {
-        target.saturating_sub(block.char_offset).min(block.char_len)
+        let block = &blocks[chosen_idx];
+        path.push((chosen_idx, block.id.as_deref()));
+
+        if !block.children.is_empty() {
+            blocks = &block.children;
+        } else {
+            return target.saturating_sub(block.char_offset).min(block.char_len);
+        }
     }
+    0
 }
 
 /// Parse a raw `/step[id]` sequence, returning `(step_number, optional_id)` pairs.
@@ -485,12 +491,15 @@ pub fn resolve_parsed_cfi(parsed: &ParsedCfi, doc: &ChapterDocument) -> Option<u
 }
 
 fn find_block_by_id_dfs<'a>(blocks: &'a [Block], target_id: &str) -> Option<&'a Block> {
-    for b in blocks {
+    let mut stack: Vec<(&'a Block, usize)> = blocks.iter().rev().map(|b| (b, 0)).collect();
+    while let Some((b, depth)) = stack.pop() {
         if b.id.as_deref() == Some(target_id) {
             return Some(b);
         }
-        if let Some(hit) = find_block_by_id_dfs(&b.children, target_id) {
-            return Some(hit);
+        if depth + 1 < MAX_BLOCK_DEPTH {
+            for child in b.children.iter().rev() {
+                stack.push((child, depth + 1));
+            }
         }
     }
     None
@@ -921,6 +930,9 @@ fn resolve_tier4_fuzzy(
     }
 
     // Stage 4b: Trigram-filtered banded Levenshtein for typos / minor edits.
+    const MAX_OFFSETS_PER_TRIGRAM: usize = 4;
+    const MAX_FUZZY_CANDIDATES: usize = 64;
+
     let q_len = exact_norm.chars.len();
     let d_len = doc_norm.chars.len();
     if q_len < 4 || d_len < 3 {
@@ -930,13 +942,23 @@ fn resolve_tier4_fuzzy(
     let max_edits = (q_len / 4).clamp(1, 16);
 
     // Collect candidate start positions in doc_norm.chars using trigrams from exact_norm.
+    // Cap offsets per trigram so highly repetitive quotes/documents cannot explode candidate counts.
     let mut query_trigrams: HashMap<[char; 3], Vec<usize>> = HashMap::new();
     for i in 0..=q_len.saturating_sub(3) {
-        let tri = [exact_norm.chars[i], exact_norm.chars[i + 1], exact_norm.chars[i + 2]];
-        query_trigrams.entry(tri).or_default().push(i);
+        let tri = [
+            exact_norm.chars[i],
+            exact_norm.chars[i + 1],
+            exact_norm.chars[i + 2],
+        ];
+        let offsets = query_trigrams.entry(tri).or_default();
+        if offsets.len() < MAX_OFFSETS_PER_TRIGRAM {
+            offsets.push(i);
+        }
     }
 
-    let mut raw_candidates: Vec<usize> = Vec::new();
+    let stride = (max_edits / 2).max(1);
+    let num_buckets = (d_len / stride) + 1;
+    let mut bucket_hits: Vec<u32> = vec![0; num_buckets];
     for pos in 0..=d_len.saturating_sub(3) {
         let tri = [
             doc_norm.chars[pos],
@@ -945,37 +967,56 @@ fn resolve_tier4_fuzzy(
         ];
         if let Some(offsets) = query_trigrams.get(&tri) {
             for &q_off in offsets {
-                raw_candidates.push(pos.saturating_sub(q_off));
+                let cand = pos.saturating_sub(q_off);
+                let b = cand / stride;
+                bucket_hits[b] = bucket_hits[b].saturating_add(1);
             }
         }
     }
 
-    // Also include a window around anchor.start.char_offset in case edits broke all trigrams on a short quote.
+    // Always include a window around anchor.start.char_offset in case edits broke all trigrams on a short quote.
     let approx_norm_pos = doc_norm
         .norm_to_orig
         .partition_point(|&o| o < anchor.start.char_offset)
         .min(d_len.saturating_sub(1));
-    raw_candidates.push(approx_norm_pos.saturating_sub(max_edits));
+    let approx_cand = approx_norm_pos.saturating_sub(max_edits);
 
-    raw_candidates.sort_unstable();
-    let mut candidates: Vec<usize> = Vec::new();
-    for c in raw_candidates {
-        if candidates
-            .last()
-            .is_none_or(|&prev| c.saturating_sub(prev) > max_edits.max(2) / 2)
-        {
-            candidates.push(c);
-        }
+    let mut ranked: Vec<(u32, usize, usize)> = bucket_hits
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, hits)| hits > 0)
+        .map(|(b, hits)| {
+            let cand = b * stride;
+            (hits, cand.abs_diff(approx_norm_pos), cand)
+        })
+        .collect();
+
+    // Rank by highest trigram hit frequency first, then proximity to approx_norm_pos.
+    if ranked.len() > MAX_FUZZY_CANDIDATES {
+        ranked.select_nth_unstable_by(MAX_FUZZY_CANDIDATES, |a, b| {
+            b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+        });
+        ranked.truncate(MAX_FUZZY_CANDIDATES);
     }
+
+    let mut candidates: Vec<usize> = ranked.into_iter().map(|(_, _, cand)| cand).collect();
+    candidates.push(approx_cand);
+    candidates.sort_unstable();
+    candidates.dedup();
 
     let mut best: Option<(usize, usize, f32, f32, usize)> = None; // (orig_s, orig_e, sim, ctx, dist)
     let mut dp_prev: Vec<usize> = Vec::new();
     let mut dp_curr: Vec<usize> = Vec::new();
+    let mut next_min_s = 0_usize;
 
     for cand_start in candidates {
-        // Test slight start shifts within [-max_edits..=max_edits] and window lengths around q_len.
-        let win_lo = cand_start.saturating_sub(max_edits);
+        // Test slight start shifts within [-max_edits..=max_edits], skipping already-scanned `s`.
+        let win_lo = cand_start.saturating_sub(max_edits).max(next_min_s);
         let win_hi = (cand_start + max_edits).min(d_len.saturating_sub(1));
+        if win_lo > win_hi {
+            continue;
+        }
+        next_min_s = win_hi + 1;
 
         for s in win_lo..=win_hi {
             let min_end = (s + q_len.saturating_sub(max_edits)).min(d_len);

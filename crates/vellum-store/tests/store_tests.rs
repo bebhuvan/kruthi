@@ -1342,3 +1342,67 @@ fn fts5_one_million_word_search_budget() {
         "spoiler-bounded search median {spoiler_median_ms:.3}ms exceeded budget {budget_ms}ms"
     );
 }
+
+#[test]
+fn adversarial_fts5_repeated_and_excessive_terms_deduped_and_capped() {
+    // 1. Repeated term deduplication preserves first-seen order
+    let repeated = "alpha ".repeat(1_000);
+    assert_eq!(escape_fts5_query(&repeated), Some("\"alpha\"".into()));
+    assert_eq!(
+        escape_fts5_query("beta alpha beta gamma alpha"),
+        Some("\"beta\" \"alpha\" \"gamma\"".into())
+    );
+
+    // 2. Excessive unique terms capped at MAX_FTS5_QUERY_TERMS
+    let many_unique: String = (0..500)
+        .map(|i| format!("term{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let escaped = escape_fts5_query(&many_unique).expect("non-empty escaped query");
+    let term_count = escaped.split_whitespace().count();
+    assert_eq!(term_count, vellum_store::MAX_FTS5_QUERY_TERMS);
+    assert!(escaped.starts_with("\"term0\""));
+    assert!(escaped.ends_with(&format!("\"term{}\"", vellum_store::MAX_FTS5_QUERY_TERMS - 1)));
+
+    // 3. Repeated-term search executes rapidly without quadratic blowup
+    let mut store = Store::open_in_memory_with_device_id("dev-dos").unwrap();
+    store
+        .upsert_book(&sample_book("b-dos", "FTS5 DoS Guard", 1_000))
+        .unwrap();
+    store
+        .index_book_chapters(
+            "b-dos",
+            &[SearchDocument {
+                chapter_index: 0,
+                title: Some("Ch 1".into()),
+                plain_text: "alpha beta gamma delta epsilon".into(),
+            }],
+        )
+        .unwrap();
+
+    let huge_repeated = "alpha ".repeat(5_000);
+    let t0 = Instant::now();
+    let hits = store
+        .search(&huge_repeated, Some("b-dos"), None, 10)
+        .expect("repeated-term search must succeed");
+    let elapsed = t0.elapsed();
+    assert_eq!(hits.len(), 1);
+    assert!(
+        elapsed.as_millis() < 100,
+        "repeated-term FTS5 search took {:?} (expected < 100ms)",
+        elapsed
+    );
+
+    let huge_prefix = "alpha* ".repeat(5_000);
+    let t1 = Instant::now();
+    let prefix_hits = store
+        .search(&huge_prefix, Some("b-dos"), None, 10)
+        .expect("repeated-prefix search must succeed");
+    assert_eq!(prefix_hits.len(), 1);
+    assert!(
+        t1.elapsed().as_millis() < 100,
+        "repeated-prefix FTS5 search took {:?}",
+        t1.elapsed()
+    );
+}
+

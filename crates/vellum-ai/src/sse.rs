@@ -24,6 +24,7 @@ pub struct SseEvent {
 pub struct SseReader<R: BufRead> {
     reader: R,
     line_buf: String,
+    first_line: bool,
 }
 
 impl<R: BufRead> SseReader<R> {
@@ -31,6 +32,7 @@ impl<R: BufRead> SseReader<R> {
         Self {
             reader,
             line_buf: String::with_capacity(512),
+            first_line: true,
         }
     }
 
@@ -58,6 +60,12 @@ impl<R: BufRead> SseReader<R> {
                 .strip_suffix('\n')
                 .unwrap_or(&self.line_buf);
             let line = line.strip_suffix('\r').unwrap_or(line);
+            let line = if self.first_line {
+                self.first_line = false;
+                line.strip_prefix('\u{feff}').unwrap_or(line)
+            } else {
+                line
+            };
 
             if line.is_empty() {
                 if has_data {
@@ -140,5 +148,24 @@ mod tests {
         let e = reader.next_event().unwrap().unwrap();
         // Per WHATWG spec, only a single space after ':' is stripped.
         assert_eq!(e.data, " two-spaces");
+    }
+
+    #[test]
+    fn adversarial_strips_leading_utf8_bom_on_first_line() {
+        let raw_data = "\u{feff}data: {\"hello\":1}\n\ndata: {\"hello\":2}\n\n";
+        let mut reader = SseReader::new(Cursor::new(raw_data.as_bytes()));
+        let e1 = reader.next_event().unwrap().expect("first event must not be dropped");
+        assert_eq!(e1.event, None);
+        assert_eq!(e1.data, "{\"hello\":1}");
+        let e2 = reader.next_event().unwrap().expect("second event");
+        assert_eq!(e2.data, "{\"hello\":2}");
+        assert_eq!(reader.next_event().unwrap(), None);
+
+        let raw_named = "\u{feff}event: content_block_delta\r\ndata: bom-named\r\n\r\n";
+        let mut reader2 = SseReader::new(Cursor::new(raw_named.as_bytes()));
+        let en = reader2.next_event().unwrap().expect("named event after BOM");
+        assert_eq!(en.event.as_deref(), Some("content_block_delta"));
+        assert_eq!(en.data, "bom-named");
+        assert_eq!(reader2.next_event().unwrap(), None);
     }
 }

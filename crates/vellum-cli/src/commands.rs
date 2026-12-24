@@ -422,7 +422,7 @@ pub fn run_bench(args: &BenchArgs) -> Result<CmdOutcome, String> {
     let _ = engine
         .paginate_chapter(&book_id, target_ch, viewport)
         .map_err(|e| e.to_string())?;
-    let turn_samples_count = (iterations * 10).max(100);
+    let turn_samples_count = iterations.saturating_mul(10).max(100);
     let mut turn_samples = Vec::with_capacity(turn_samples_count);
     let page_mod = target_ch_pages.max(1);
     for i in 0..turn_samples_count {

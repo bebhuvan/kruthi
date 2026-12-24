@@ -115,6 +115,9 @@ pub fn layout_chapter(
     layout_chapter_with_config(doc, viewport, measurer, &KnuthPlassConfig::default())
 }
 
+/// Maximum block nesting depth lowered during pagination (defense-in-depth).
+const MAX_BLOCK_DEPTH: usize = 128;
+
 /// Lay out and paginate `doc` into a deterministic [`ChapterLayout`] with custom [`KnuthPlassConfig`].
 pub fn layout_chapter_with_config(
     doc: &ChapterDocument,
@@ -132,6 +135,7 @@ pub fn layout_chapter_with_config(
         width: viewport.content_width(),
         bg: None,
         left_accent: None,
+        depth: 0,
     };
 
     let mut flow = Vec::with_capacity(doc.blocks.len() * 2);
@@ -191,6 +195,7 @@ struct BoxContext {
     width: f32,
     bg: Option<Color>,
     left_accent: Option<(f32, Color)>,
+    depth: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -425,6 +430,7 @@ fn inset_context(ctx: BoxContext, block: &Block, font_px: f32, viewport: &Viewpo
         width: (ctx.width - clamped_left - clamped_right).max(1.0),
         bg: block.style.background_color.or(ctx.bg),
         left_accent: ctx.left_accent,
+        depth: ctx.depth,
     }
 }
 
@@ -439,8 +445,15 @@ fn lower_blocks(
     arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
+    if ctx.depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    let child_ctx = BoxContext {
+        depth: ctx.depth + 1,
+        ..ctx
+    };
     for block in blocks {
-        lower_block(block, ctx, viewport, measurer, kp_config, scratch, arena, out);
+        lower_block(block, child_ctx, viewport, measurer, kp_config, scratch, arena, out);
     }
 }
 
@@ -455,6 +468,9 @@ fn lower_block(
     arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
+    if ctx.depth > MAX_BLOCK_DEPTH {
+        return;
+    }
     let font_px = block_font_px(&block.style, viewport);
     let v_cap = (viewport.content_height() * 4.0).max(4096.0);
     let margin_top = em_to_nonneg_px(block.style.margin_top_em, font_px, v_cap);
@@ -1170,6 +1186,7 @@ fn lower_table_row(
             width: cell_w,
             bg: cell.style.background_color,
             left_accent: None,
+            depth: inner.depth + 1,
         };
         let mut cell_flow = Vec::new();
         if !cell.children.is_empty() {

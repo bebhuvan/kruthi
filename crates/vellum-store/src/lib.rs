@@ -20,6 +20,7 @@ pub use models::{
 pub use schema::CURRENT_SCHEMA_VERSION;
 pub use search::{
     chunk_plain_text, escape_fts5_query, TextChunk, DEFAULT_CHUNK_TARGET_WORDS, MAX_CHUNK_CHARS,
+    MAX_FTS5_QUERY_TERMS,
 };
 pub use sync::{HlcClock, HlcTimestamp};
 

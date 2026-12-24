@@ -609,3 +609,97 @@ fn spoiler_free_ai_boundary_models_and_streaming_with_mock_server() {
         "allow_spoilers: true should include future chapter text"
     );
 }
+
+#[test]
+fn adversarial_same_chunk_fts5_spoiler_cannot_leak_and_future_chapters_counted() {
+    let read_prefix = "The evening fog settled gently over the quiet coastal harbor as the lighthouse keeper checked the brass lamp and logged the tide before sunset. Every boat was moored safely along the stone pier while the bell tolled softly.";
+    let cursor_offset = read_prefix.chars().count() as u32;
+    assert!(cursor_offset > 200);
+
+    let mut ch0_text = String::from(read_prefix);
+    ch0_text.push(' ');
+    for i in 0..80 {
+        ch0_text.push_str(&format!("unreadfiller{i} "));
+    }
+    ch0_text.push_str("Suddenly the UNREAD_SAME_CHUNK_SPOILER_CANARY is revealed in shocking detail!");
+
+    let source = CanaryBookSource {
+        meta: vellum_epub::Metadata {
+            title: "Same Chunk Canary".to_string(),
+            authors: vec!["Test Author".to_string()],
+            ..Default::default()
+        },
+        chapters: vec![
+            ("Chapter 1".to_string(), ch0_text),
+            ("Chapter 2".to_string(), "FUTURE_CH2_SECRET_TOKEN".to_string()),
+            ("Chapter 3".to_string(), "FUTURE_CH3_SECRET_TOKEN".to_string()),
+        ],
+    };
+
+    let mut engine = VellumEngine::open_in_memory().expect("engine");
+    engine
+        .open_book_source("same-chunk-book", Box::new(source))
+        .expect("open source");
+    engine
+        .index_book("same-chunk-book")
+        .expect("index book");
+    engine
+        .set_reading_progress("same-chunk-book", CoreLocator::new(0, cursor_offset), 0.1)
+        .expect("set reading progress");
+
+    let opts = AskBookOptions {
+        model: "test-model".to_string(),
+        search_query: Some("UNREAD_SAME_CHUNK_SPOILER_CANARY".to_string()),
+        max_search_hits: 5,
+        allow_spoilers: false,
+        ..Default::default()
+    };
+
+    let ctx = engine
+        .build_spoiler_free_context("same-chunk-book", &opts)
+        .expect("build_spoiler_free_context");
+
+    // 1. Same-chunk unread FTS5 hit must NOT leak into context_text or included_hits
+    assert_eq!(ctx.included_hits, 0, "same-chunk unread FTS5 hit must be excluded");
+    assert!(
+        !ctx.context_text.contains("UNREAD_SAME_CHUNK_SPOILER_CANARY"),
+        "same-chunk spoiler canary leaked into context_text: {}",
+        ctx.context_text
+    );
+    assert!(
+        !ctx.context_text.contains("unreadfiller"),
+        "unread filler text past cursor leaked into context_text: {}",
+        ctx.context_text
+    );
+    assert!(
+        ctx.context_text.contains("evening fog settled gently"),
+        "read prefix must still be present"
+    );
+
+    // 2. excluded_future_chapters must accurately report 2 skipped future chapters (Ch 1 & Ch 2)
+    assert_eq!(
+        ctx.excluded_future_chapters, 2,
+        "expected 2 excluded future chapters on 3-chapter book at chapter 0"
+    );
+
+    // 3. Advancing to chapter 1 should report 1 excluded future chapter and still allow FTS5 hits from chapter 0
+    engine
+        .set_reading_progress("same-chunk-book", CoreLocator::new(1, 0), 0.4)
+        .expect("advance progress");
+    let opts_ch1 = AskBookOptions {
+        model: "test-model".to_string(),
+        search_query: Some("lighthouse".to_string()),
+        max_search_hits: 5,
+        allow_spoilers: false,
+        ..Default::default()
+    };
+    let ctx_ch1 = engine
+        .build_spoiler_free_context("same-chunk-book", &opts_ch1)
+        .expect("build context at ch1");
+    assert_eq!(ctx_ch1.excluded_future_chapters, 1);
+    assert_eq!(
+        ctx_ch1.included_hits, 1,
+        "FTS5 hits from strictly earlier chapter 0 should be included when reading chapter 1"
+    );
+}
+

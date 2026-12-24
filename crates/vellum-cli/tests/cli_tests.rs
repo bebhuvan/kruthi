@@ -133,3 +133,69 @@ fn cli_inspect_paginate_search_and_bench_json_roundtrip() {
     let _ = std::fs::remove_file(format!("{db_str}-wal"));
     let _ = std::fs::remove_file(format!("{db_str}-shm"));
 }
+
+#[test]
+fn adversarial_bench_unbounded_args_exit_code_2_with_empty_stdout() {
+    let cases: &[&[&str]] = &[
+        &[
+            "bench",
+            "--chapters",
+            "1",
+            "--words-per-chapter",
+            "10",
+            "--iterations",
+            "4294967295",
+        ],
+        &[
+            "bench",
+            "--chapters",
+            "100000000",
+            "--words-per-chapter",
+            "10",
+            "--iterations",
+            "1",
+        ],
+        &[
+            "bench",
+            "--chapters",
+            "1",
+            "--words-per-chapter",
+            "1000000",
+            "--iterations",
+            "1",
+        ],
+        &[
+            "bench",
+            "--chapters",
+            "10000",
+            "--words-per-chapter",
+            "10000",
+            "--iterations",
+            "1",
+        ],
+    ];
+
+    for args in cases {
+        let out = Command::new(cli_bin())
+            .args(*args)
+            .output()
+            .expect("run vellum-cli bench");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for args {args:?}, got {:?}, stderr={}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "expected empty stdout on arg error for {args:?}, got: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            !out.stderr.is_empty(),
+            "expected diagnostic message on stderr for {args:?}"
+        );
+    }
+}
+

@@ -39,6 +39,9 @@ pub enum EpubError {
         source: std::str::Utf8Error,
     },
 
+    #[error("archive entry '{path}' exceeds maximum allowed size ({limit} bytes)")]
+    EntryTooLarge { path: String, limit: u64 },
+
     #[error("internal mutex poisoned")]
     LockPoisoned,
 }

@@ -9,6 +9,9 @@ use crate::dom::{parse_html, DomArena, NodeId, NodeKind};
 use crate::error::EpubError;
 use crate::opf::OpfPackage;
 
+/// Maximum allowed nesting depth when parsing EPUB 3 Nav or EPUB 2 NCX TOC trees.
+const MAX_TOC_DEPTH: usize = 64;
+
 /// A nested Table of Contents entry with resolved archive href, optional `#fragment`,
 /// and resolved `spine_index`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,14 +119,18 @@ fn parse_epub3_nav_xml(
         return Vec::new();
     };
 
-    parse_nav_ol_xml(ol, nav_dir, opf)
+    parse_nav_ol_xml(ol, nav_dir, opf, 0)
 }
 
 fn parse_nav_ol_xml(
     ol: roxmltree::Node<'_, '_>,
     nav_dir: &str,
     opf: &OpfPackage,
+    depth: usize,
 ) -> Vec<TocEntry> {
+    if depth >= MAX_TOC_DEPTH {
+        return Vec::new();
+    }
     let mut entries = Vec::new();
     for li in ol
         .children()
@@ -148,7 +155,7 @@ fn parse_nav_ol_xml(
             } else if tag.eq_ignore_ascii_case("span") && title.is_empty() {
                 title = collapse_whitespace(&collect_xml_text(child));
             } else if tag.eq_ignore_ascii_case("ol") {
-                children.extend(parse_nav_ol_xml(child, nav_dir, opf));
+                children.extend(parse_nav_ol_xml(child, nav_dir, opf, depth + 1));
             }
         }
 
@@ -216,18 +223,19 @@ fn parse_epub3_nav_html(arena: &DomArena, nav_dir: &str, opf: &OpfPackage) -> Ve
         return Vec::new();
     };
 
-    parse_nav_ol_html(arena, ol_id, nav_dir, opf)
+    parse_nav_ol_html(arena, ol_id, nav_dir, opf, 0)
 }
 
 fn find_descendant_tag(arena: &DomArena, root: NodeId, tag: &str) -> Option<NodeId> {
-    for &child in &arena.nodes[root].children {
-        if let NodeKind::Element(ref el) = arena.nodes[child].kind {
+    let mut stack: Vec<NodeId> = arena.nodes[root].children.iter().copied().rev().collect();
+    while let Some(id) = stack.pop() {
+        if let NodeKind::Element(ref el) = arena.nodes[id].kind {
             if el.tag() == tag {
-                return Some(child);
+                return Some(id);
             }
         }
-        if let Some(found) = find_descendant_tag(arena, child, tag) {
-            return Some(found);
+        for &child in arena.nodes[id].children.iter().rev() {
+            stack.push(child);
         }
     }
     None
@@ -238,7 +246,11 @@ fn parse_nav_ol_html(
     ol_id: NodeId,
     nav_dir: &str,
     opf: &OpfPackage,
+    depth: usize,
 ) -> Vec<TocEntry> {
+    if depth >= MAX_TOC_DEPTH {
+        return Vec::new();
+    }
     let mut entries = Vec::new();
     for &li_id in &arena.nodes[ol_id].children {
         let is_li = matches!(
@@ -272,7 +284,7 @@ fn parse_nav_ol_html(
                     arena.collect_text(child_id, &mut raw);
                     title = collapse_whitespace(&raw);
                 } else if el.tag() == "ol" {
-                    children.extend(parse_nav_ol_html(arena, child_id, nav_dir, opf));
+                    children.extend(parse_nav_ol_html(arena, child_id, nav_dir, opf, depth + 1));
                 }
             }
         }
@@ -309,14 +321,18 @@ pub fn parse_ncx(
         return Ok(Vec::new());
     };
 
-    Ok(parse_nav_points(nav_map, ncx_dir, opf))
+    Ok(parse_nav_points(nav_map, ncx_dir, opf, 0))
 }
 
 fn parse_nav_points(
     parent: roxmltree::Node<'_, '_>,
     ncx_dir: &str,
     opf: &OpfPackage,
+    depth: usize,
 ) -> Vec<TocEntry> {
+    if depth >= MAX_TOC_DEPTH {
+        return Vec::new();
+    }
     let mut entries = Vec::new();
     for np in parent
         .children()
@@ -340,7 +356,7 @@ fn parse_nav_points(
             .map(|src| resolve_toc_href(ncx_dir, src, opf))
             .unwrap_or_else(|| (String::new(), None, None));
 
-        let children = parse_nav_points(np, ncx_dir, opf);
+        let children = parse_nav_points(np, ncx_dir, opf, depth + 1);
 
         if !title.is_empty() || !children.is_empty() {
             entries.push(TocEntry {

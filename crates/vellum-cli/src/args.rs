@@ -425,16 +425,26 @@ fn parse_bench(args: &[String], mut json: bool) -> Result<Command, ArgError> {
         i += 1;
     }
 
-    if chapters == 0 {
-        return Err(ArgError("invalid --chapters: must be >= 1".to_string()));
+    if chapters == 0 || chapters > MAX_BENCH_CHAPTERS {
+        return Err(ArgError(format!(
+            "invalid --chapters: must be in 1..={MAX_BENCH_CHAPTERS}"
+        )));
     }
-    if words_per_chapter == 0 {
-        return Err(ArgError(
-            "invalid --words-per-chapter: must be >= 1".to_string(),
-        ));
+    if words_per_chapter == 0 || words_per_chapter > MAX_BENCH_WORDS_PER_CHAPTER {
+        return Err(ArgError(format!(
+            "invalid --words-per-chapter: must be in 1..={MAX_BENCH_WORDS_PER_CHAPTER}"
+        )));
     }
-    if iterations == 0 {
-        return Err(ArgError("invalid --iterations: must be >= 1".to_string()));
+    let total_words = (chapters as u64).saturating_mul(words_per_chapter as u64);
+    if total_words > MAX_BENCH_TOTAL_WORDS {
+        return Err(ArgError(format!(
+            "invalid bench size: chapters * words-per-chapter ({total_words}) exceeds maximum {MAX_BENCH_TOTAL_WORDS}"
+        )));
+    }
+    if iterations == 0 || iterations > MAX_BENCH_ITERATIONS {
+        return Err(ArgError(format!(
+            "invalid --iterations: must be in 1..={MAX_BENCH_ITERATIONS}"
+        )));
     }
 
     Ok(Command::Bench(BenchArgs {
@@ -447,6 +457,11 @@ fn parse_bench(args: &[String], mut json: bool) -> Result<Command, ArgError> {
         json,
     }))
 }
+
+pub const MAX_BENCH_CHAPTERS: u32 = 10_000;
+pub const MAX_BENCH_WORDS_PER_CHAPTER: u32 = 500_000;
+pub const MAX_BENCH_TOTAL_WORDS: u64 = 50_000_000;
+pub const MAX_BENCH_ITERATIONS: u32 = 10_000;
 
 pub fn help_text(topic: Option<&str>) -> &'static str {
     match topic {
@@ -611,5 +626,28 @@ mod tests {
 
         assert!(parse_args(["bench", "--chapters", "0"]).is_err());
         assert!(parse_args(["bench", "--iterations", "0"]).is_err());
+    }
+
+    #[test]
+    fn adversarial_rejects_excessive_bench_bounds() {
+        assert!(parse_args(["bench", "--iterations", "4294967295"]).is_err());
+        assert!(parse_args(["bench", "--iterations", "10001"]).is_err());
+        assert!(parse_args(["bench", "--chapters", "100000000"]).is_err());
+        assert!(parse_args(["bench", "--chapters", "10001"]).is_err());
+        assert!(parse_args(["bench", "--words-per-chapter", "500001"]).is_err());
+        assert!(
+            parse_args(["bench", "--chapters", "10000", "--words-per-chapter", "10000"]).is_err()
+        );
+        // Exact boundary values within total words cap still accepted
+        assert!(parse_args([
+            "bench",
+            "--chapters",
+            "10000",
+            "--words-per-chapter",
+            "5000",
+            "--iterations",
+            "10000"
+        ])
+        .is_ok());
     }
 }
