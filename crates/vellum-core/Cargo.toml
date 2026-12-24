@@ -1,0 +1,12 @@
+[package]
+name = "vellum-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vellum-epub.workspace = true
+vellum-layout.workspace = true
+vellum-store.workspace = true
+vellum-ai.workspace = true

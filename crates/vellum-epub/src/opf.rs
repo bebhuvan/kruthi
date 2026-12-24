@@ -1,0 +1,413 @@
+//! EPUB 2 & 3 OPF package parser (metadata, manifest, spine, 3-step cover resolution).
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use crate::container::{parent_dir, resolve_relative_path};
+use crate::error::EpubError;
+
+/// EPUB specification major version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EpubVersion {
+    V2,
+    V3,
+}
+
+/// Spine reading progression direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PageProgressionDirection {
+    #[default]
+    Default,
+    Ltr,
+    Rtl,
+}
+
+/// Book-level metadata extracted from the OPF `<metadata>` element.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub language: Option<String>,
+    pub identifier: Option<String>,
+    pub publisher: Option<String>,
+    pub description: Option<String>,
+    pub subjects: Vec<String>,
+    pub date: Option<String>,
+    pub modified: Option<String>,
+    pub rights: Option<String>,
+    pub version: Option<EpubVersion>,
+    pub cover_href: Option<String>,
+    pub cover_media_type: Option<String>,
+    /// Extra OPF2 `<meta name content>` and OPF3 `<meta property>` entries.
+    pub extra: BTreeMap<String, String>,
+}
+
+/// An item declared in the OPF `<manifest>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestItem {
+    pub id: String,
+    /// Normalized archive-relative path.
+    pub href: String,
+    /// Raw href string as written in the OPF.
+    pub raw_href: String,
+    pub media_type: String,
+    /// Whitespace-separated EPUB 3 `properties` tokens.
+    pub properties: Vec<String>,
+}
+
+/// A reading-order item declared in the OPF `<spine>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpineItem {
+    pub idref: String,
+    /// Normalized archive-relative path resolved from the manifest.
+    pub href: String,
+    pub media_type: String,
+    pub linear: bool,
+}
+
+/// Parsed OPF package document.
+#[derive(Debug, Clone)]
+pub struct OpfPackage {
+    pub version: EpubVersion,
+    pub opf_path: String,
+    pub opf_dir: String,
+    pub metadata: Metadata,
+    pub manifest: HashMap<String, ManifestItem>,
+    pub spine: Vec<SpineItem>,
+    pub page_progression_direction: PageProgressionDirection,
+    pub ncx_id: Option<String>,
+    pub nav_href: Option<String>,
+    /// Normalized archive path -> spine index (O(1) lookup for TOC & internal links).
+    pub href_to_spine: HashMap<String, usize>,
+    /// Lowercased normalized archive path -> spine index (case-insensitive fallback).
+    pub href_lower_to_spine: HashMap<String, usize>,
+}
+
+impl OpfPackage {
+    /// Resolve a normalized archive path to its spine index (exact, then case-insensitive).
+    pub fn spine_index_for_href(&self, href: &str) -> Option<usize> {
+        self.href_to_spine
+            .get(href)
+            .copied()
+            .or_else(|| self.href_lower_to_spine.get(&href.to_lowercase()).copied())
+    }
+}
+
+/// Parse an OPF XML document into an [`OpfPackage`].
+pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError> {
+    let doc = roxmltree::Document::parse(opf_xml).map_err(|e| EpubError::XmlParse {
+        path: opf_path.to_string(),
+        message: e.to_string(),
+    })?;
+
+    let root = doc.root_element();
+    if root.tag_name().name() != "package" {
+        return Err(EpubError::InvalidOpf(format!(
+            "expected <package> root element, found <{}>",
+            root.tag_name().name()
+        )));
+    }
+
+    let version = match root.attribute("version") {
+        Some(v) if v.trim().starts_with('3') => EpubVersion::V3,
+        _ => EpubVersion::V2,
+    };
+    let unique_id_attr = root.attribute("unique-identifier").map(str::trim);
+    let opf_dir = parent_dir(opf_path).to_string();
+
+    // 1. Metadata
+    let mut metadata = Metadata {
+        version: Some(version),
+        ..Metadata::default()
+    };
+    let mut cover_meta_id: Option<String> = None;
+
+    if let Some(meta_node) = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "metadata")
+    {
+        // First pass: collect EPUB 3 `refines` and `<meta>` tags.
+        let mut refines: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for child in meta_node.children().filter(|n| n.is_element()) {
+            if child.tag_name().name() == "meta" {
+                // EPUB 2: <meta name="..." content="..."/>
+                if let (Some(name), Some(content)) =
+                    (child.attribute("name"), child.attribute("content"))
+                {
+                    let name_t = name.trim();
+                    let content_t = content.trim();
+                    if name_t.eq_ignore_ascii_case("cover") && !content_t.is_empty() {
+                        cover_meta_id = Some(content_t.to_string());
+                    } else if !name_t.is_empty() && !content_t.is_empty() {
+                        metadata
+                            .extra
+                            .entry(name_t.to_string())
+                            .or_insert_with(|| content_t.to_string());
+                    }
+                }
+                // EPUB 3: <meta property="..." refines="#...">value</meta>
+                if let Some(prop) = child.attribute("property") {
+                    let prop_t = prop.trim();
+                    let val = child.text().unwrap_or("").trim();
+                    if let Some(refines_attr) = child.attribute("refines") {
+                        let target = refines_attr.trim().trim_start_matches('#');
+                        if !target.is_empty() && !val.is_empty() {
+                            refines
+                                .entry(target.to_string())
+                                .or_default()
+                                .push((prop_t.to_string(), val.to_string()));
+                        }
+                    } else if prop_t == "dcterms:modified" && !val.is_empty() {
+                        metadata.modified = Some(val.to_string());
+                    } else if !prop_t.is_empty() && !val.is_empty() {
+                        metadata
+                            .extra
+                            .entry(prop_t.to_string())
+                            .or_insert_with(|| val.to_string());
+                    }
+                }
+            }
+        }
+
+        // Second pass: Dublin Core elements.
+        let mut titles: Vec<(Option<String>, String)> = Vec::new();
+        let mut identifiers: Vec<(Option<String>, String)> = Vec::new();
+
+        for child in meta_node.children().filter(|n| n.is_element()) {
+            let local = child.tag_name().name();
+            let text = child.text().unwrap_or("").trim();
+            if text.is_empty() {
+                continue;
+            }
+            match local {
+                "title" => {
+                    let id = child.attribute("id").map(str::to_owned);
+                    titles.push((id, text.to_string()));
+                }
+                "creator" => metadata.authors.push(text.to_string()),
+                "language" if metadata.language.is_none() => {
+                    metadata.language = Some(text.to_string());
+                }
+                "identifier" => {
+                    let id = child.attribute("id").map(str::to_owned);
+                    identifiers.push((id, text.to_string()));
+                }
+                "publisher" if metadata.publisher.is_none() => {
+                    metadata.publisher = Some(text.to_string());
+                }
+                "description" if metadata.description.is_none() => {
+                    metadata.description = Some(text.to_string());
+                }
+                "subject" => metadata.subjects.push(text.to_string()),
+                "date" if metadata.date.is_none() => {
+                    metadata.date = Some(text.to_string());
+                }
+                "rights" if metadata.rights.is_none() => {
+                    metadata.rights = Some(text.to_string());
+                }
+                _ => {}
+            }
+        }
+
+        // Pick main title if refined with `title-type == "main"`, else first.
+        if let Some((_, main_title)) = titles.iter().find(|(id_opt, _)| {
+            id_opt.as_ref().is_some_and(|id| {
+                refines.get(id).is_some_and(|props| {
+                    props
+                        .iter()
+                        .any(|(k, v)| k == "title-type" && v.eq_ignore_ascii_case("main"))
+                })
+            })
+        }) {
+            metadata.title = main_title.clone();
+        } else if let Some((_, first_title)) = titles.into_iter().next() {
+            metadata.title = first_title;
+        }
+
+        // Pick identifier matching package `unique-identifier`, else first.
+        if let Some(uid) = unique_id_attr {
+            if let Some((_, matched)) = identifiers
+                .iter()
+                .find(|(id_opt, _)| id_opt.as_deref() == Some(uid))
+            {
+                metadata.identifier = Some(matched.clone());
+            }
+        }
+        if metadata.identifier.is_none() {
+            if let Some((_, first_id)) = identifiers.into_iter().next() {
+                metadata.identifier = Some(first_id);
+            }
+        }
+    }
+
+    // 2. Manifest
+    let manifest_node = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "manifest")
+        .ok_or_else(|| EpubError::InvalidOpf("missing <manifest> element".to_string()))?;
+
+    let mut manifest: HashMap<String, ManifestItem> = HashMap::new();
+    let mut nav_href: Option<String> = None;
+    let mut fallback_ncx_id: Option<String> = None;
+
+    for child in manifest_node.children().filter(|n| n.is_element()) {
+        if child.tag_name().name() != "item" {
+            continue;
+        }
+        let id = match child.attribute("id") {
+            Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+            _ => continue,
+        };
+        let raw_href = match child.attribute("href") {
+            Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+            _ => continue,
+        };
+        let media_type = child
+            .attribute("media-type")
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let properties: Vec<String> = child
+            .attribute("properties")
+            .map(|p| p.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default();
+
+        let href = resolve_relative_path(&opf_dir, &raw_href)?;
+        if properties.iter().any(|p| p == "nav") && nav_href.is_none() {
+            nav_href = Some(href.clone());
+        }
+        if media_type.eq_ignore_ascii_case("application/x-dtbncx+xml") && fallback_ncx_id.is_none()
+        {
+            fallback_ncx_id = Some(id.clone());
+        }
+
+        manifest.insert(
+            id.clone(),
+            ManifestItem {
+                id,
+                href,
+                raw_href,
+                media_type,
+                properties,
+            },
+        );
+    }
+
+    // 3. Spine
+    let spine_node = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "spine")
+        .ok_or_else(|| EpubError::InvalidOpf("missing <spine> element".to_string()))?;
+
+    let ncx_id = spine_node
+        .attribute("toc")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(fallback_ncx_id);
+
+    let page_progression_direction = match spine_node
+        .attribute("page-progression-direction")
+        .map(str::trim)
+    {
+        Some(v) if v.eq_ignore_ascii_case("ltr") => PageProgressionDirection::Ltr,
+        Some(v) if v.eq_ignore_ascii_case("rtl") => PageProgressionDirection::Rtl,
+        _ => PageProgressionDirection::Default,
+    };
+
+    let mut spine = Vec::new();
+    let mut href_to_spine = HashMap::new();
+    let mut href_lower_to_spine = HashMap::new();
+
+    for child in spine_node.children().filter(|n| n.is_element()) {
+        if child.tag_name().name() != "itemref" {
+            continue;
+        }
+        let idref = match child.attribute("idref") {
+            Some(v) if !v.trim().is_empty() => v.trim(),
+            _ => continue,
+        };
+        let item = manifest
+            .get(idref)
+            .ok_or_else(|| EpubError::MissingManifestItem(idref.to_string()))?;
+        let linear = !matches!(
+            child.attribute("linear"),
+            Some(v) if v.trim().eq_ignore_ascii_case("no")
+        );
+        let idx = spine.len();
+        href_to_spine.entry(item.href.clone()).or_insert(idx);
+        href_lower_to_spine
+            .entry(item.href.to_lowercase())
+            .or_insert(idx);
+
+        spine.push(SpineItem {
+            idref: idref.to_string(),
+            href: item.href.clone(),
+            media_type: item.media_type.clone(),
+            linear,
+        });
+    }
+
+    // 4. 3-step cover resolution
+    if let Some(cover_item) = resolve_cover_item(&manifest, cover_meta_id.as_deref()) {
+        metadata.cover_href = Some(cover_item.href.clone());
+        metadata.cover_media_type = Some(cover_item.media_type.clone());
+    }
+
+    Ok(OpfPackage {
+        version,
+        opf_path: opf_path.to_string(),
+        opf_dir,
+        metadata,
+        manifest,
+        spine,
+        page_progression_direction,
+        ncx_id,
+        nav_href,
+        href_to_spine,
+        href_lower_to_spine,
+    })
+}
+
+/// 3-step deterministic cover image resolution:
+/// 1. EPUB 3 `properties="cover-image"`
+/// 2. EPUB 2 `<meta name="cover" content="id-or-href">`
+/// 3. Heuristic: `image/*` item whose id or href contains `"cover"`
+fn resolve_cover_item<'a>(
+    manifest: &'a HashMap<String, ManifestItem>,
+    cover_meta_id: Option<&str>,
+) -> Option<&'a ManifestItem> {
+    // Sort keys once for deterministic selection if multiple candidates exist.
+    let mut items: Vec<&ManifestItem> = manifest.values().collect();
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+
+    // Step 1: EPUB 3 `cover-image` property
+    if let Some(item) = items
+        .iter()
+        .copied()
+        .find(|it| it.properties.iter().any(|p| p == "cover-image"))
+    {
+        return Some(item);
+    }
+
+    // Step 2: EPUB 2 `<meta name="cover" content="..."/>`
+    if let Some(meta_id) = cover_meta_id {
+        if let Some(item) = manifest.get(meta_id) {
+            return Some(item);
+        }
+        // Tolerance for buggy EPUB 2 files that put an href instead of a manifest id
+        if let Some(item) = items.iter().copied().find(|it| {
+            it.media_type.starts_with("image/")
+                && (it.raw_href == meta_id || it.href.ends_with(meta_id))
+        }) {
+            return Some(item);
+        }
+    }
+
+    // Step 3: Heuristic fallback
+    items.iter().copied().find(|it| {
+        it.media_type.starts_with("image/")
+            && (it.id.to_ascii_lowercase().contains("cover")
+                || it.href.to_ascii_lowercase().contains("cover"))
+    })
+}

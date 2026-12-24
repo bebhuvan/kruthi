@@ -1,0 +1,53 @@
+//! Format-agnostic `BookSource` trait so future formats (e.g. PDF) plug in cleanly.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::EpubError;
+use crate::ir::{ChapterDocument, ReaderStyle};
+use crate::opf::Metadata;
+use crate::toc::TocEntry;
+
+/// Plain-text search payload for a single chapter/section.
+///
+/// `plain_text` maintains 100% `char_offset` parity with [`ChapterDocument::plain_text`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchDocument {
+    pub chapter_index: usize,
+    pub title: Option<String>,
+    pub plain_text: String,
+}
+
+/// Decoded cover image payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverImage {
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+/// Format-agnostic interface for any book source (EPUB 2/3 in v1; PDF in v2).
+pub trait BookSource: Send {
+    fn metadata(&self) -> &Metadata;
+    fn toc(&self) -> &[TocEntry];
+    fn chapter_count(&self) -> usize;
+    fn chapter_href(&self, spine_index: usize) -> Option<&str>;
+    fn load_chapter(
+        &self,
+        spine_index: usize,
+        reader_style: &ReaderStyle,
+    ) -> Result<ChapterDocument, EpubError>;
+    fn read_resource(&self, path: &str) -> Result<Vec<u8>, EpubError>;
+    fn cover_image(&self) -> Result<Option<CoverImage>, EpubError>;
+
+    /// Extract canonical plain text for full-text indexing.
+    ///
+    /// Uses `load_chapter` with default style so `SearchDocument::plain_text`
+    /// has 100% identical `char_offset` alignment with `ChapterDocument::plain_text`.
+    fn search_document(&self, spine_index: usize) -> Result<SearchDocument, EpubError> {
+        let doc = self.load_chapter(spine_index, &ReaderStyle::default())?;
+        Ok(SearchDocument {
+            chapter_index: spine_index,
+            title: doc.title,
+            plain_text: doc.plain_text,
+        })
+    }
+}
