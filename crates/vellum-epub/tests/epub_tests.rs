@@ -840,4 +840,108 @@ fn adversarial_zip_bomb_entry_rejected_with_bounded_memory() {
     );
 }
 
+#[test]
+fn adversarial_css_descendant_selector_no_exponential_backtracking() {
+    let mut selector = String::from("span");
+    for _ in 0..20 {
+        selector.push_str(" div");
+    }
+    selector.push_str(" p");
+
+    let mut html = format!("<!DOCTYPE html><html><head><style>{selector} {{ color: #ff0000; }}</style></head><body>");
+    for _ in 0..40 {
+        html.push_str("<div>");
+    }
+    html.push_str("<p id=\"leaf\">No exponential hang</p>");
+    for _ in 0..40 {
+        html.push_str("</div>");
+    }
+    html.push_str("</body></html>");
+
+    let t0 = Instant::now();
+    let doc = html_to_chapter_document(0, "backtrack.xhtml", &html, &ReaderStyle::default(), |_| None);
+    let elapsed = t0.elapsed();
+
+    assert_chapter_invariants(&doc);
+    assert!(
+        elapsed.as_millis() < 50,
+        "pathological descendant selector took {:?} (expected < 50ms)",
+        elapsed
+    );
+    let leaf = doc
+        .blocks
+        .iter()
+        .find(|b| b.id.as_deref() == Some("leaf"))
+        .expect("leaf paragraph should exist");
+    assert_eq!(
+        leaf.style.color, None,
+        "non-matching span ancestor must not apply red color"
+    );
+}
+
+#[test]
+fn css_mixed_child_and_descendant_selectors_match_accurately() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          section > div p { font-style: italic; }
+          section > div > p { font-weight: bold; }
+          main > section div > article p { text-align: center; }
+        </style>
+      </head>
+      <body>
+        <main>
+          <section>
+            <div class="outer">
+              <article>
+                <div class="inner">
+                  <p id="nested_hit">Matched by outer section &gt; div, not section &gt; div &gt; p</p>
+                </div>
+              </article>
+              <p id="direct_hit">Matched by both section &gt; div p and section &gt; div &gt; p</p>
+            </div>
+          </section>
+          <article>
+            <div>
+              <p id="no_section">No section ancestor</p>
+            </div>
+          </article>
+        </main>
+      </body>
+    </html>"#;
+
+    let doc = html_to_chapter_document(0, "mixed.xhtml", html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&doc);
+
+    let find_block = |id: &str| -> &Block {
+        doc.blocks
+            .iter()
+            .find(|b| b.id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing block #{id}"))
+    };
+
+    // #nested_hit: inner <div> does NOT have parent <section>, but outer <div> DOES.
+    // Must match `section > div p` (italic) and `main > section div > article p` (center),
+    // and must NOT match `section > div > p` (bold).
+    let nested = find_block("nested_hit");
+    assert_eq!(nested.style.font_style, FontStyle::Italic);
+    assert_eq!(nested.style.font_weight, FontWeight::Normal);
+    assert_eq!(nested.style.text_align, TextAlign::Center);
+
+    // #direct_hit: <section> > <div> > <p> matches both `section > div p` and `section > div > p`,
+    // and does NOT have an <article> ancestor.
+    let direct = find_block("direct_hit");
+    assert_eq!(direct.style.font_style, FontStyle::Italic);
+    assert_eq!(direct.style.font_weight, FontWeight::Bold);
+    assert_ne!(direct.style.text_align, TextAlign::Center);
+
+    // #no_section: no <section> ancestor at all -> none of the rules apply.
+    let no_sec = find_block("no_section");
+    assert_eq!(no_sec.style.font_style, FontStyle::Normal);
+    assert_eq!(no_sec.style.font_weight, FontWeight::Normal);
+    assert_ne!(no_sec.style.text_align, TextAlign::Center);
+}
+
+
 

@@ -1596,3 +1596,90 @@ fn adversarial_deeply_nested_block_tree_layout_and_cfi_no_overflow() {
     let _ = resolve_cfi("epubcfi(/6/2!/4/2[deep-leaf]/1:0)", &doc);
 }
 
+#[test]
+fn adversarial_tier3_and_tier4a_non_ascii_repetitive_chapter_linear_latency() {
+    // 1. Tier 3 (resolve_tier3_text_quote): non-ASCII prefix + 100,000 repeated 'a's.
+    // Force Tier 1 (exact offset) to miss by placing anchor.start.char_offset at 0 ('é'),
+    // while exact = "a" with target near offset 50_000.
+    let mut tier3_text = String::with_capacity(100_004);
+    tier3_text.push('é');
+    for _ in 0..100_000 {
+        tier3_text.push('a');
+    }
+    let tier3_doc = make_doc(0, vec![para(&tier3_text, ComputedBlockStyle::default())]);
+
+    let tier3_anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 0,
+            href: Some(tier3_doc.href.clone()),
+            char_offset: 0, // points at 'é', so Tier 1 fails and falls through to Tier 3
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 0,
+            href: Some(tier3_doc.href.clone()),
+            char_offset: 1,
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: "aaa".to_string(),
+            exact: "a".to_string(),
+            suffix: "aaa".to_string(),
+        },
+    };
+
+    let t3_start = Instant::now();
+    let res3 = resolve_anchor(&tier3_anchor, &tier3_doc);
+    let t3_elapsed = t3_start.elapsed();
+    assert!(
+        t3_elapsed.as_millis() < 100,
+        "Tier 3 non-ASCII 100k repetitive resolution took {:?} (expected < 100ms)",
+        t3_elapsed
+    );
+    assert_eq!(res3.tier(), Some(ResolutionTier::TextQuote));
+    // Earliest position where both 3-char prefix "aaa" and 3-char suffix "aaa" match is char 4 ("éaaa[a]aaa...").
+    assert_eq!(res3.char_range(), Some((4, 5)));
+
+    // 2. Tier 4a (resolve_tier4_fuzzy Stage 4a): non-ASCII prefix + 100,000 repeated 'A's,
+    // queried with lowercase "a" so Tier 3 misses and Stage 4a normalized exact match runs.
+    let mut tier4_text = String::with_capacity(100_004);
+    tier4_text.push('é');
+    for _ in 0..100_000 {
+        tier4_text.push('A');
+    }
+    let tier4_doc = make_doc(0, vec![para(&tier4_text, ComputedBlockStyle::default())]);
+
+    let tier4_anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 0,
+            href: Some(tier4_doc.href.clone()),
+            char_offset: 50_000,
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 0,
+            href: Some(tier4_doc.href.clone()),
+            char_offset: 50_001,
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: "aaa".to_string(),
+            exact: "a".to_string(),
+            suffix: "aaa".to_string(),
+        },
+    };
+
+    let t4_start = Instant::now();
+    let res4 = resolve_anchor(&tier4_anchor, &tier4_doc);
+    let t4_elapsed = t4_start.elapsed();
+    assert!(
+        t4_elapsed.as_millis() < 100,
+        "Tier 4a non-ASCII 100k repetitive resolution took {:?} (expected < 100ms)",
+        t4_elapsed
+    );
+    assert_eq!(res4.tier(), Some(ResolutionTier::Fuzzy));
+    // All interior positions tie on context score, so distance tie-breaker picks exact char 50_000.
+    assert_eq!(res4.char_range(), Some((50_000, 50_001)));
+}
+
+

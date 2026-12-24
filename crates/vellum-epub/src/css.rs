@@ -120,47 +120,68 @@ impl Selector {
     }
 
     fn matches(&self, arena: &DomArena, node_id: NodeId) -> bool {
-        let NodeKind::Element(ref el) = arena.nodes[node_id].kind else {
+        let mut seg_end = self.parts.len() - 1;
+        let mut seg_start = seg_end;
+        while seg_start > 0 && self.combinators[seg_start - 1] == Combinator::Child {
+            seg_start -= 1;
+        }
+
+        let Some(mut cur_top) = self.match_child_chain(arena, node_id, seg_start, seg_end) else {
             return false;
         };
-        let last_idx = self.parts.len() - 1;
-        if !self.parts[last_idx].matches(arena, node_id, el) {
-            return false;
+
+        // Each preceding segment is separated from the current segment by
+        // Combinator::Descendant. Greedily stopping at the first (deepest)
+        // matching ancestor for each contiguous Child chain is strictly O(d * k)
+        // and semantically identical to full backtracking, because the deepest
+        // matching ancestor has a strictly maximal set of remaining ancestors.
+        while seg_start > 0 {
+            seg_end = seg_start - 1;
+            seg_start = seg_end;
+            while seg_start > 0 && self.combinators[seg_start - 1] == Combinator::Child {
+                seg_start -= 1;
+            }
+
+            let mut anc = arena.nodes[cur_top].parent;
+            let mut matched_top = None;
+            while let Some(anc_id) = anc {
+                if let Some(top_id) = self.match_child_chain(arena, anc_id, seg_start, seg_end) {
+                    matched_top = Some(top_id);
+                    break;
+                }
+                anc = arena.nodes[anc_id].parent;
+            }
+
+            let Some(next_top) = matched_top else {
+                return false;
+            };
+            cur_top = next_top;
         }
-        self.match_ancestor(arena, node_id, last_idx)
+
+        true
     }
 
-    fn match_ancestor(&self, arena: &DomArena, cur_id: NodeId, part_idx: usize) -> bool {
-        if part_idx == 0 {
-            return true;
-        }
-        let comb = self.combinators[part_idx - 1];
-        let target_part = &self.parts[part_idx - 1];
-        match comb {
-            Combinator::Child => {
-                let Some(parent_id) = arena.nodes[cur_id].parent else {
-                    return false;
-                };
-                let NodeKind::Element(ref parent_el) = arena.nodes[parent_id].kind else {
-                    return false;
-                };
-                target_part.matches(arena, parent_id, parent_el)
-                    && self.match_ancestor(arena, parent_id, part_idx - 1)
+    fn match_child_chain(
+        &self,
+        arena: &DomArena,
+        anchor_id: NodeId,
+        seg_start: usize,
+        seg_end: usize,
+    ) -> Option<NodeId> {
+        let mut cur_id = anchor_id;
+        let mut idx = seg_end;
+        loop {
+            let NodeKind::Element(ref el) = arena.nodes[cur_id].kind else {
+                return None;
+            };
+            if !self.parts[idx].matches(arena, cur_id, el) {
+                return None;
             }
-            Combinator::Descendant => {
-                let mut anc = arena.nodes[cur_id].parent;
-                while let Some(anc_id) = anc {
-                    if let NodeKind::Element(ref anc_el) = arena.nodes[anc_id].kind {
-                        if target_part.matches(arena, anc_id, anc_el)
-                            && self.match_ancestor(arena, anc_id, part_idx - 1)
-                        {
-                            return true;
-                        }
-                    }
-                    anc = arena.nodes[anc_id].parent;
-                }
-                false
+            if idx == seg_start {
+                return Some(cur_id);
             }
+            idx -= 1;
+            cur_id = arena.nodes[cur_id].parent?;
         }
     }
 }

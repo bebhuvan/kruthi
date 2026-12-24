@@ -703,40 +703,18 @@ fn resolve_tier3_text_quote(
     anchor: &HighlightAnchor,
     doc: &ChapterDocument,
 ) -> Option<AnchorResolution> {
-    let matches: Vec<(usize, usize)> = doc
-        .plain_text
-        .match_indices(&anchor.quote.exact)
-        .map(|(b_start, m)| (b_start, b_start + m.len()))
-        .collect();
-
-    if matches.is_empty() {
-        return None;
-    }
-
     let exact_chars = anchor.quote.exact.chars().count();
-
-    if matches.len() == 1 {
-        let (b_start, b_end) = matches[0];
-        let start_char = byte_to_char_offset(&doc.plain_text, b_start);
-        let end_char = start_char + exact_chars;
-        let ctx_score = score_context(
-            &doc.plain_text[..b_start],
-            &doc.plain_text[b_end..],
-            &anchor.quote.prefix,
-            &anchor.quote.suffix,
-        );
-        let confidence = if ctx_score >= 0.99 { 1.0 } else { 0.95 };
-        return Some(AnchorResolution::Resolved {
-            start_char,
-            end_char,
-            tier: ResolutionTier::TextQuote,
-            confidence,
-        });
-    }
-
+    let mut match_count = 0_usize;
     let mut best: Option<(usize, usize, f32, usize)> = None;
-    for (b_start, b_end) in matches {
-        let start_char = byte_to_char_offset(&doc.plain_text, b_start);
+    let mut prev_byte = 0_usize;
+    let mut prev_char = 0_usize;
+
+    for (b_start, m) in doc.plain_text.match_indices(&anchor.quote.exact) {
+        let b_end = b_start + m.len();
+        match_count += 1;
+        prev_char += doc.plain_text[prev_byte..b_start].chars().count();
+        prev_byte = b_start;
+        let start_char = prev_char;
         let end_char = start_char + exact_chars;
         let ctx_score = score_context(
             &doc.plain_text[..b_start],
@@ -759,7 +737,11 @@ fn resolve_tier3_text_quote(
     }
 
     let (start_char, end_char, ctx_score, _) = best?;
-    let confidence = (0.75 + 0.25 * ctx_score).min(1.0);
+    let confidence = if match_count == 1 {
+        if ctx_score >= 0.99 { 1.0 } else { 0.95 }
+    } else {
+        (0.75 + 0.25 * ctx_score).min(1.0)
+    };
     Some(AnchorResolution::Resolved {
         start_char,
         end_char,
@@ -776,26 +758,34 @@ fn score_context(before: &str, after: &str, prefix: &str, suffix: &str) -> f32 {
     }
 
     let pre_score = if has_pre {
-        let total = prefix.chars().count();
-        let matched = prefix
-            .chars()
-            .rev()
-            .zip(before.chars().rev())
-            .filter(|(a, b)| a == b)
-            .count();
-        matched as f32 / total as f32
+        if before.ends_with(prefix) {
+            1.0
+        } else {
+            let total = prefix.chars().count();
+            let matched = prefix
+                .chars()
+                .rev()
+                .zip(before.chars().rev())
+                .filter(|(a, b)| a == b)
+                .count();
+            matched as f32 / total as f32
+        }
     } else {
         0.0
     };
 
     let suf_score = if has_suf {
-        let total = suffix.chars().count();
-        let matched = suffix
-            .chars()
-            .zip(after.chars())
-            .filter(|(a, b)| a == b)
-            .count();
-        matched as f32 / total as f32
+        if after.starts_with(suffix) {
+            1.0
+        } else {
+            let total = suffix.chars().count();
+            let matched = suffix
+                .chars()
+                .zip(after.chars())
+                .filter(|(a, b)| a == b)
+                .count();
+            matched as f32 / total as f32
+        }
     } else {
         0.0
     };
@@ -889,44 +879,41 @@ fn resolve_tier4_fuzzy(
     let suffix_norm = normalize_with_map(&anchor.quote.suffix);
 
     // Stage 4a: Normalized exact match.
-    let norm_matches: Vec<(usize, usize)> = doc_norm
-        .text
-        .match_indices(&exact_norm.text)
-        .map(|(b_start, m)| (b_start, b_start + m.len()))
-        .collect();
-
-    if !norm_matches.is_empty() {
-        let mut best: Option<(usize, usize, f32, usize)> = None;
-        for (b_start, b_end) in norm_matches {
-            let n_start = byte_to_char_offset(&doc_norm.text, b_start);
-            let n_end = n_start + exact_norm.chars.len();
-            let (orig_start, orig_end) = norm_span_to_orig_span(&doc_norm, n_start, n_end);
-            let ctx_score = score_context(
-                &doc_norm.text[..b_start],
-                &doc_norm.text[b_end..],
-                &prefix_norm.text,
-                &suffix_norm.text,
-            );
-            let dist = orig_start.abs_diff(anchor.start.char_offset);
-            let is_better = match best {
-                None => true,
-                Some((_, _, best_score, best_dist)) => {
-                    ctx_score > best_score + 1e-4
-                        || ((ctx_score - best_score).abs() <= 1e-4 && dist < best_dist)
-                }
-            };
-            if is_better {
-                best = Some((orig_start, orig_end, ctx_score, dist));
+    let mut best: Option<(usize, usize, f32, usize)> = None;
+    let mut prev_byte = 0_usize;
+    let mut prev_char = 0_usize;
+    for (b_start, m) in doc_norm.text.match_indices(&exact_norm.text) {
+        let b_end = b_start + m.len();
+        prev_char += doc_norm.text[prev_byte..b_start].chars().count();
+        prev_byte = b_start;
+        let n_start = prev_char;
+        let n_end = n_start + exact_norm.chars.len();
+        let (orig_start, orig_end) = norm_span_to_orig_span(&doc_norm, n_start, n_end);
+        let ctx_score = score_context(
+            &doc_norm.text[..b_start],
+            &doc_norm.text[b_end..],
+            &prefix_norm.text,
+            &suffix_norm.text,
+        );
+        let dist = orig_start.abs_diff(anchor.start.char_offset);
+        let is_better = match best {
+            None => true,
+            Some((_, _, best_score, best_dist)) => {
+                ctx_score > best_score + 1e-4
+                    || ((ctx_score - best_score).abs() <= 1e-4 && dist < best_dist)
             }
+        };
+        if is_better {
+            best = Some((orig_start, orig_end, ctx_score, dist));
         }
-        if let Some((start_char, end_char, _, _)) = best {
-            return Some(AnchorResolution::Resolved {
-                start_char,
-                end_char,
-                tier: ResolutionTier::Fuzzy,
-                confidence: 0.85,
-            });
-        }
+    }
+    if let Some((start_char, end_char, _, _)) = best {
+        return Some(AnchorResolution::Resolved {
+            start_char,
+            end_char,
+            tier: ResolutionTier::Fuzzy,
+            confidence: 0.85,
+        });
     }
 
     // Stage 4b: Trigram-filtered banded Levenshtein for typos / minor edits.
@@ -1232,15 +1219,6 @@ fn char_range_to_byte_range(s: &str, start_char: usize, end_char: usize) -> Opti
     }
 
     Some((b_start?, b_end?))
-}
-
-#[inline]
-fn byte_to_char_offset(s: &str, byte_offset: usize) -> usize {
-    if s.is_ascii() {
-        byte_offset.min(s.len())
-    } else {
-        s[..byte_offset.min(s.len())].chars().count()
-    }
 }
 
 #[cfg(test)]
