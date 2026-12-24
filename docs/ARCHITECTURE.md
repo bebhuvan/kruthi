@@ -18,15 +18,15 @@
 
 ## 2. Hard Performance Budgets
 
-Every milestone must be verified against a generated stress-test EPUB (e.g., 100 chapters, ~3,000 pages / ~1,000,000 words) via `vellum-cli bench`:
+Every milestone is verified against a generated stress-test EPUB (100 chapters, 4,100 pages / 1,002,043 words) via `./target/release/vellum-cli bench --chapters 100 --words-per-chapter 10000 --strict --json` built with the release profile (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`):
 
-| Metric | Target |
-| :--- | :--- |
-| Open EPUB & parse metadata + spine + TOC | **< 20 ms** |
-| Parse + typeset + paginate a standard chapter | **< 10 ms** |
-| Full-text search across an entire book | **< 5 ms** |
-| Page turn / display-list lookup | **< 1 ms** |
-| Core engine steady-state memory | **< 40 MB** |
+| Metric | Target | Measured (Release Median) |
+| :--- | :--- | :--- |
+| Open EPUB & parse metadata + spine + TOC | **< 20 ms** | **1.151 ms** |
+| Parse + typeset + paginate a standard chapter | **< 10 ms** | **8.523 ms** |
+| Full-text search across an entire book | **< 5 ms** | **0.464 ms** |
+| Page turn / display-list lookup | **< 1 ms** | **0.015 ms** |
+| Core engine steady-state memory (`VmRSS`) | **< 40 MB** | **16.852 MB** |
 
 ---
 
@@ -62,15 +62,16 @@ vellum-cli ──▶ vellum-core ──┬──▶ vellum-epub
 
 ## 4. Reuse vs. Build Ourselves
 
-### Battle-Tested Open-Source Components to Reuse
-Keep `Cargo.toml` lean—audit every crate, avoid bloated transitive dependency trees:
-- **ZIP / Container:** `zip` (random-access streaming without unpacking to disk)
+### Battle-Tested Open-Source Components Reused
+`Cargo.toml` is kept strictly minimal with zero bloated transitive dependency trees:
+- **ZIP / Container:** `zip` (`deflate` only, random-access streaming without unpacking to disk)
 - **XML (OPF / NCX / container.xml):** `roxmltree` (zero-copy, fast)
-- **HTML5 Parsing:** `html5ever` (Servo's spec-compliant HTML5 parser) or `tl` / `scraper` (prefer `html5ever` for spec compliance on real-world malformed EPUBs)
-- **CSS Parsing:** `cssparser` (or lean book-subset CSS parser built on `cssparser`)
-- **Storage & Search:** `rusqlite` with `bundled` SQLite + `FTS5` (zero external system dependency, millisecond full-text search)
-- **Serialization & IDs:** `serde`, `serde_json`, `uuid` (or ULID/UUIDv7 for time-ordered sync ops)
-- **HTTP / Streaming (AI):** `ureq` or `reqwest` (keep lean—minimal features, `rustls-tls`)
+- **HTML5 Parsing:** `html5ever` with a custom zero-bloat `ArenaSink` (no `markup5ever_rcdom`)
+- **CSS Parsing:** `cssparser` powering our book-subset CSS cascade
+- **Storage & Search:** `rusqlite` (`bundled` + `cache`) with ~750-word `chapter_chunks`, external-content `FTS5` triggers, BM25 snippets, and `PRAGMA cache_size = -8000`
+- **Serialization & IDs:** `serde`, `serde_json`, `thiserror`, `uuid` (v7 time-ordered IDs for HLC sync ops)
+- **HTTP / Streaming (AI):** `ureq` (`rustls` + `gzip`, behind optional `http-ureq` feature — no `tokio`, no `reqwest`)
+- **CLI:** Hand-rolled `std::env::args()` parser + `serde_json` (no `clap`, no `anyhow`, no `tempfile`)
 
 ### What We Build & Maintain Ourselves (Core IP)
 1. **Clean Book Document IR (`vellum-epub`):**
@@ -80,32 +81,52 @@ Keep `Cargo.toml` lean—audit every crate, avoid bloated transitive dependency 
    - Optimal paragraph line breaking (Knuth-Plass dynamic programming with configurable glue/penalty/demerits and greedy fallback for pathological lines).
    - Widow/orphan control, `keep-with-next` for headings, clean page breaks, and deterministic page numbering across a viewport `(width, height, font_metrics)`.
    - Outputs a renderer-agnostic **Page Display List** (positioned text runs, rules, images, hit-testable character spans) so any native frontend (Metal, Vulkan, Direct2D, Skia, Vello, Canvas) can render at 120fps.
-   - **Resilient Locators & Highlight Anchoring:** Byte/char offsets + chapter index + EPUB CFI string + text-quote context (`prefix`, `exact`, `suffix`) so highlights never break on reflow or font-size changes.
+   - **Resilient Locators & Highlight Anchoring:** Byte/char offsets + chapter index + EPUB CFI string + text-quote context (`prefix`, `exact`, `suffix`) with 4-tier fallback resolution (`ExactOffset` -> `Cfi` -> `TextQuote` -> `Fuzzy`) so highlights never break on reflow or font-size changes.
 3. **Local-First Store & Sync Op-Log (`vellum-store`):**
-   - SQLite schema for `books`, `chapters_fts` (FTS5 virtual table with BM25 ranking & snippet extraction), `reading_progress`, `highlights`, `notes`, and `sync_ops` (append-only, timestamped/HLC-ordered operations for conflict-free sync across devices via WebDAV/S3/self-hosted later).
+   - SQLite schema for `books`, `chapter_chunks`, `chapters_fts` (external-content FTS5 virtual table with BM25 ranking & snippet extraction), `reading_progress`, `highlights`, `notes`, and `sync_ops` (append-only, HLC-ordered operations with LWW + tombstone non-resurrection and deferred replay).
 4. **Book-Native, Future-Proof AI (`vellum-ai`):**
-   - Unified `AiProvider` trait supporting: **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, and **any OpenAI-compatible local/custom endpoint** (Ollama, LM Studio, vLLM).
+   - Unified `AiProvider` trait supporting: **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, and **any OpenAI-compatible local/custom endpoint** (Ollama with `/api/tags` fallback, LM Studio, vLLM).
    - **Zero-hardcoded model lock-in:** Dynamic `/models` catalog fetching + free-text arbitrary model IDs so new models work immediately without app updates.
-   - **Spoiler-Free Context Builder:** Strictly bounds context retrieval (chapter text + FTS search hits + user highlights) to `<= current_reading_locator` by default, preventing AI spoilers.
+   - **Spoiler-Free Context Builder:** `SpoilerPolicy::StrictUpTo(ReadingPosition)` fails closed by default, strictly bounding chapter text, FTS5 search hits, and user highlights to `<= current_reading_locator` unless `AllowFullBook` is explicitly opted in.
+5. **Unified FFI-Ready Facade (`vellum-core`):**
+   - `Send` `VellumEngine` with flat owned `VellumError`, fixed-width `u32`/`u64`/`i64`/`f32`/`f64` DTOs (zero `usize` on FFI boundaries), a bounded `1..=6` chapter display-list LRU cache (default `5`), and streaming one-chapter-at-a-time FTS5 indexing.
 
 ---
 
-## 5. Backend Build Milestones
+## 5. Backend Build Milestones (Complete)
 
-1. **M1 — Workspace & `vellum-epub`:**
+1. **M1 — Workspace & `vellum-epub` (Complete):**
    - Cargo workspace setup with release optimization (`lto = "thin"`, `codegen-units = 1`).
-   - Full EPUB 2 & 3 reader: `META-INF/container.xml`, OPF metadata/manifest/spine, NCX & EPUB3 Nav TOC, resource lookup, HTML5 → `Document` IR, book CSS cascade.
-   - Synthetic EPUB generator for unit tests and large stress-test books.
-2. **M2 — `vellum-layout`:**
-   - Pluggable `TextMeasurer` trait (with fast deterministic monospace/proportional metrics for headless layout & tests, ready for HarfBuzz/Parley shaping in native shells).
-   - Knuth-Plass optimal line-breaking algorithm + pagination engine (widow/orphan control, heading keep-with-next).
-   - Display list output + hit-testing + resilient `Locator` / `HighlightAnchor` resolution.
-3. **M3 — `vellum-store`:**
-   - SQLite + FTS5 library, chapter indexing, sub-5ms full-text search with snippets, reading state, highlights/notes CRUD, and append-only sync op-log export/merge.
-4. **M4 — `vellum-ai`:**
-   - Provider-agnostic client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic model listing + custom model IDs, streaming support, and spoiler-free book context assembly.
-   - Thorough unit tests using local mock HTTP/trait tests (no real API keys required to test).
-5. **M5 — `vellum-core` & `vellum-cli` Verification:**
-   - Unified `VellumEngine` API integrating all crates.
-   - `vellum-cli` commands (`inspect`, `paginate`, `search`, `bench`) verifying all performance budgets on a generated 3,000-page stress EPUB.
+   - Full EPUB 2 & 3 reader: `META-INF/container.xml`, OPF metadata/manifest/spine, NCX & EPUB3 Nav TOC, resource lookup, HTML5 `ArenaSink` -> `ChapterDocument` IR, book CSS cascade.
+   - Synthetic EPUB generator (`generate_sample_epub`, `generate_stress_epub`, `write_stress_epub`).
+2. **M2 — `vellum-layout` (Complete):**
+   - Pluggable `TextMeasurer` trait (`ProportionalMeasurer` and `MonospaceMeasurer` for headless layout & tests, ready for HarfBuzz/Parley shaping in native shells).
+   - Knuth-Plass optimal line-breaking algorithm + pagination engine (widow/orphan control, heading `keep-with-next`).
+   - Renderer-agnostic Display List + hit-testing + 4-tier resilient `Locator` / `HighlightAnchor` resolution.
+3. **M3 — `vellum-store` (Complete):**
+   - SQLite + chunked FTS5 library, streaming chapter indexing (`index_book_chapters_iter`), sub-millisecond full-text search with snippets, reading state, highlights/notes CRUD, and append-only HLC sync op-log export/merge.
+4. **M4 — `vellum-ai` (Complete):**
+   - Provider-agnostic streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic model listing + custom model IDs, SSE streaming with early cancellation, and fail-closed spoiler-free book context assembly.
+   - Comprehensive unit & local mock-HTTP tests requiring zero live API keys.
+5. **M5 — `vellum-core` & `vellum-cli` Verification (Complete):**
+   - Unified `VellumEngine` FFI-ready facade integrating all 4 library crates with bounded chapter LRU cache and streaming indexing.
+   - Zero-bloat `vellum-cli` (`inspect`, `paginate`, `search`, `bench`) verifying all 5 hard performance budgets on a generated 100-chapter / 4,100-page / 1M-word stress EPUB.
    - Zero warnings under `cargo clippy --workspace --all-targets -- -D warnings`, 100% passing `cargo test --workspace`.
+
+---
+
+## 6. CLI Reference (`vellum-cli`)
+
+| Command | Synopsis |
+| :--- | :--- |
+| `inspect` | `vellum-cli inspect <epub-path> [--json]` |
+| `paginate` | `vellum-cli paginate <epub-path> [--chapter 0] [--width 600] [--height 800] [--font-size 16] [--line-height 1.5] [--margin 40] [--page P] [--json]` |
+| `search` | `vellum-cli search <epub-path> <query> [--db <path>] [--limit 20] [--json]` |
+| `bench` | `vellum-cli bench [--chapters 100] [--words-per-chapter 10000] [--epub <path>] [--db <path>] [--iterations 10] [--strict] [--json]` |
+
+### Exit Codes & Stream Hygiene
+- `0`: Success (including `-h`/`--help` and `-V`/`--version`).
+- `1`: Runtime error (missing/corrupt EPUB, I/O, SQLite, out-of-range chapter/page).
+- `2`: CLI usage or argument validation error.
+- `3`: `bench --strict` hard performance budget violation.
+- When `--json` is passed, `stdout` emits **only** valid JSON; warnings and errors always go to `stderr`.

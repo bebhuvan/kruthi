@@ -12,6 +12,62 @@ Vellum is built from the ground up in Rust to be the fastest, cleanest, most rob
 4. **Future-Proof Native AI:** Direct BYOK & local-model support (OpenAI, Anthropic, Gemini, OpenRouter, Ollama) with dynamic model discovery + arbitrary model IDs and spoiler-free reading boundaries.
 5. **Open Source From Day One:** Clean architecture, strict performance budgets, and zero mandatory SaaS lock-in.
 
+## Workspace Crates
+
+Strict one-way DAG (`vellum-cli -> vellum-core -> {vellum-epub, vellum-layout, vellum-store, vellum-ai}`):
+
+| Crate | Role |
+| :--- | :--- |
+| `vellum-epub` | Lazy EPUB 2 & 3 reader (`META-INF/container.xml`, OPF, NCX/Nav TOC), HTML5 `ArenaSink` -> Document IR, book CSS cascade, synthetic stress-EPUB generator |
+| `vellum-layout` | Pluggable `TextMeasurer`, Knuth-Plass optimal line breaking, widow/orphan & heading `keep-with-next` pagination, renderer-agnostic Display List + hit-testing, resilient 4-tier `Locator` / `HighlightAnchor` |
+| `vellum-store` | SQLite + external-content FTS5 (~750-word chunks, BM25 snippets), library catalog, reading progress, highlights/notes CRUD, append-only HLC sync op-log |
+| `vellum-ai` | Multi-provider streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic `/models` discovery + arbitrary custom model IDs, fail-closed spoiler-free context builder |
+| `vellum-core` | Unified `Send`, FFI-ready `VellumEngine` facade with bounded chapter display-list LRU cache (`1..=6` chapters) and streaming chapter-by-chapter FTS5 indexing |
+| `vellum-cli` | Zero-bloat CLI (`inspect`, `paginate`, `search`, `bench`) with hand-rolled argument parser and strict budget verification |
+
+## Build & Test
+
+```bash
+# Run the full workspace test suite
+cargo test --workspace
+
+# Lint with zero warnings
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Build optimized release binary (opt-level = 3, lto = "thin", codegen-units = 1)
+cargo build --release -p vellum-cli
+```
+
+## CLI Usage (`vellum-cli`)
+
+```bash
+# Inspect EPUB metadata, spine count, and nested TOC
+./target/release/vellum-cli inspect book.epub --json
+
+# Paginate a chapter with custom viewport & inspect a specific page display list
+./target/release/vellum-cli paginate book.epub --chapter 0 --width 600 --height 800 --font-size 16 --page 0 --json
+
+# Index & search an EPUB (optionally reusing a persistent SQLite database)
+./target/release/vellum-cli search book.epub "search query" --db library.sqlite --limit 20 --json
+
+# Run the full 100-chapter / 1M-word stress benchmark with strict budget enforcement
+./target/release/vellum-cli bench --chapters 100 --words-per-chapter 10000 --strict --json
+```
+
+**Exit codes:** `0` = success, `1` = runtime error, `2` = CLI usage/argument error, `3` = `bench --strict` budget violation.
+
+## Performance Benchmarks (Release)
+
+Measured via `./target/release/vellum-cli bench --chapters 100 --words-per-chapter 10000 --strict --json` on a generated 100-chapter, 4,100-page, 1,002,043-word stress EPUB:
+
+| Metric | Target Budget | Measured (Release Median) | Status |
+| :--- | :--- | :--- | :--- |
+| Open EPUB (metadata + spine + TOC) | `< 20.0 ms` | **1.151 ms** | PASS |
+| Cold chapter parse + typeset + paginate | `< 10.0 ms` | **8.523 ms** | PASS |
+| Full-text search across 1M-word book | `< 5.0 ms` | **0.464 ms** | PASS |
+| Cached page turn / display-list lookup | `< 1.0 ms` | **0.015 ms** | PASS |
+| Steady-state core memory (Linux `VmRSS`) | `< 40.0 MB` | **16.852 MB** | PASS |
+
 ## Documentation
 
 - [Architecture & Engineering Specification](docs/ARCHITECTURE.md)

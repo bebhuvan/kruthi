@@ -1,0 +1,121 @@
+//! Integration tests for `vellum-cli` subcommands, JSON output hygiene, and exit codes.
+
+use std::process::Command;
+
+use vellum_core::{generate_sample_epub, EpubVersion};
+
+fn cli_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_vellum-cli")
+}
+
+#[test]
+fn cli_usage_and_missing_file_exit_codes() {
+    // Missing subcommand -> exit code 2
+    let out = Command::new(cli_bin()).output().expect("run vellum-cli");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+
+    // Invalid geometry -> exit code 2
+    let out = Command::new(cli_bin())
+        .args(["paginate", "book.epub", "--width", "-10"])
+        .output()
+        .expect("run paginate invalid");
+    assert_eq!(out.status.code(), Some(2));
+
+    // Missing EPUB file -> exit code 1
+    let out = Command::new(cli_bin())
+        .args(["inspect", "/nonexistent/vellum_missing_book.epub"])
+        .output()
+        .expect("run inspect missing");
+    assert_eq!(out.status.code(), Some(1));
+
+    // Missing --epub in bench -> exit code 1
+    let out = Command::new(cli_bin())
+        .args(["bench", "--epub", "/nonexistent/vellum_missing_book.epub"])
+        .output()
+        .expect("run bench missing");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn cli_inspect_paginate_search_and_bench_json_roundtrip() {
+    let bytes = generate_sample_epub(EpubVersion::V3).expect("sample epub");
+    let unique = format!(
+        "vellum-cli-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let epub_path = std::env::temp_dir().join(format!("{unique}.epub"));
+    let db_path = std::env::temp_dir().join(format!("{unique}.sqlite"));
+    std::fs::write(&epub_path, &bytes).expect("write epub");
+    let epub_str = epub_path.to_str().unwrap();
+    let db_str = db_path.to_str().unwrap();
+
+    // 1. inspect --json
+    let out = Command::new(cli_bin())
+        .args(["inspect", epub_str, "--json"])
+        .output()
+        .expect("inspect");
+    assert_eq!(out.status.code(), Some(0));
+    let inspected: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("valid inspect json");
+    assert!(inspected["spine_count"].as_u64().unwrap_or(0) >= 2);
+    assert!(inspected["open_ms"].as_f64().is_some());
+
+    // 2. paginate --json --page 0
+    let out = Command::new(cli_bin())
+        .args(["paginate", epub_str, "--chapter", "0", "--page", "0", "--json"])
+        .output()
+        .expect("paginate");
+    assert_eq!(out.status.code(), Some(0));
+    let paginated: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("valid paginate json");
+    assert!(paginated["page_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(paginated["selected_page"]["items"].is_array());
+
+    // 3. search --db --json (first run indexes, second run reuses persisted index)
+    let out1 = Command::new(cli_bin())
+        .args(["search", epub_str, "Vellum", "--db", db_str, "--json"])
+        .output()
+        .expect("search 1");
+    assert_eq!(out1.status.code(), Some(0));
+    let s1: serde_json::Value = serde_json::from_slice(&out1.stdout).expect("valid search json 1");
+    assert_eq!(s1["indexed"], serde_json::Value::Bool(true));
+
+    let out2 = Command::new(cli_bin())
+        .args(["search", epub_str, "Vellum", "--db", db_str, "--json"])
+        .output()
+        .expect("search 2");
+    assert_eq!(out2.status.code(), Some(0));
+    let s2: serde_json::Value = serde_json::from_slice(&out2.stdout).expect("valid search json 2");
+    assert_eq!(s2["indexed"], serde_json::Value::Bool(false));
+
+    // 4. bench --chapters 2 --words-per-chapter 200 --iterations 2 --json
+    let out_bench = Command::new(cli_bin())
+        .args([
+            "bench",
+            "--chapters",
+            "2",
+            "--words-per-chapter",
+            "200",
+            "--iterations",
+            "2",
+            "--json",
+        ])
+        .output()
+        .expect("bench");
+    assert_eq!(out_bench.status.code(), Some(0));
+    let bench_json: serde_json::Value =
+        serde_json::from_slice(&out_bench.stdout).expect("valid bench json");
+    assert_eq!(bench_json["chapter_count"], serde_json::json!(2));
+    assert!(bench_json["metrics"]["open_ms"].as_f64().is_some());
+    assert!(bench_json["budgets"]["search_ms"]["target"].as_f64() == Some(5.0));
+
+    let _ = std::fs::remove_file(&epub_path);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{db_str}-wal"));
+    let _ = std::fs::remove_file(format!("{db_str}-shm"));
+}

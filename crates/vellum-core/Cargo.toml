@@ -10,3 +10,6 @@ vellum-epub.workspace = true
 vellum-layout.workspace = true
 vellum-store.workspace = true
 vellum-ai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
