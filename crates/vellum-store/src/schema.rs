@@ -1,0 +1,206 @@
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::error::{Result, StoreError};
+
+/// Current SQLite schema version stored in `PRAGMA user_version`.
+pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+
+const PRAGMAS_SQL: &str = r#"
+PRAGMA busy_timeout = 5000;
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -8000;
+"#;
+
+const MIGRATION_V1_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS store_meta (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS books (
+    id             TEXT PRIMARY KEY NOT NULL,
+    title          TEXT NOT NULL,
+    authors        TEXT NOT NULL DEFAULT '[]',
+    language       TEXT,
+    publisher      TEXT,
+    identifier     TEXT,
+    format         TEXT NOT NULL DEFAULT 'epub',
+    file_path      TEXT,
+    file_hash      TEXT,
+    chapter_count  INTEGER NOT NULL DEFAULT 0,
+    word_count     INTEGER NOT NULL DEFAULT 0,
+    added_at       INTEGER NOT NULL,
+    last_opened_at INTEGER,
+    updated_at     INTEGER NOT NULL,
+    deleted_at     INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_books_active_opened
+    ON books(last_opened_at DESC, added_at DESC)
+    WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_books_file_hash
+    ON books(file_hash)
+    WHERE file_hash IS NOT NULL AND deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_books_identifier
+    ON books(identifier)
+    WHERE identifier IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS chapter_chunks (
+    rowid         INTEGER PRIMARY KEY,
+    book_id       TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    chapter_index INTEGER NOT NULL,
+    chunk_index   INTEGER NOT NULL,
+    char_offset   INTEGER NOT NULL,
+    title         TEXT NOT NULL DEFAULT '',
+    body          TEXT NOT NULL,
+    UNIQUE(book_id, chapter_index, chunk_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chapter_chunks_book_chapter
+    ON chapter_chunks(book_id, chapter_index);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chapters_fts USING fts5(
+    title,
+    body,
+    book_id UNINDEXED,
+    chapter_index UNINDEXED,
+    content='chapter_chunks',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS chapter_chunks_ai
+AFTER INSERT ON chapter_chunks BEGIN
+    INSERT INTO chapters_fts(rowid, title, body, book_id, chapter_index)
+    VALUES (new.rowid, new.title, new.body, new.book_id, new.chapter_index);
+END;
+
+CREATE TRIGGER IF NOT EXISTS chapter_chunks_ad
+AFTER DELETE ON chapter_chunks BEGIN
+    INSERT INTO chapters_fts(chapters_fts, rowid, title, body, book_id, chapter_index)
+    VALUES ('delete', old.rowid, old.title, old.body, old.book_id, old.chapter_index);
+END;
+
+CREATE TRIGGER IF NOT EXISTS chapter_chunks_au
+AFTER UPDATE ON chapter_chunks BEGIN
+    INSERT INTO chapters_fts(chapters_fts, rowid, title, body, book_id, chapter_index)
+    VALUES ('delete', old.rowid, old.title, old.body, old.book_id, old.chapter_index);
+    INSERT INTO chapters_fts(rowid, title, body, book_id, chapter_index)
+    VALUES (new.rowid, new.title, new.body, new.book_id, new.chapter_index);
+END;
+
+CREATE TABLE IF NOT EXISTS reading_progress (
+    book_id       TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+    chapter_index INTEGER NOT NULL,
+    char_offset   INTEGER NOT NULL,
+    cfi           TEXT,
+    percentage    REAL NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS highlights (
+    id                  TEXT PRIMARY KEY NOT NULL,
+    book_id             TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    start_chapter_index INTEGER NOT NULL,
+    start_char_offset   INTEGER NOT NULL,
+    start_cfi           TEXT,
+    end_chapter_index   INTEGER NOT NULL,
+    end_char_offset     INTEGER NOT NULL,
+    end_cfi             TEXT,
+    prefix              TEXT NOT NULL,
+    exact               TEXT NOT NULL,
+    suffix              TEXT NOT NULL,
+    color               TEXT NOT NULL,
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL,
+    deleted_at          INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_highlights_book
+    ON highlights (book_id, start_chapter_index, start_char_offset)
+    WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS notes (
+    id            TEXT PRIMARY KEY NOT NULL,
+    book_id       TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    highlight_id  TEXT,
+    chapter_index INTEGER,
+    char_offset   INTEGER,
+    cfi           TEXT,
+    body          TEXT NOT NULL,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    deleted_at    INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_notes_book
+    ON notes (book_id, created_at)
+    WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_notes_highlight
+    ON notes (highlight_id)
+    WHERE highlight_id IS NOT NULL AND deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS sync_ops (
+    op_id       TEXT PRIMARY KEY NOT NULL,
+    hlc_ts      TEXT NOT NULL,
+    device_id   TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id   TEXT NOT NULL,
+    book_id     TEXT NOT NULL,
+    op_kind     TEXT NOT NULL,
+    payload     TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_ops_hlc
+    ON sync_ops (hlc_ts ASC, op_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_sync_ops_entity
+    ON sync_ops (entity_type, entity_id, hlc_ts DESC, op_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_sync_ops_book
+    ON sync_ops (book_id, hlc_ts ASC, op_id ASC);
+"#;
+
+/// Apply connection-level SQLite pragmas outside any transaction.
+pub(crate) fn apply_pragmas(conn: &Connection) -> Result<()> {
+    conn.execute_batch(PRAGMAS_SQL)?;
+    Ok(())
+}
+
+/// Query current `PRAGMA user_version`.
+pub(crate) fn read_schema_version(conn: &Connection) -> Result<i32> {
+    let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(version)
+}
+
+/// Run transactional `PRAGMA user_version` migrations up to [`CURRENT_SCHEMA_VERSION`].
+///
+/// Fails closed with [`StoreError::UnsupportedSchemaVersion`] if the database was created
+/// by a newer schema version.
+pub(crate) fn migrate(conn: &mut Connection) -> Result<i32> {
+    let version = read_schema_version(conn)?;
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StoreError::UnsupportedSchemaVersion {
+            found: version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    if version == CURRENT_SCHEMA_VERSION {
+        return Ok(version);
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if version < 1 {
+        tx.execute_batch(MIGRATION_V1_SQL)?;
+        tx.pragma_update(None, "user_version", 1)?;
+    }
+    tx.commit()?;
+    Ok(CURRENT_SCHEMA_VERSION)
+}
