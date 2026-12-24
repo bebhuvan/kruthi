@@ -1234,67 +1234,130 @@ impl<'a> CascadeIndex<'a> {
 
         // 3. Collect candidate rules from index
         scratch.clear();
-        if let Some(ref id) = el.id {
-            if let Some(list) = self.by_id.get(id.as_str()) {
-                scratch.extend_from_slice(list);
+        if !self.rules.is_empty() {
+            if !self.by_id.is_empty() {
+                if let Some(ref id) = el.id {
+                    if let Some(list) = self.by_id.get(id.as_str()) {
+                        scratch.extend_from_slice(list);
+                    }
+                }
+            }
+            if !self.by_class.is_empty() {
+                for cls in &el.classes {
+                    if let Some(list) = self.by_class.get(cls.as_str()) {
+                        scratch.extend_from_slice(list);
+                    }
+                }
+            }
+            if !self.by_tag.is_empty() {
+                if let Some(list) = self.by_tag.get(el.tag()) {
+                    scratch.extend_from_slice(list);
+                }
+            }
+            if !self.universal.is_empty() {
+                scratch.extend_from_slice(&self.universal);
             }
         }
-        for cls in &el.classes {
-            if let Some(list) = self.by_class.get(cls.as_str()) {
-                scratch.extend_from_slice(list);
-            }
-        }
-        if let Some(list) = self.by_tag.get(el.tag()) {
-            scratch.extend_from_slice(list);
-        }
-        if !self.universal.is_empty() {
-            scratch.extend_from_slice(&self.universal);
-        }
 
-        // Inline style declarations
-        let inline_decls = el
-            .attr("style")
-            .map(parse_inline_declarations)
-            .unwrap_or_default();
+        let style_attr = el.attr("style");
 
-        // Collect all matched declarations with cascade sort key:
-        // (important, origin, specificity, source_order, decl_idx)
-        // origin: 1 = author stylesheet, 2 = inline style=""
-        type CascadeKey = (bool, u8, Specificity, u32, usize);
-        let mut matched: Vec<(CascadeKey, &Declaration)> = Vec::new();
-        for &rule_idx in scratch.iter() {
-            let rule = &self.rules[rule_idx];
-            if rule.selector.matches(arena, node_id) {
-                for (di, decl) in rule.declarations.iter().enumerate() {
+        if !scratch.is_empty() || style_attr.is_some() {
+            let parent_font_size = parent_block.font_size_em;
+            let parent_inline_font_size = parent_inline.font_size_em;
+
+            // Fast-path: single candidate stylesheet rule and no inline style="".
+            if style_attr.is_none() && scratch.len() == 1 {
+                let rule = &self.rules[scratch[0]];
+                if rule.selector.matches(arena, node_id) {
+                    let has_important = rule.declarations.iter().any(|d| d.important);
+                    if !has_important {
+                        for decl in rule.declarations {
+                            apply_property(
+                                &decl.property,
+                                parent_font_size,
+                                parent_inline_font_size,
+                                reader_style.font_size_scale,
+                                &mut display,
+                                &mut block,
+                                &mut inline,
+                            );
+                        }
+                    } else {
+                        for decl in rule.declarations.iter().filter(|d| !d.important) {
+                            apply_property(
+                                &decl.property,
+                                parent_font_size,
+                                parent_inline_font_size,
+                                reader_style.font_size_scale,
+                                &mut display,
+                                &mut block,
+                                &mut inline,
+                            );
+                        }
+                        for decl in rule.declarations.iter().filter(|d| d.important) {
+                            apply_property(
+                                &decl.property,
+                                parent_font_size,
+                                parent_inline_font_size,
+                                reader_style.font_size_scale,
+                                &mut display,
+                                &mut block,
+                                &mut inline,
+                            );
+                        }
+                    }
+                }
+            } else {
+                // Inline style declarations
+                let inline_decls = style_attr
+                    .map(parse_inline_declarations)
+                    .unwrap_or_default();
+
+                // Collect all matched declarations with cascade sort key:
+                // (important, origin, specificity, source_order, decl_idx)
+                // origin: 1 = author stylesheet, 2 = inline style=""
+                type CascadeKey = (bool, u8, Specificity, u32, usize);
+                let mut matched: Vec<(CascadeKey, &Declaration)> = Vec::new();
+                for &rule_idx in scratch.iter() {
+                    let rule = &self.rules[rule_idx];
+                    if rule.selector.matches(arena, node_id) {
+                        for (di, decl) in rule.declarations.iter().enumerate() {
+                            matched.push((
+                                (
+                                    decl.important,
+                                    1,
+                                    rule.selector.specificity,
+                                    rule.source_order,
+                                    di,
+                                ),
+                                decl,
+                            ));
+                        }
+                    }
+                }
+                for (di, decl) in inline_decls.iter().enumerate() {
                     matched.push((
-                        (decl.important, 1, rule.selector.specificity, rule.source_order, di),
+                        (decl.important, 2, Specificity(0, 0, 0), u32::MAX, di),
                         decl,
                     ));
                 }
+
+                if matched.len() > 1 {
+                    matched.sort_by_key(|(key, _)| *key);
+                }
+
+                for (_, decl) in matched {
+                    apply_property(
+                        &decl.property,
+                        parent_font_size,
+                        parent_inline_font_size,
+                        reader_style.font_size_scale,
+                        &mut display,
+                        &mut block,
+                        &mut inline,
+                    );
+                }
             }
-        }
-        for (di, decl) in inline_decls.iter().enumerate() {
-            matched.push((
-                (decl.important, 2, Specificity(0, 0, 0), u32::MAX, di),
-                decl,
-            ));
-        }
-
-        matched.sort_by_key(|(key, _)| *key);
-
-        let parent_font_size = parent_block.font_size_em;
-        let parent_inline_font_size = parent_inline.font_size_em;
-
-        for (_, decl) in matched {
-            apply_property(
-                &decl.property,
-                parent_font_size,
-                parent_inline_font_size,
-                reader_style.font_size_scale,
-                &mut display,
-                &mut block,
-                &mut inline,
-            );
         }
 
         // Clamp font sizes and line height to sane bounds

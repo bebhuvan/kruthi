@@ -6,7 +6,7 @@
 
 use vellum_epub::{ComputedBlockStyle, Inline, TextAlign, WhiteSpace};
 
-use crate::metrics::{is_wide_char, FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
+use crate::metrics::{is_wide_char, FontMetrics, FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
 
 /// Infinite penalty constant (TeX `\infty = 10000`).
 pub const INF_PENALTY: f32 = 10_000.0;
@@ -123,31 +123,73 @@ pub struct BrokenLine {
     pub is_forced_or_last: bool,
 }
 
+/// Hot active-list entry stored inline in `KpScratch::active` (32 bytes).
 #[derive(Debug, Clone, Copy)]
-struct ActiveNode {
-    break_idx: usize,
-    after_idx: usize,
+struct ActiveEntry {
     after_w: f32,
     after_y: f32,
     after_z: f32,
-    line: u32,
-    fitness: u8,
-    flagged: bool,
     total_demerits: f32,
-    adjustment_ratio: f32,
+    after_idx: u32,
+    node_idx: u32,
+    line: u32,
+    /// Bits `0..2`: TeX fitness class (`0..=3`); bit `2`: `flagged` boolean.
+    fitness_flagged: u8,
+}
+
+impl ActiveEntry {
+    #[inline]
+    fn new(
+        after: [f32; 3],
+        total_demerits: f32,
+        after_idx: u32,
+        node_idx: u32,
+        line: u32,
+        fitness: u8,
+        flagged: bool,
+    ) -> Self {
+        Self {
+            after_w: after[0],
+            after_y: after[1],
+            after_z: after[2],
+            total_demerits,
+            after_idx,
+            node_idx,
+            line,
+            fitness_flagged: (fitness & 0x03) | ((flagged as u8) << 2),
+        }
+    }
+
+    #[inline]
+    fn fitness(self) -> u8 {
+        self.fitness_flagged & 0x03
+    }
+
+    #[inline]
+    fn flagged(self) -> bool {
+        (self.fitness_flagged & 0x04) != 0
+    }
+}
+
+/// Cold backtracking node stored in `KpScratch::nodes` (16 bytes).
+#[derive(Debug, Clone, Copy)]
+struct BacktrackNode {
+    break_idx: u32,
+    after_idx: u32,
     prev_node: u32,
+    adjustment_ratio: f32,
 }
 
 /// Reusable scratch buffers for zero-allocation-per-paragraph Knuth-Plass DP.
 #[derive(Debug, Default)]
 pub struct KpScratch {
     pub items: Vec<KpItem>,
-    sum_w: Vec<f32>,
-    sum_y: Vec<f32>,
-    sum_z: Vec<f32>,
-    nodes: Vec<ActiveNode>,
-    active: Vec<u32>,
+    prefix: Vec<[f32; 3]>,
+    nodes: Vec<BacktrackNode>,
+    active: Vec<ActiveEntry>,
     chain: Vec<u32>,
+    pub(crate) lines: Vec<BrokenLine>,
+    pub(crate) inline_fonts: Vec<Option<(FontSpec, FontMetrics)>>,
 }
 
 impl KpScratch {
@@ -157,12 +199,12 @@ impl KpScratch {
 
     pub fn clear(&mut self) {
         self.items.clear();
-        self.sum_w.clear();
-        self.sum_y.clear();
-        self.sum_z.clear();
+        self.prefix.clear();
         self.nodes.clear();
         self.active.clear();
         self.chain.clear();
+        self.lines.clear();
+        self.inline_fonts.clear();
     }
 }
 
@@ -197,6 +239,53 @@ fn sanitize_indent(first_line_indent: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub fn tokenize_inlines(
     inlines: &[Inline],
+    block_style: &ComputedBlockStyle,
+    available_width: f32,
+    base_font_size: f32,
+    measurer: &dyn TextMeasurer,
+    config: &KnuthPlassConfig,
+    out_items: &mut Vec<KpItem>,
+) {
+    tokenize_inlines_inner(
+        inlines,
+        None,
+        block_style,
+        available_width,
+        base_font_size,
+        measurer,
+        config,
+        out_items,
+    );
+}
+
+/// Internal variant that reuses precomputed per-inline `(FontSpec, FontMetrics)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tokenize_inlines_with_fonts(
+    inlines: &[Inline],
+    inline_fonts: &[Option<(FontSpec, FontMetrics)>],
+    block_style: &ComputedBlockStyle,
+    available_width: f32,
+    base_font_size: f32,
+    measurer: &dyn TextMeasurer,
+    config: &KnuthPlassConfig,
+    out_items: &mut Vec<KpItem>,
+) {
+    tokenize_inlines_inner(
+        inlines,
+        Some(inline_fonts),
+        block_style,
+        available_width,
+        base_font_size,
+        measurer,
+        config,
+        out_items,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tokenize_inlines_inner(
+    inlines: &[Inline],
+    inline_fonts: Option<&[Option<(FontSpec, FontMetrics)>]>,
     block_style: &ComputedBlockStyle,
     available_width: f32,
     base_font_size: f32,
@@ -281,8 +370,16 @@ pub fn tokenize_inlines(
                 if text.is_empty() {
                     continue;
                 }
-                let font = FontSpec::from_inline(style, safe_base_font_size);
-                let fm = measurer.font_metrics(&font);
+                let owned_font;
+                let (font, fm) = if let Some(Some((spec, metrics))) =
+                    inline_fonts.and_then(|fonts| fonts.get(idx))
+                {
+                    (spec, *metrics)
+                } else {
+                    owned_font = FontSpec::from_inline(style, safe_base_font_size);
+                    let m = measurer.font_metrics(&owned_font);
+                    (&owned_font, m)
+                };
                 let space_w = fm.space_width;
                 let space_stretch = if ragged {
                     space_w * 1.5
@@ -297,7 +394,7 @@ pub fn tokenize_inlines(
                             text,
                             inline_idx,
                             *char_offset,
-                            &font,
+                            font,
                             max_box_width,
                             measurer,
                             out_items,
@@ -313,7 +410,7 @@ pub fn tokenize_inlines(
                             *char_offset,
                             text.chars().count(),
                             inline_idx,
-                            &font,
+                            font,
                             max_box_width,
                             measurer,
                             out_items,
@@ -327,7 +424,7 @@ pub fn tokenize_inlines(
                             text,
                             inline_idx,
                             *char_offset,
-                            &font,
+                            font,
                             fm.hyphen_width,
                             space_w,
                             space_stretch,
@@ -478,6 +575,142 @@ fn tokenize_normal_text(
         let bytes = text.as_bytes();
         let len = bytes.len();
         let mut word_start = 0_usize;
+
+        if let Some((table, scale)) = measurer.ascii_width_table(font) {
+            let mut word_em = 0.0_f32;
+            let tab_w = table[b'\t' as usize] * scale;
+
+            for i in 0..len {
+                let b = bytes[i];
+                if b == b' ' || b == b'\t' {
+                    if i > word_start {
+                        push_measured_box_or_split(
+                            text,
+                            word_start,
+                            i,
+                            base_char_offset + word_start,
+                            i - word_start,
+                            word_em * scale,
+                            inline_idx,
+                            font,
+                            max_box_width,
+                            measurer,
+                            out_items,
+                            unbroken_width,
+                        );
+                        word_em = 0.0;
+                    }
+                    let slice = TextSliceRef {
+                        inline_idx,
+                        byte_start: i as u32,
+                        byte_end: (i + 1) as u32,
+                        char_offset: base_char_offset + i,
+                        char_len: 1,
+                    };
+                    let w = if b == b'\t' { tab_w } else { space_w };
+                    if preserve_spaces && !matches!(out_items.last(), Some(KpItem::Box { .. })) {
+                        out_items.push(KpItem::Box {
+                            width: w,
+                            slice,
+                            is_image: false,
+                        });
+                        *unbroken_width += w;
+                    } else {
+                        out_items.push(KpItem::Glue {
+                            width: w,
+                            stretch: space_stretch,
+                            shrink: space_shrink,
+                            source: Some(slice),
+                        });
+                        *unbroken_width = 0.0;
+                    }
+                    word_start = i + 1;
+                } else if b == b'\n' {
+                    if i > word_start {
+                        push_measured_box_or_split(
+                            text,
+                            word_start,
+                            i,
+                            base_char_offset + word_start,
+                            i - word_start,
+                            word_em * scale,
+                            inline_idx,
+                            font,
+                            max_box_width,
+                            measurer,
+                            out_items,
+                            unbroken_width,
+                        );
+                        word_em = 0.0;
+                    }
+                    out_items.push(KpItem::Glue {
+                        width: 0.0,
+                        stretch: INF_STRETCH,
+                        shrink: 0.0,
+                        source: None,
+                    });
+                    out_items.push(KpItem::Penalty {
+                        width: 0.0,
+                        penalty: -INF_PENALTY,
+                        flagged: false,
+                        kind: PenaltyKind::ForcedBreak,
+                        char_offset: base_char_offset + i,
+                        inline_idx,
+                    });
+                    *unbroken_width = 0.0;
+                    word_start = i + 1;
+                } else if b == b'-' {
+                    word_em += table[b'-' as usize];
+                    let end = i + 1;
+                    push_measured_box_or_split(
+                        text,
+                        word_start,
+                        end,
+                        base_char_offset + word_start,
+                        end - word_start,
+                        word_em * scale,
+                        inline_idx,
+                        font,
+                        max_box_width,
+                        measurer,
+                        out_items,
+                        unbroken_width,
+                    );
+                    word_em = 0.0;
+                    word_start = end;
+                    if end < len && !bytes[end].is_ascii_whitespace() {
+                        out_items.push(KpItem::Penalty {
+                            width: 0.0,
+                            penalty: config.explicit_hyphen_penalty,
+                            flagged: true,
+                            kind: PenaltyKind::ExplicitHyphen,
+                            char_offset: base_char_offset + end,
+                            inline_idx,
+                        });
+                        *unbroken_width = 0.0;
+                    }
+                } else {
+                    word_em += table[b as usize];
+                }
+            }
+            if word_start < len {
+                push_measured_box_or_split(
+                    text,
+                    word_start,
+                    len,
+                    base_char_offset + word_start,
+                    len - word_start,
+                    word_em * scale,
+                    inline_idx,
+                    font,
+                    max_box_width,
+                    measurer,
+                    out_items,
+                    unbroken_width,
+                );
+            }
+            return;
+        }
 
         for i in 0..len {
             let b = bytes[i];
@@ -843,6 +1076,68 @@ fn tokenize_normal_text(
     }
 }
 
+/// Push a pre-measured text slice as a `KpItem::Box`, falling back to char-splitting
+/// only when `w > max_box_width`.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn push_measured_box_or_split(
+    full_text: &str,
+    byte_start: usize,
+    byte_end: usize,
+    char_start: usize,
+    char_len: usize,
+    w: f32,
+    inline_idx: u32,
+    font: &FontSpec,
+    max_box_width: f32,
+    measurer: &dyn TextMeasurer,
+    out_items: &mut Vec<KpItem>,
+    unbroken_width: &mut f32,
+) {
+    if byte_start >= byte_end || char_len == 0 {
+        return;
+    }
+    if w <= max_box_width {
+        if *unbroken_width > 0.0 && *unbroken_width + w > max_box_width {
+            out_items.push(KpItem::Penalty {
+                width: 0.0,
+                penalty: 500.0,
+                flagged: false,
+                kind: PenaltyKind::ZeroWidth,
+                char_offset: char_start,
+                inline_idx,
+            });
+            *unbroken_width = 0.0;
+        }
+        out_items.push(KpItem::Box {
+            width: w,
+            slice: TextSliceRef {
+                inline_idx,
+                byte_start: byte_start as u32,
+                byte_end: byte_end as u32,
+                char_offset: char_start,
+                char_len: char_len as u32,
+            },
+            is_image: false,
+        });
+        *unbroken_width += w;
+        return;
+    }
+    push_box_or_split(
+        full_text,
+        byte_start,
+        byte_end,
+        char_start,
+        char_len,
+        inline_idx,
+        font,
+        max_box_width,
+        measurer,
+        out_items,
+        unbroken_width,
+    );
+}
+
 /// Push a text slice as a `KpItem::Box`, splitting at character boundaries via `fit_prefix`
 /// if it exceeds `max_box_width` (or inserting an emergency break if an adjacent run overflows).
 #[allow(clippy::too_many_arguments)]
@@ -946,10 +1241,11 @@ fn push_box_or_split(
     }
 }
 
-/// Break a pre-tokenized [`KpItem`] slice using 3-tier Knuth-Plass DP:
+/// Break a pre-tokenized [`KpItem`] slice using tiered Knuth-Plass DP:
 /// 1. Pass 1: Strict Knuth-Plass (`config.tolerance`, `config.emergency_stretch`).
-/// 2. Pass 2: Relaxed Knuth-Plass with emergency stretch.
-/// 3. Pass 3: O(N) greedy first-fit fallback (guaranteed to succeed).
+/// 2. Pass 2a: Moderate emergency stretch (`max(3.0)`, `max(avail * 0.08)`).
+/// 3. Pass 2b: Wide emergency stretch (`max(6.0)`, `max(avail * 0.25)`).
+/// 4. Pass 3: O(N) greedy first-fit fallback (guaranteed to succeed).
 pub fn break_items(
     items: &[KpItem],
     available_width: f32,
@@ -957,54 +1253,88 @@ pub fn break_items(
     config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
 ) -> Vec<BrokenLine> {
+    let mut lines = Vec::new();
+    break_items_into(items, available_width, first_line_indent, config, scratch, &mut lines);
+    lines
+}
+
+/// Same as [`break_items`], reusing `out_lines` to avoid per-paragraph `Vec<BrokenLine>` allocation.
+pub fn break_items_into(
+    items: &[KpItem],
+    available_width: f32,
+    first_line_indent: f32,
+    config: &KnuthPlassConfig,
+    scratch: &mut KpScratch,
+    out_lines: &mut Vec<BrokenLine>,
+) {
+    out_lines.clear();
     if items.is_empty() {
-        return Vec::new();
+        return;
     }
 
     let avail = sanitize_width(available_width);
     let indent = sanitize_indent(first_line_indent);
-    build_prefix_sums(items, &mut scratch.sum_w, &mut scratch.sum_y, &mut scratch.sum_z);
+    build_prefix_sums(items, &mut scratch.prefix);
 
     // Pass 1: strict Knuth-Plass.
-    if let Some(lines) = run_kp_dp(
+    if run_kp_dp(
         items,
         avail,
         indent,
         config.tolerance,
         config.emergency_stretch,
         config,
-        &scratch.sum_w,
-        &scratch.sum_y,
-        &scratch.sum_z,
+        &scratch.prefix,
         &mut scratch.nodes,
         &mut scratch.active,
         &mut scratch.chain,
+        out_lines,
     ) {
-        return lines;
+        return;
     }
 
-    // Pass 2: emergency stretch pass.
-    let emerg_tol = config.tolerance.max(6.0);
-    let emerg_stretch = config.emergency_stretch.max(avail * 0.25);
-    if let Some(lines) = run_kp_dp(
+    // Pass 2a: moderate emergency stretch (keeps active set tight on justified prose).
+    let emerg_tol_a = config.tolerance.max(3.0);
+    let emerg_stretch_a = config.emergency_stretch.max(avail * 0.08);
+    if (emerg_tol_a > config.tolerance || emerg_stretch_a > config.emergency_stretch)
+        && run_kp_dp(
+            items,
+            avail,
+            indent,
+            emerg_tol_a,
+            emerg_stretch_a,
+            config,
+            &scratch.prefix,
+            &mut scratch.nodes,
+            &mut scratch.active,
+            &mut scratch.chain,
+            out_lines,
+        )
+    {
+        return;
+    }
+
+    // Pass 2b: wide emergency stretch pass.
+    let emerg_tol_b = config.tolerance.max(6.0);
+    let emerg_stretch_b = config.emergency_stretch.max(avail * 0.25);
+    if run_kp_dp(
         items,
         avail,
         indent,
-        emerg_tol,
-        emerg_stretch,
+        emerg_tol_b,
+        emerg_stretch_b,
         config,
-        &scratch.sum_w,
-        &scratch.sum_y,
-        &scratch.sum_z,
+        &scratch.prefix,
         &mut scratch.nodes,
         &mut scratch.active,
         &mut scratch.chain,
+        out_lines,
     ) {
-        return lines;
+        return;
     }
 
     // Pass 3: guaranteed O(N) greedy fallback.
-    greedy_break_items(items, avail, indent)
+    greedy_break_items_into(items, avail, indent, out_lines);
 }
 
 /// Convenience helper that tokenizes `inlines` and runs [`break_items`] using `scratch`.
@@ -1037,21 +1367,15 @@ pub fn break_paragraph(
     lines
 }
 
-fn build_prefix_sums(items: &[KpItem], sum_w: &mut Vec<f32>, sum_y: &mut Vec<f32>, sum_z: &mut Vec<f32>) {
+fn build_prefix_sums(items: &[KpItem], prefix: &mut Vec<[f32; 3]>) {
     let n = items.len();
-    sum_w.clear();
-    sum_y.clear();
-    sum_z.clear();
-    sum_w.reserve(n + 1);
-    sum_y.reserve(n + 1);
-    sum_z.reserve(n + 1);
+    prefix.clear();
+    prefix.reserve(n + 1);
 
     let mut w = 0.0_f32;
     let mut y = 0.0_f32;
     let mut z = 0.0_f32;
-    sum_w.push(0.0);
-    sum_y.push(0.0);
-    sum_z.push(0.0);
+    prefix.push([0.0, 0.0, 0.0]);
 
     for item in items {
         match *item {
@@ -1070,9 +1394,7 @@ fn build_prefix_sums(items: &[KpItem], sum_w: &mut Vec<f32>, sum_y: &mut Vec<f32
             }
             KpItem::Penalty { .. } => {}
         }
-        sum_w.push(w);
-        sum_y.push(y);
-        sum_z.push(z);
+        prefix.push([w, y, z]);
     }
 }
 
@@ -1120,36 +1442,41 @@ fn run_kp_dp(
     tolerance: f32,
     emergency_stretch: f32,
     config: &KnuthPlassConfig,
-    sum_w: &[f32],
-    sum_y: &[f32],
-    sum_z: &[f32],
-    nodes: &mut Vec<ActiveNode>,
-    active: &mut Vec<u32>,
+    prefix: &[[f32; 3]],
+    nodes: &mut Vec<BacktrackNode>,
+    active: &mut Vec<ActiveEntry>,
     chain: &mut Vec<u32>,
-) -> Option<Vec<BrokenLine>> {
+    out_lines: &mut Vec<BrokenLine>,
+) -> bool {
     nodes.clear();
     active.clear();
 
     let root_after = after_break_index(items, 0);
-    nodes.push(ActiveNode {
+    nodes.push(BacktrackNode {
         break_idx: 0,
-        after_idx: root_after,
-        after_w: sum_w[root_after],
-        after_y: sum_y[root_after],
-        after_z: sum_z[root_after],
-        line: 0,
-        fitness: 1,
-        flagged: false,
-        total_demerits: 0.0,
-        adjustment_ratio: 0.0,
+        after_idx: root_after as u32,
         prev_node: u32::MAX,
+        adjustment_ratio: 0.0,
     });
-    active.push(0);
+    active.push(ActiveEntry::new(
+        prefix[root_after],
+        0.0,
+        root_after as u32,
+        0,
+        0,
+        1,
+        false,
+    ));
+
+    let first_target_w = (available_width - first_line_indent).max(1.0);
+    let rest_target_w = available_width.max(1.0);
+    let line_pen = config.line_penalty;
+    let line_pen_sq = line_pen * line_pen;
 
     let n = items.len();
     for j in 0..n {
         if active.is_empty() {
-            return None;
+            return false;
         }
 
         let (is_legal, pen_w, pen_val, pen_flagged, is_forced) = match items[j] {
@@ -1173,32 +1500,63 @@ fn run_kp_dp(
             continue;
         }
 
-        // Best candidate for each of the 4 TeX fitness classes.
-        // Stored as (demerits, prev_node_idx, adjustment_ratio, line).
-        let mut best: [Option<(f32, u32, f32, u32)>; 4] = [None; 4];
+        // Hoist j-invariants out of the inner active-set loop.
+        let [sum_w_j, sum_y_j, sum_z_j] = prefix[j];
+        let cur_w = sum_w_j + pen_w;
+        let pen_nonneg = pen_val >= 0.0;
+        let pen_term = if pen_nonneg {
+            pen_val * pen_val
+        } else if pen_val > -INF_PENALTY {
+            -(pen_val * pen_val)
+        } else {
+            0.0
+        };
+        let base_min_dem = line_pen_sq + pen_term;
+
+        // Best candidate for each of the 4 TeX fitness classes:
+        // (total_demerits, prev_node_idx, adjustment_ratio, line).
+        let mut best: [(f32, u32, f32, u32); 4] = [(f32::INFINITY, u32::MAX, 0.0, 0); 4];
+        let mut any_best = false;
 
         let mut write_idx = 0_usize;
-        for read_idx in 0..active.len() {
-            let node_idx = active[read_idx];
-            let a = nodes[node_idx as usize];
+        let active_len = active.len();
+        let j_u32 = j as u32;
+        for read_idx in 0..active_len {
+            let a = active[read_idx];
 
-            if j < a.after_idx {
-                active[write_idx] = node_idx;
+            if j_u32 < a.after_idx {
+                active[write_idx] = a;
                 write_idx += 1;
                 continue;
             }
 
-            let actual_w = (sum_w[j] - a.after_w) + pen_w;
-            let stretch = sum_y[j] - a.after_y;
-            let shrink = sum_z[j] - a.after_z;
-            let target_w = target_width_for_line(a.line, available_width, first_line_indent);
+            let actual_w = cur_w - a.after_w;
+            let target_w = if a.line == 0 {
+                first_target_w
+            } else {
+                rest_target_w
+            };
             let diff = target_w - actual_w;
 
             let r = if diff > 0.0 {
+                let stretch = sum_y_j - a.after_y;
                 if stretch >= INF_STRETCH * 0.5 {
                     0.0
                 } else {
                     let denom = stretch + emergency_stretch;
+                    if diff > tolerance * denom {
+                        if !is_forced && a.line > 0 {
+                            let rem = active_len - read_idx;
+                            active.copy_within(read_idx.., write_idx);
+                            write_idx += rem;
+                            break;
+                        }
+                        if !is_forced {
+                            active[write_idx] = a;
+                            write_idx += 1;
+                        }
+                        continue;
+                    }
                     if denom > 0.0 {
                         diff / denom
                     } else {
@@ -1206,6 +1564,11 @@ fn run_kp_dp(
                     }
                 }
             } else if diff < 0.0 {
+                let shrink = sum_z_j - a.after_z;
+                if -diff > shrink {
+                    // r < -1.0: deactivate node and skip.
+                    continue;
+                }
                 if shrink > 0.0 {
                     diff / shrink
                 } else {
@@ -1215,92 +1578,81 @@ fn run_kp_dp(
                 0.0
             };
 
-            if !is_forced && a.line > 0 && r > tolerance && r > 0.0 {
-                let rem = active.len() - read_idx;
-                active.copy_within(read_idx.., write_idx);
-                write_idx += rem;
-                break;
-            }
-
-            let deactivate = r < -1.0 || is_forced;
-            if !deactivate {
-                active[write_idx] = node_idx;
+            if !is_forced {
+                active[write_idx] = a;
                 write_idx += 1;
             }
 
             if (-1.0..=tolerance).contains(&r) {
+                let c = fitness_class(r);
+                let slot = &mut best[c as usize];
+                if pen_nonneg && a.total_demerits + base_min_dem >= slot.0 {
+                    continue;
+                }
+
                 let ar = r.abs();
                 let badness = (100.0 * ar * ar * ar).min(INF_PENALTY);
-                let lp_b = config.line_penalty + badness;
-                let mut demerits = if pen_val >= 0.0 {
-                    lp_b * lp_b + pen_val * pen_val
-                } else if pen_val > -INF_PENALTY {
-                    lp_b * lp_b - pen_val * pen_val
-                } else {
-                    lp_b * lp_b
-                };
+                let lp_b = line_pen + badness;
+                let mut demerits = lp_b * lp_b + pen_term;
 
-                if a.flagged && pen_flagged {
+                if a.flagged() && pen_flagged {
                     demerits += config.flagged_demerits;
                 }
 
-                let c = fitness_class(r);
-                if (c as i8 - a.fitness as i8).abs() > 1 {
+                if (c as i8 - a.fitness() as i8).abs() > 1 {
                     demerits += config.fitness_demerits;
                 }
 
                 let total = a.total_demerits + demerits;
-                let slot = &mut best[c as usize];
-                if slot.is_none_or(|(best_d, ..)| total < best_d) {
-                    *slot = Some((total, node_idx, r, a.line + 1));
+                if total < slot.0 {
+                    *slot = (total, a.node_idx, r, a.line + 1);
+                    any_best = true;
                 }
             }
         }
         active.truncate(write_idx);
 
-        if best.iter().all(Option::is_none) {
+        if !any_best {
             continue;
         }
 
         // Insert up to 4 winning nodes (one per fitness class) at break `j`.
         let next_after = after_break_index(items, j + 1);
-        let next_w = sum_w[next_after];
-        let next_y = sum_y[next_after];
-        let next_z = sum_z[next_after];
+        let next_prefix = prefix[next_after];
 
-        for (c, cand) in best.into_iter().enumerate() {
-            if let Some((total_demerits, prev_node, r, line)) = cand {
+        for (c, (total_demerits, prev_node, r, line)) in best.into_iter().enumerate() {
+            if prev_node != u32::MAX {
                 let new_idx = nodes.len() as u32;
-                nodes.push(ActiveNode {
-                    break_idx: j,
-                    after_idx: next_after,
-                    after_w: next_w,
-                    after_y: next_y,
-                    after_z: next_z,
-                    line,
-                    fitness: c as u8,
-                    flagged: pen_flagged,
-                    total_demerits,
-                    adjustment_ratio: r,
+                nodes.push(BacktrackNode {
+                    break_idx: j_u32,
+                    after_idx: next_after as u32,
                     prev_node,
+                    adjustment_ratio: r,
                 });
-                active.push(new_idx);
+                active.push(ActiveEntry::new(
+                    next_prefix,
+                    total_demerits,
+                    next_after as u32,
+                    new_idx,
+                    line,
+                    c as u8,
+                    pen_flagged,
+                ));
             }
         }
     }
 
     if active.is_empty() {
-        return None;
+        return false;
     }
 
     // Pick the active node at paragraph end with minimum total demerits.
-    let mut best_node = active[0];
-    let mut best_d = nodes[best_node as usize].total_demerits;
-    for &idx in &active[1..] {
-        let d = nodes[idx as usize].total_demerits;
-        if d < best_d {
-            best_d = d;
-            best_node = idx;
+    let mut best_node = active[0].node_idx;
+    let mut best_d = active[0].total_demerits;
+    for a in &active[1..] {
+        if a.total_demerits < best_d {
+            best_d = a.total_demerits;
+            best_node = a.node_idx;
         }
     }
 
@@ -1313,12 +1665,13 @@ fn run_kp_dp(
     }
     chain.reverse();
 
-    let mut lines = Vec::with_capacity(chain.len());
+    out_lines.clear();
+    out_lines.reserve(chain.len());
     let mut prev_after = root_after;
 
     for (line_num, &node_idx) in chain.iter().enumerate() {
         let node = nodes[node_idx as usize];
-        let brk = node.break_idx;
+        let brk = node.break_idx as usize;
 
         let (ends_with_soft_hyphen, is_forced_or_last, pen_w) = match items[brk] {
             KpItem::Penalty {
@@ -1346,7 +1699,7 @@ fn run_kp_dp(
         }
 
         let natural_width = if end_item >= prev_after {
-            (sum_w[end_item] - sum_w[prev_after]) + pen_w
+            (prefix[end_item][0] - prefix[prev_after][0]) + pen_w
         } else {
             pen_w
         };
@@ -1357,7 +1710,7 @@ fn run_kp_dp(
             node.adjustment_ratio
         };
 
-        lines.push(BrokenLine {
+        out_lines.push(BrokenLine {
             start_item: prev_after,
             end_item,
             adjustment_ratio: adj_r,
@@ -1366,10 +1719,10 @@ fn run_kp_dp(
             ends_with_soft_hyphen,
             is_forced_or_last,
         });
-        prev_after = node.after_idx;
+        prev_after = node.after_idx as usize;
     }
 
-    Some(lines)
+    true
 }
 
 /// O(N) greedy first-fit line breaker.
@@ -1381,18 +1734,29 @@ pub fn greedy_break_items(
     available_width: f32,
     first_line_indent: f32,
 ) -> Vec<BrokenLine> {
+    let mut lines = Vec::new();
+    greedy_break_items_into(items, available_width, first_line_indent, &mut lines);
+    lines
+}
+
+fn greedy_break_items_into(
+    items: &[KpItem],
+    available_width: f32,
+    first_line_indent: f32,
+    out_lines: &mut Vec<BrokenLine>,
+) {
+    out_lines.clear();
     if items.is_empty() {
-        return Vec::new();
+        return;
     }
 
     let avail = sanitize_width(available_width);
     let indent = sanitize_indent(first_line_indent);
     let n = items.len();
-    let mut lines = Vec::new();
     let mut start = after_break_index(items, 0);
 
     while start < n {
-        let line_idx = lines.len() as u32;
+        let line_idx = out_lines.len() as u32;
         let target_w = target_width_for_line(line_idx, avail, indent);
 
         let mut cur_w = 0.0_f32;
@@ -1490,7 +1854,7 @@ pub fn greedy_break_items(
             }
         };
 
-        lines.push(BrokenLine {
+        out_lines.push(BrokenLine {
             start_item: start,
             end_item,
             adjustment_ratio: adj_r,
@@ -1506,8 +1870,6 @@ pub fn greedy_break_items(
         }
         start = next_start;
     }
-
-    lines
 }
 
 /// Compute total TeX demerits of a broken line sequence (useful for verifying optimality).

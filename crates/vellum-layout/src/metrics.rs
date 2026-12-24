@@ -105,6 +105,14 @@ pub trait TextMeasurer: Send + Sync {
         }
         (last_byte, chars, width)
     }
+
+    /// Optional fast-path lookup table for single-pass ASCII width accumulation.
+    ///
+    /// Returns `Some((table, scale))` where the advance width of any ASCII byte `b < 128`
+    /// is `table[b as usize] * scale`. Returning `None` falls back to [`Self::measure_str`].
+    fn ascii_width_table(&self, _font: &FontSpec) -> Option<(&'static [f32; 128], f32)> {
+        None
+    }
 }
 
 /// Returns `true` for East Asian wide characters (CJK ideographs, Kana, Hangul,
@@ -150,6 +158,18 @@ pub(crate) fn is_zero_width_char(ch: char) -> bool {
             | 0xFEFF
     )
 }
+
+/// Static 128-entry ASCII cell-unit table for [`MonospaceMeasurer`] (`\t` = 4.0, printable = 1.0, control = 0.0).
+const MONO_ASCII_UNITS: [f32; 128] = {
+    let mut t = [0.0_f32; 128];
+    t[b'\t' as usize] = 4.0;
+    let mut b = 0x20_usize;
+    while b < 0x7F {
+        t[b] = 1.0;
+        b += 1;
+    }
+    t
+};
 
 /// Deterministic fixed-width measurer (`0.6 * size_px` per narrow cell, `1.2 * size_px` for wide).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -251,6 +271,11 @@ impl TextMeasurer for MonospaceMeasurer {
             last_byte = byte_idx + ch.len_utf8();
         }
         (last_byte, chars, width)
+    }
+
+    #[inline]
+    fn ascii_width_table(&self, font: &FontSpec) -> Option<(&'static [f32; 128], f32)> {
+        Some((&MONO_ASCII_UNITS, Self::cell_width(font)))
     }
 }
 
@@ -405,6 +430,14 @@ impl TextMeasurer for ProportionalMeasurer {
             last_byte = byte_idx + ch.len_utf8();
         }
         (last_byte, chars, sum)
+    }
+
+    #[inline]
+    fn ascii_width_table(&self, font: &FontSpec) -> Option<(&'static [f32; 128], f32)> {
+        if matches!(font.family, FontFamily::Monospace) {
+            return MonospaceMeasurer.ascii_width_table(font);
+        }
+        Some((&ASCII_EM_WIDTHS, Self::scale_for(font)))
     }
 }
 

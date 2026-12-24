@@ -62,11 +62,11 @@ Measured via `./target/release/vellum-cli bench --chapters 100 --words-per-chapt
 
 | Metric | Target Budget | Measured (Release Median) | Status |
 | :--- | :--- | :--- | :--- |
-| Open EPUB (metadata + spine + TOC) | `< 20.0 ms` | **1.151 ms** | PASS |
-| Cold chapter parse + typeset + paginate | `< 10.0 ms` | **8.523 ms** | PASS |
-| Full-text search across 1M-word book | `< 5.0 ms` | **0.464 ms** | PASS |
+| Open EPUB (metadata + spine + TOC) | `< 20.0 ms` | **1.125 ms** | PASS |
+| Cold chapter parse + typeset + paginate | `< 10.0 ms` | **5.408 ms** | PASS |
+| Full-text search across 1M-word book | `< 5.0 ms` | **0.376 ms** | PASS |
 | Cached page turn / display-list lookup | `< 1.0 ms` | **0.015 ms** | PASS |
-| Steady-state core memory (Linux `VmRSS`) | `< 40.0 MB` | **16.852 MB** | PASS |
+| Steady-state core memory (Linux `VmRSS`) | `< 40.0 MB` | **16.863 MB** | PASS |
 
 ## Documentation
 

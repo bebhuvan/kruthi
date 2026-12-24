@@ -22,11 +22,11 @@ Every milestone is verified against a generated stress-test EPUB (100 chapters, 
 
 | Metric | Target | Measured (Release Median) |
 | :--- | :--- | :--- |
-| Open EPUB & parse metadata + spine + TOC | **< 20 ms** | **1.151 ms** |
-| Parse + typeset + paginate a standard chapter | **< 10 ms** | **8.523 ms** |
-| Full-text search across an entire book | **< 5 ms** | **0.464 ms** |
+| Open EPUB & parse metadata + spine + TOC | **< 20 ms** | **1.125 ms** |
+| Parse + typeset + paginate a standard chapter | **< 10 ms** | **5.408 ms** |
+| Full-text search across an entire book | **< 5 ms** | **0.376 ms** |
 | Page turn / display-list lookup | **< 1 ms** | **0.015 ms** |
-| Core engine steady-state memory (`VmRSS`) | **< 40 MB** | **16.852 MB** |
+| Core engine steady-state memory (`VmRSS`) | **< 40 MB** | **16.863 MB** |
 
 ---
 

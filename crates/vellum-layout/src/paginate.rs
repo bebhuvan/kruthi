@@ -12,7 +12,7 @@ use vellum_epub::{
 
 use crate::display_list::{ChapterLayout, DisplayItem, PageDisplayList};
 use crate::knuth_plass::{
-    break_items, tokenize_inlines, BrokenLine, KnuthPlassConfig, KpItem, KpScratch,
+    break_items_into, tokenize_inlines_with_fonts, BrokenLine, KnuthPlassConfig, KpItem, KpScratch,
 };
 use crate::metrics::{FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
 
@@ -123,6 +123,10 @@ pub fn layout_chapter_with_config(
     kp_config: &KnuthPlassConfig,
 ) -> ChapterLayout {
     let mut scratch = KpScratch::new();
+    let mut arena = Stage1Arena::with_capacity(
+        doc.blocks.len().saturating_mul(6),
+        (doc.plain_text.len() / 6).max(doc.blocks.len().saturating_mul(16)),
+    );
     let root_ctx = BoxContext {
         x: viewport.safe_margin_left(),
         width: viewport.content_width(),
@@ -138,15 +142,48 @@ pub fn layout_chapter_with_config(
         measurer,
         kp_config,
         &mut scratch,
+        &mut arena,
         &mut flow,
     );
 
-    paginate_flow(doc.spine_index, flow, viewport)
+    paginate_flow(doc.spine_index, flow, &mut arena, viewport)
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: Lower Block tree -> flat Vec<FlowItem>
+// Stage 1: Lower Block tree -> flat Vec<FlowItem> + Stage1Arena
 // ---------------------------------------------------------------------------
+
+/// Flat arena holding all typeset lines and display items for Stage 1,
+/// eliminating per-paragraph `Vec<TypesetLine>` and `Vec<DisplayItem>` heap allocations.
+struct Stage1Arena {
+    lines: Vec<TypesetLine>,
+    items: Vec<DisplayItem>,
+}
+
+impl Stage1Arena {
+    fn with_capacity(lines_cap: usize, items_cap: usize) -> Self {
+        Self {
+            lines: Vec::with_capacity(lines_cap),
+            items: Vec::with_capacity(items_cap),
+        }
+    }
+
+    #[inline]
+    fn take_item(&mut self, idx: usize) -> DisplayItem {
+        std::mem::replace(
+            &mut self.items[idx],
+            DisplayItem::Rule {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+                color: None,
+                char_offset_start: 0,
+                char_offset_end: 0,
+            },
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct BoxContext {
@@ -175,9 +212,11 @@ struct TypesetLine {
 #[derive(Debug, Clone)]
 enum FlowContent {
     Lines {
-        lines: Vec<TypesetLine>,
-        items: Vec<DisplayItem>,
+        line_start: u32,
+        line_len: u32,
+        item_start: u32,
         decoration: Option<BoxDecoration>,
+        list_marker: Option<Box<DisplayItem>>,
     },
     Rule {
         x: f32,
@@ -219,34 +258,49 @@ struct FlowItem {
 }
 
 impl FlowItem {
-    fn total_height(&self) -> f32 {
+    fn total_height(&self, arena: &Stage1Arena) -> f32 {
         match &self.content {
-            FlowContent::Lines { lines, decoration, .. } => {
-                let h: f32 = lines.iter().map(|l| l.height).sum();
+            FlowContent::Lines {
+                line_start,
+                line_len,
+                decoration,
+                ..
+            } => {
+                let start = *line_start as usize;
+                let end = start + *line_len as usize;
+                let h: f32 = arena.lines[start..end].iter().map(|l| l.height).sum();
                 let pad = decoration.map(|d| d.pad_top + d.pad_bottom).unwrap_or(0.0);
                 h + pad
             }
             FlowContent::Rule { thickness, .. } => *thickness,
             FlowContent::Image { height, .. } => *height,
             FlowContent::TableRow { height, .. } => *height,
-            FlowContent::Group { children } => group_total_height(children),
+            FlowContent::Group { children } => group_total_height(children, arena),
             FlowContent::PageBreak => 0.0,
         }
     }
 
-    fn min_initial_height(&self) -> f32 {
+    fn min_initial_height(&self, arena: &Stage1Arena) -> f32 {
         match &self.content {
-            FlowContent::Lines { lines, decoration, .. } => {
-                if lines.is_empty() {
+            FlowContent::Lines {
+                line_start,
+                line_len,
+                decoration,
+                ..
+            } => {
+                let len = *line_len as usize;
+                if len == 0 {
                     return 0.0;
                 }
+                let start = *line_start as usize;
+                let lines = &arena.lines[start..start + len];
                 let count = if self.orphans > 0
                     && self.widows > 0
-                    && lines.len() < self.orphans + self.widows
+                    && len < self.orphans + self.widows
                 {
-                    lines.len()
+                    len
                 } else {
-                    self.orphans.max(1).min(lines.len())
+                    self.orphans.max(1).min(len)
                 };
                 let h: f32 = lines[..count].iter().map(|l| l.height).sum();
                 let pad_top = decoration.map(|d| d.pad_top).unwrap_or(0.0);
@@ -254,24 +308,24 @@ impl FlowItem {
             }
             FlowContent::Group { children } => {
                 if self.break_inside_avoid {
-                    group_total_height(children)
+                    group_total_height(children, arena)
                 } else {
-                    children.first().map_or(0.0, |c| c.min_initial_height())
+                    children.first().map_or(0.0, |c| c.min_initial_height(arena))
                 }
             }
-            _ => self.total_height(),
+            _ => self.total_height(arena),
         }
     }
 }
 
-fn group_total_height(children: &[FlowItem]) -> f32 {
+fn group_total_height(children: &[FlowItem], arena: &Stage1Arena) -> f32 {
     let mut total = 0.0_f32;
     let mut prev_mb = 0.0_f32;
     for (idx, child) in children.iter().enumerate() {
         if idx > 0 {
             total += collapse_margins(prev_mb, child.margin_top);
         }
-        total += child.total_height();
+        total += child.total_height(arena);
         prev_mb = child.margin_bottom;
     }
     total
@@ -374,6 +428,7 @@ fn inset_context(ctx: BoxContext, block: &Block, font_px: f32, viewport: &Viewpo
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_blocks(
     blocks: &[Block],
     ctx: BoxContext,
@@ -381,10 +436,11 @@ fn lower_blocks(
     measurer: &dyn TextMeasurer,
     kp_config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
     for block in blocks {
-        lower_block(block, ctx, viewport, measurer, kp_config, scratch, out);
+        lower_block(block, ctx, viewport, measurer, kp_config, scratch, arena, out);
     }
 }
 
@@ -396,6 +452,7 @@ fn lower_block(
     measurer: &dyn TextMeasurer,
     kp_config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
     let font_px = block_font_px(&block.style, viewport);
@@ -472,7 +529,7 @@ fn lower_block(
 
         BlockKind::Heading { .. } => {
             let inner = inset_context(ctx, block, font_px, viewport);
-            let (lines, line_items) = typeset_inlines(
+            let (line_start, line_len, item_start) = typeset_inlines(
                 &block.inlines,
                 &block.style,
                 inner.x,
@@ -482,8 +539,9 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
             );
-            if lines.is_empty() {
+            if line_len == 0 {
                 if block.style.break_before == BreakBehavior::Always
                     || block.style.break_after == BreakBehavior::Always
                 {
@@ -492,6 +550,7 @@ fn lower_block(
                 return;
             }
             let decoration = make_decoration(inner, pad_top, pad_bottom);
+            let line_count = (line_len as usize).max(1);
             out.push(FlowItem {
                 margin_top,
                 margin_bottom,
@@ -499,14 +558,16 @@ fn lower_block(
                 break_after: block.style.break_after,
                 break_inside_avoid: true,
                 keep_with_next: block.style.break_after != BreakBehavior::Always,
-                orphans: lines.len().max(1),
-                widows: lines.len().max(1),
+                orphans: line_count,
+                widows: line_count,
                 char_offset_start: block.char_offset,
                 char_offset_end: block.char_offset + block.char_len,
                 content: FlowContent::Lines {
-                    lines,
-                    items: line_items,
+                    line_start,
+                    line_len,
+                    item_start,
                     decoration,
+                    list_marker: None,
                 },
             });
         }
@@ -514,19 +575,25 @@ fn lower_block(
         BlockKind::Paragraph | BlockKind::Figcaption | BlockKind::Preformatted => {
             let inner = inset_context(ctx, block, font_px, viewport);
             let is_pre = matches!(block.kind, BlockKind::Preformatted);
-            let mut style = block.style.clone();
-            if is_pre {
-                style.text_align = TextAlign::Left;
-                style.text_indent_em = 0.0;
-            }
+            let pre_style_storage;
+            let style_ref = if is_pre {
+                pre_style_storage = ComputedBlockStyle {
+                    text_align: TextAlign::Left,
+                    text_indent_em: 0.0,
+                    ..block.style.clone()
+                };
+                &pre_style_storage
+            } else {
+                &block.style
+            };
             let first_indent = if is_pre {
                 0.0
             } else {
-                sanitize_text_indent_px(style.text_indent_em, font_px, inner.width)
+                sanitize_text_indent_px(style_ref.text_indent_em, font_px, inner.width)
             };
-            let (lines, line_items) = typeset_inlines(
+            let (line_start, line_len, item_start) = typeset_inlines(
                 &block.inlines,
-                &style,
+                style_ref,
                 inner.x,
                 inner.width,
                 first_indent,
@@ -534,8 +601,9 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
             );
-            if lines.is_empty() {
+            if line_len == 0 {
                 if block.style.break_before == BreakBehavior::Always
                     || block.style.break_after == BreakBehavior::Always
                 {
@@ -556,9 +624,11 @@ fn lower_block(
                 char_offset_start: block.char_offset,
                 char_offset_end: block.char_offset + block.char_len,
                 content: FlowContent::Lines {
-                    lines,
-                    items: line_items,
+                    line_start,
+                    line_len,
+                    item_start,
                     decoration,
+                    list_marker: None,
                 },
             });
         }
@@ -578,6 +648,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
         }
@@ -599,6 +670,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
         }
@@ -615,6 +687,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
         }
@@ -633,6 +706,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
             if let Some(marker_text) = marker {
@@ -645,6 +719,7 @@ fn lower_block(
                         block,
                         viewport,
                         measurer,
+                        arena,
                     );
                 }
             }
@@ -662,6 +737,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
         }
@@ -677,6 +753,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
         }
@@ -692,6 +769,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
         }
@@ -709,6 +787,7 @@ fn lower_block(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 out,
             );
         }
@@ -734,6 +813,7 @@ fn lower_block(
                     measurer,
                     kp_config,
                     scratch,
+                    arena,
                     out,
                 );
             } else {
@@ -748,6 +828,7 @@ fn lower_block(
                     measurer,
                     kp_config,
                     scratch,
+                    arena,
                     out,
                 );
             }
@@ -797,6 +878,7 @@ fn lower_nested_or_leaf(
     measurer: &dyn TextMeasurer,
     kp_config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
     if !block.children.is_empty() {
@@ -810,6 +892,7 @@ fn lower_nested_or_leaf(
             measurer,
             kp_config,
             scratch,
+            arena,
             out,
         );
         return;
@@ -825,7 +908,7 @@ fn lower_nested_or_leaf(
 
     let font_px = block_font_px(&block.style, viewport);
     let first_indent = sanitize_text_indent_px(block.style.text_indent_em, font_px, inner.width);
-    let (lines, line_items) = typeset_inlines(
+    let (line_start, line_len, item_start) = typeset_inlines(
         &block.inlines,
         &block.style,
         inner.x,
@@ -835,8 +918,9 @@ fn lower_nested_or_leaf(
         measurer,
         kp_config,
         scratch,
+        arena,
     );
-    if lines.is_empty() {
+    if line_len == 0 {
         return;
     }
     let decoration = make_decoration(inner, pad_top, pad_bottom);
@@ -852,9 +936,11 @@ fn lower_nested_or_leaf(
         char_offset_start: block.char_offset,
         char_offset_end: block.char_offset + block.char_len,
         content: FlowContent::Lines {
-            lines,
-            items: line_items,
+            line_start,
+            line_len,
+            item_start,
             decoration,
+            list_marker: None,
         },
     });
 }
@@ -870,6 +956,7 @@ fn lower_container_children(
     measurer: &dyn TextMeasurer,
     kp_config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
     let mut children_flow = Vec::new();
@@ -880,6 +967,7 @@ fn lower_container_children(
         measurer,
         kp_config,
         scratch,
+        arena,
         &mut children_flow,
     );
 
@@ -928,6 +1016,7 @@ fn lower_container_children(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attach_list_marker(
     first_item: &mut FlowItem,
     marker_text: &str,
@@ -936,10 +1025,17 @@ fn attach_list_marker(
     block: &Block,
     viewport: &Viewport,
     measurer: &dyn TextMeasurer,
+    arena: &Stage1Arena,
 ) {
     match &mut first_item.content {
-        FlowContent::Lines { lines, items, .. } => {
-            if let Some(first_line) = lines.first_mut() {
+        FlowContent::Lines {
+            line_start,
+            line_len,
+            list_marker,
+            ..
+        } => {
+            if *line_len > 0 {
+                let first_line = arena.lines[*line_start as usize];
                 let style = ComputedInlineStyle::from_block(&block.style);
                 let font = FontSpec::from_inline(&style, viewport.safe_base_font_size());
                 let fm = measurer.font_metrics(&font);
@@ -949,25 +1045,21 @@ fn attach_list_marker(
                     ((first_line.height - (fm.ascent + fm.descent)) * 0.5 + fm.ascent)
                         .clamp(fm.ascent, first_line.height);
                 // Zero-length char/byte span so hit_test & offset invariants stay pristine.
-                items.insert(
-                    0,
-                    DisplayItem::TextRun {
-                        x: marker_x,
-                        y: 0.0,
-                        baseline: baseline_offset,
-                        width: marker_w,
-                        height: first_line.height,
-                        text: marker_text.to_string(),
-                        style,
-                        font_size_px: font.size_px,
-                        char_offset_start: block.char_offset,
-                        char_offset_end: block.char_offset,
-                        byte_offset_start: block.byte_offset,
-                        byte_offset_end: block.byte_offset,
-                        link_href: None,
-                    },
-                );
-                first_line.item_count += 1;
+                *list_marker = Some(Box::new(DisplayItem::TextRun {
+                    x: marker_x,
+                    y: 0.0,
+                    baseline: baseline_offset,
+                    width: marker_w,
+                    height: first_line.height,
+                    text: marker_text.to_string(),
+                    style,
+                    font_size_px: font.size_px,
+                    char_offset_start: block.char_offset,
+                    char_offset_end: block.char_offset,
+                    byte_offset_start: block.byte_offset,
+                    byte_offset_end: block.byte_offset,
+                    link_href: None,
+                }));
             }
         }
         FlowContent::Group { children } => {
@@ -980,6 +1072,7 @@ fn attach_list_marker(
                     block,
                     viewport,
                     measurer,
+                    arena,
                 );
             }
         }
@@ -1007,6 +1100,7 @@ fn lower_table(
     measurer: &dyn TextMeasurer,
     kp_config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
     let num_cols = table
@@ -1020,9 +1114,11 @@ fn lower_table(
     let start_len = out.len();
     for row in &table.children {
         if matches!(row.kind, BlockKind::TableRow { .. }) {
-            lower_table_row(row, num_cols, inner, viewport, measurer, kp_config, scratch, out);
+            lower_table_row(
+                row, num_cols, inner, viewport, measurer, kp_config, scratch, arena, out,
+            );
         } else {
-            lower_block(row, inner, viewport, measurer, kp_config, scratch, out);
+            lower_block(row, inner, viewport, measurer, kp_config, scratch, arena, out);
         }
     }
 
@@ -1049,6 +1145,7 @@ fn lower_table_row(
     measurer: &dyn TextMeasurer,
     kp_config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
     let col_w = (inner.width / num_cols as f32).max(1.0);
@@ -1083,10 +1180,11 @@ fn lower_table_row(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
                 &mut cell_flow,
             );
         } else if !cell.inlines.is_empty() {
-            let (lines, line_items) = typeset_inlines(
+            let (line_start, line_len, item_start) = typeset_inlines(
                 &cell.inlines,
                 &cell.style,
                 cell_x,
@@ -1096,8 +1194,9 @@ fn lower_table_row(
                 measurer,
                 kp_config,
                 scratch,
+                arena,
             );
-            if !lines.is_empty() {
+            if line_len > 0 {
                 cell_flow.push(FlowItem {
                     margin_top: 0.0,
                     margin_bottom: 0.0,
@@ -1110,9 +1209,11 @@ fn lower_table_row(
                     char_offset_start: cell.char_offset,
                     char_offset_end: cell.char_offset + cell.char_len,
                     content: FlowContent::Lines {
-                        lines,
-                        items: line_items,
+                        line_start,
+                        line_len,
+                        item_start,
                         decoration: None,
+                        list_marker: None,
                     },
                 });
             }
@@ -1126,7 +1227,7 @@ fn lower_table_row(
                 cy += collapse_margins(prev_mb, item.margin_top);
             }
             let mb = item.margin_bottom;
-            emit_flow_item_unpaginated(item, cy, &mut row_items, &mut cy);
+            emit_flow_item_unpaginated(item, cy, arena, &mut row_items, &mut cy);
             prev_mb = mb;
         }
         max_cell_h = max_cell_h.max(cy - pad_y);
@@ -1155,18 +1256,23 @@ fn lower_table_row(
 fn emit_flow_item_unpaginated(
     item: FlowItem,
     start_y: f32,
+    arena: &mut Stage1Arena,
     out_items: &mut Vec<DisplayItem>,
     cursor_y: &mut f32,
 ) {
     match item.content {
         FlowContent::Lines {
-            lines,
-            items,
+            line_start,
+            line_len,
+            item_start,
             decoration,
+            mut list_marker,
         } => {
             let pad_top = decoration.map(|d| d.pad_top).unwrap_or(0.0);
             let pad_bottom = decoration.map(|d| d.pad_bottom).unwrap_or(0.0);
-            let lines_h: f32 = lines.iter().map(|l| l.height).sum();
+            let l_start = line_start as usize;
+            let l_end = l_start + line_len as usize;
+            let lines_h: f32 = arena.lines[l_start..l_end].iter().map(|l| l.height).sum();
             if let Some(dec) = decoration {
                 emit_decoration(
                     dec,
@@ -1178,9 +1284,14 @@ fn emit_flow_item_unpaginated(
                 );
             }
             let mut y = start_y + pad_top;
-            let mut item_iter = items.into_iter();
-            for line in lines {
-                emit_line_items(&mut item_iter, line.item_count, y, out_items);
+            let mut item_cursor = item_start as usize;
+            for li in l_start..l_end {
+                if let Some(mut m) = list_marker.take() {
+                    offset_display_item_y(&mut m, y);
+                    out_items.push(*m);
+                }
+                let line = arena.lines[li];
+                emit_arena_items(arena, &mut item_cursor, line.item_count, y, out_items);
                 y += line.height;
             }
             *cursor_y = y + pad_bottom;
@@ -1251,7 +1362,7 @@ fn emit_flow_item_unpaginated(
                     y += collapse_margins(prev_mb, child.margin_top);
                 }
                 let mb = child.margin_bottom;
-                emit_flow_item_unpaginated(child, y, out_items, &mut y);
+                emit_flow_item_unpaginated(child, y, arena, out_items, &mut y);
                 prev_mb = mb;
             }
             *cursor_y = y;
@@ -1304,37 +1415,20 @@ fn typeset_inlines(
     measurer: &dyn TextMeasurer,
     kp_config: &KnuthPlassConfig,
     scratch: &mut KpScratch,
-) -> (Vec<TypesetLine>, Vec<DisplayItem>) {
+    arena: &mut Stage1Arena,
+) -> (u32, u32, u32) {
     if inlines.is_empty() {
-        return (Vec::new(), Vec::new());
+        return (0, 0, 0);
     }
 
     let base_font_size = viewport.safe_base_font_size();
     let avail = available_width.max(1.0);
 
-    let mut items = std::mem::take(&mut scratch.items);
-    tokenize_inlines(
-        inlines,
-        block_style,
-        avail,
-        base_font_size,
-        measurer,
-        kp_config,
-        &mut items,
-    );
-    if items.is_empty() {
-        scratch.items = items;
-        return (Vec::new(), Vec::new());
-    }
-
-    let broken = break_items(&items, avail, first_line_indent, kp_config, scratch);
-    let block_font_px = block_font_px(block_style, viewport);
-    let eff_lh = effective_line_height(block_style, viewport);
-    let base_line_height = (block_font_px * eff_lh).max(1.0);
-
-    // Precompute FontSpec & FontMetrics once per inline to avoid per-word clones.
-    let mut inline_fonts: Vec<Option<(FontSpec, crate::metrics::FontMetrics)>> =
-        Vec::with_capacity(inlines.len());
+    // Precompute FontSpec & FontMetrics once per inline into reusable scratch buffer
+    // so both tokenization and line building share them without duplicate calls/clones.
+    let mut inline_fonts = std::mem::take(&mut scratch.inline_fonts);
+    inline_fonts.clear();
+    inline_fonts.reserve(inlines.len());
     for inline in inlines {
         match inline {
             Inline::Text { style, .. } => {
@@ -1346,13 +1440,39 @@ fn typeset_inlines(
         }
     }
 
+    let mut items = std::mem::take(&mut scratch.items);
+    tokenize_inlines_with_fonts(
+        inlines,
+        &inline_fonts,
+        block_style,
+        avail,
+        base_font_size,
+        measurer,
+        kp_config,
+        &mut items,
+    );
+    if items.is_empty() {
+        scratch.items = items;
+        scratch.inline_fonts = inline_fonts;
+        return (0, 0, 0);
+    }
+
+    let mut broken = std::mem::take(&mut scratch.lines);
+    break_items_into(&items, avail, first_line_indent, kp_config, scratch, &mut broken);
+    let block_font_px = block_font_px(block_style, viewport);
+    let eff_lh = effective_line_height(block_style, viewport);
+    let base_line_height = (block_font_px * eff_lh).max(1.0);
+
+    let line_start = arena.lines.len() as u32;
+    let item_start = arena.items.len() as u32;
     let est_display_items = if block_style.text_align == TextAlign::Justify {
         items.len() / 2 + broken.len()
     } else {
         broken.len() * 2
     };
-    let mut out_items = Vec::with_capacity(est_display_items);
-    let mut result = Vec::with_capacity(broken.len());
+    arena.items.reserve(est_display_items);
+    arena.lines.reserve(broken.len());
+
     for (line_idx, line) in broken.iter().enumerate() {
         let typeset = build_typeset_line(
             line_idx,
@@ -1368,13 +1488,16 @@ fn typeset_inlines(
             eff_lh,
             base_line_height,
             viewport,
-            &mut out_items,
+            &mut arena.items,
         );
-        result.push(typeset);
+        arena.lines.push(typeset);
     }
 
+    let line_len = (arena.lines.len() as u32) - line_start;
     scratch.items = items;
-    (result, out_items)
+    scratch.lines = broken;
+    scratch.inline_fonts = inline_fonts;
+    (line_start, line_len, item_start)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1721,6 +1844,8 @@ fn collapse_margins(a: f32, b: f32) -> f32 {
     }
 }
 
+const PAGE_ITEMS_INIT_CAP: usize = 320;
+
 struct PaginatorState {
     viewport: Viewport,
     content_height: f32,
@@ -1732,6 +1857,9 @@ struct PaginatorState {
     page_has_content: bool,
     pending_break_after: bool,
     last_char_offset: usize,
+    page_min_char: usize,
+    page_max_char: usize,
+    page_has_text_span: bool,
 }
 
 impl PaginatorState {
@@ -1740,13 +1868,60 @@ impl PaginatorState {
             viewport,
             content_height: viewport.content_height(),
             margin_top: viewport.safe_margin_top(),
-            pages: Vec::new(),
-            current_items: Vec::with_capacity(256),
+            pages: Vec::with_capacity(32),
+            current_items: Vec::with_capacity(PAGE_ITEMS_INIT_CAP),
             cursor_y: 0.0,
             pending_margin_bottom: 0.0,
             page_has_content: false,
             pending_break_after: false,
             last_char_offset: 0,
+            page_min_char: usize::MAX,
+            page_max_char: 0,
+            page_has_text_span: false,
+        }
+    }
+
+    #[inline]
+    fn record_item_span(&mut self, item: &DisplayItem) {
+        if let DisplayItem::TextRun {
+            char_offset_start,
+            char_offset_end,
+            ..
+        } = *item
+        {
+            if char_offset_end > char_offset_start {
+                if char_offset_start < self.page_min_char {
+                    self.page_min_char = char_offset_start;
+                }
+                if char_offset_end > self.page_max_char {
+                    self.page_max_char = char_offset_end;
+                }
+                self.page_has_text_span = true;
+            }
+        }
+    }
+
+    #[inline]
+    fn push_display_item(&mut self, item: DisplayItem) {
+        self.record_item_span(&item);
+        self.current_items.push(item);
+    }
+
+    #[inline]
+    fn emit_arena_line_items(
+        &mut self,
+        arena: &mut Stage1Arena,
+        item_cursor: &mut usize,
+        count: usize,
+        line_y: f32,
+    ) {
+        let start = *item_cursor;
+        let end = start + count;
+        *item_cursor = end;
+        for idx in start..end {
+            let mut di = arena.take_item(idx);
+            offset_display_item_y(&mut di, line_y);
+            self.push_display_item(di);
         }
     }
 
@@ -1754,34 +1929,19 @@ impl PaginatorState {
         if !self.page_has_content && self.current_items.is_empty() {
             return;
         }
-        let mut min_char = usize::MAX;
-        let mut max_char = 0_usize;
-        let mut has_text_span = false;
 
-        for item in &self.current_items {
-            if let DisplayItem::TextRun {
-                char_offset_start,
-                char_offset_end,
-                ..
-            } = *item
-            {
-                if char_offset_end > char_offset_start {
-                    min_char = min_char.min(char_offset_start);
-                    max_char = max_char.max(char_offset_end);
-                    has_text_span = true;
-                }
-            }
-        }
-
-        let (page_start, page_end) = if has_text_span {
-            self.last_char_offset = max_char;
-            (min_char, max_char)
+        let (page_start, page_end) = if self.page_has_text_span {
+            self.last_char_offset = self.page_max_char;
+            (self.page_min_char, self.page_max_char)
         } else {
             (self.last_char_offset, self.last_char_offset)
         };
 
         let page_index = self.pages.len();
-        let items = std::mem::replace(&mut self.current_items, Vec::with_capacity(256));
+        let items = std::mem::replace(
+            &mut self.current_items,
+            Vec::with_capacity(PAGE_ITEMS_INIT_CAP),
+        );
         self.pages.push(PageDisplayList {
             page_index,
             width: sanitize_pos(self.viewport.width, 600.0),
@@ -1794,6 +1954,9 @@ impl PaginatorState {
         self.cursor_y = 0.0;
         self.pending_margin_bottom = 0.0;
         self.page_has_content = false;
+        self.page_min_char = usize::MAX;
+        self.page_max_char = 0;
+        self.page_has_text_span = false;
     }
 
     fn top_margin_for(&self, item_margin_top: f32) -> f32 {
@@ -1804,18 +1967,9 @@ impl PaginatorState {
         }
     }
 
-    fn paginate_slice(&mut self, items: Vec<FlowItem>) {
-        let len = items.len();
-        let mut iter = items.into_iter().enumerate().peekable();
-        // We need lookahead for heading keep-with-next chains, so store in Vec and index.
-        let mut flow: Vec<Option<FlowItem>> = iter.by_ref().map(|(_, it)| Some(it)).collect();
-
-        for i in 0..len {
-            let item = match flow[i].take() {
-                Some(it) => it,
-                None => continue,
-            };
-
+    fn paginate_slice(&mut self, items: Vec<FlowItem>, arena: &mut Stage1Arena) {
+        let mut iter = items.into_iter();
+        while let Some(item) = iter.next() {
             // Explicit page break before this item.
             if (self.pending_break_after || item.break_before == BreakBehavior::Always)
                 && self.page_has_content
@@ -1835,14 +1989,14 @@ impl PaginatorState {
 
             // Heading keep-with-next (including chained headings like h1 + h2 + p).
             if item.keep_with_next && self.page_has_content {
-                let needed = compute_keep_with_next_height(&item, &flow[i + 1..], self);
+                let needed = compute_keep_with_next_height(&item, iter.as_slice(), self, arena);
                 if self.cursor_y + needed > self.content_height {
                     self.flush_page();
                 }
             }
 
             let break_after_always = item.break_after == BreakBehavior::Always;
-            self.place_item(item);
+            self.place_item(item, arena);
 
             if break_after_always {
                 self.pending_break_after = true;
@@ -1850,25 +2004,25 @@ impl PaginatorState {
         }
     }
 
-    fn place_item(&mut self, item: FlowItem) {
-        let total_h = item.total_height();
+    fn place_item(&mut self, item: FlowItem, arena: &mut Stage1Arena) {
         let top_m = self.top_margin_for(item.margin_top);
 
-        // Handle break-inside: avoid items.
+        // Handle break-inside: avoid items (lazy total_height computation).
         if item.break_inside_avoid {
+            let total_h = item.total_height(arena);
             if self.cursor_y + top_m + total_h <= self.content_height {
-                self.emit_whole_item(item, top_m);
+                self.emit_whole_item(item, top_m, arena);
                 return;
             }
             if self.page_has_content && total_h <= self.content_height {
                 self.flush_page();
-                self.emit_whole_item(item, 0.0);
+                self.emit_whole_item(item, 0.0, arena);
                 return;
             }
             // Item is taller than content_height or already on an empty page.
             match item.content {
                 FlowContent::Group { children } => {
-                    self.paginate_slice(children);
+                    self.paginate_slice(children, arena);
                     return;
                 }
                 FlowContent::Lines { .. } => {
@@ -1879,7 +2033,7 @@ impl PaginatorState {
                     if self.page_has_content {
                         self.flush_page();
                     }
-                    self.emit_whole_item(item, 0.0);
+                    self.emit_whole_item(item, 0.0, arena);
                     return;
                 }
             }
@@ -1887,45 +2041,70 @@ impl PaginatorState {
 
         match item.content {
             FlowContent::Group { children } => {
-                self.paginate_slice(children);
+                self.paginate_slice(children, arena);
             }
             FlowContent::Lines {
-                lines,
-                items,
+                line_start,
+                line_len,
+                item_start,
                 decoration,
+                list_marker,
             } => {
                 self.place_lines(
-                    lines,
-                    items,
+                    line_start,
+                    line_len,
+                    item_start,
                     decoration,
+                    list_marker,
                     item.margin_top,
                     item.margin_bottom,
                     item.orphans,
                     item.widows,
                     item.char_offset_start,
                     item.char_offset_end,
+                    arena,
                 );
             }
             FlowContent::Rule { .. }
             | FlowContent::Image { .. }
             | FlowContent::TableRow { .. } => {
+                let total_h = item.total_height(arena);
                 if self.page_has_content && self.cursor_y + top_m + total_h > self.content_height {
                     self.flush_page();
-                    self.emit_whole_item(item, 0.0);
+                    self.emit_whole_item(item, 0.0, arena);
                 } else {
-                    self.emit_whole_item(item, top_m);
+                    self.emit_whole_item(item, top_m, arena);
                 }
             }
             FlowContent::PageBreak => {}
         }
     }
 
-    fn emit_whole_item(&mut self, item: FlowItem, top_m: f32) {
+    fn emit_whole_item(&mut self, item: FlowItem, top_m: f32, arena: &mut Stage1Arena) {
         self.cursor_y += top_m;
         let abs_y = self.margin_top + self.cursor_y;
         let mb = item.margin_bottom;
         let mut end_abs_y = abs_y;
-        emit_flow_item_unpaginated(item, abs_y, &mut self.current_items, &mut end_abs_y);
+        let prev_len = self.current_items.len();
+        emit_flow_item_unpaginated(item, abs_y, arena, &mut self.current_items, &mut end_abs_y);
+        for idx in prev_len..self.current_items.len() {
+            if let DisplayItem::TextRun {
+                char_offset_start,
+                char_offset_end,
+                ..
+            } = self.current_items[idx]
+            {
+                if char_offset_end > char_offset_start {
+                    if char_offset_start < self.page_min_char {
+                        self.page_min_char = char_offset_start;
+                    }
+                    if char_offset_end > self.page_max_char {
+                        self.page_max_char = char_offset_end;
+                    }
+                    self.page_has_text_span = true;
+                }
+            }
+        }
         self.cursor_y = end_abs_y - self.margin_top;
         self.pending_margin_bottom = mb;
         self.page_has_content = true;
@@ -1934,29 +2113,35 @@ impl PaginatorState {
     #[allow(clippy::too_many_arguments)]
     fn place_lines(
         &mut self,
-        lines: Vec<TypesetLine>,
-        items: Vec<DisplayItem>,
+        line_start: u32,
+        line_len: u32,
+        item_start: u32,
         decoration: Option<BoxDecoration>,
+        mut list_marker: Option<Box<DisplayItem>>,
         margin_top: f32,
         margin_bottom: f32,
         orphans: usize,
         widows: usize,
         char_offset_start: usize,
         char_offset_end: usize,
+        arena: &mut Stage1Arena,
     ) {
-        if lines.is_empty() {
+        let total_lines = line_len as usize;
+        if total_lines == 0 {
             return;
         }
+        let base_line = line_start as usize;
         let pad_top = decoration.map(|d| d.pad_top).unwrap_or(0.0);
         let pad_bottom = decoration.map(|d| d.pad_bottom).unwrap_or(0.0);
 
         let mut line_cursor = 0_usize;
-        let mut item_iter = items.into_iter();
+        let mut item_cursor = item_start as usize;
         let mut is_first_slice = true;
 
-        while line_cursor < lines.len() {
-            let rem_lines = &lines[line_cursor..];
-            let remaining = rem_lines.len();
+        while line_cursor < total_lines {
+            let rem_start = base_line + line_cursor;
+            let rem_end = base_line + total_lines;
+            let remaining = total_lines - line_cursor;
             let top_m = if is_first_slice {
                 self.top_margin_for(margin_top)
             } else {
@@ -1968,7 +2153,7 @@ impl PaginatorState {
             // Count max lines fitting in avail_h.
             let mut k_fit = 0_usize;
             let mut acc_h = 0.0_f32;
-            for l in rem_lines {
+            for l in &arena.lines[rem_start..rem_end] {
                 if acc_h + l.height <= avail_h + 1e-3 {
                     acc_h += l.height;
                     k_fit += 1;
@@ -1992,8 +2177,13 @@ impl PaginatorState {
                     );
                 }
                 let mut y = abs_start_y + slice_pad_top;
-                for l in rem_lines {
-                    emit_line_items(&mut item_iter, l.item_count, y, &mut self.current_items);
+                for li in rem_start..rem_end {
+                    if let Some(mut m) = list_marker.take() {
+                        offset_display_item_y(&mut m, y);
+                        self.push_display_item(*m);
+                    }
+                    let l = arena.lines[li];
+                    self.emit_arena_line_items(arena, &mut item_cursor, l.item_count, y);
                     y += l.height;
                 }
                 self.cursor_y = (y + pad_bottom) - self.margin_top;
@@ -2009,7 +2199,7 @@ impl PaginatorState {
                     continue;
                 }
                 // Progress guarantee on empty page: emit 1 line unconditionally.
-                let l = rem_lines[0];
+                let l = arena.lines[rem_start];
                 line_cursor += 1;
                 let lh = l.height;
                 let abs_start_y = self.margin_top + self.cursor_y;
@@ -2024,11 +2214,15 @@ impl PaginatorState {
                     );
                 }
                 let y = abs_start_y + slice_pad_top;
-                emit_line_items(&mut item_iter, l.item_count, y, &mut self.current_items);
+                if let Some(mut m) = list_marker.take() {
+                    offset_display_item_y(&mut m, y);
+                    self.push_display_item(*m);
+                }
+                self.emit_arena_line_items(arena, &mut item_cursor, l.item_count, y);
                 self.cursor_y = (y + lh) - self.margin_top;
                 self.page_has_content = true;
                 is_first_slice = false;
-                if line_cursor < lines.len() {
+                if line_cursor < total_lines {
                     self.flush_page();
                 } else {
                     self.pending_margin_bottom = margin_bottom;
@@ -2046,7 +2240,7 @@ impl PaginatorState {
 
             // Orphan rule on first slice of paragraph.
             if is_first_slice && orphans > 0 && (remaining <= orphans || take < orphans) {
-                let min_orphan_h: f32 = rem_lines[..orphans.min(remaining)]
+                let min_orphan_h: f32 = arena.lines[rem_start..rem_start + orphans.min(remaining)]
                     .iter()
                     .map(|l| l.height)
                     .sum();
@@ -2063,11 +2257,15 @@ impl PaginatorState {
                 if adjusted >= min_here {
                     take = adjusted;
                 } else if is_first_slice && self.page_has_content {
-                    let whole_h: f32 = rem_lines.iter().map(|l| l.height).sum();
-                    let min_orphan_h: f32 = rem_lines[..orphans.min(remaining)]
+                    let whole_h: f32 = arena.lines[rem_start..rem_end]
                         .iter()
                         .map(|l| l.height)
                         .sum();
+                    let min_orphan_h: f32 =
+                        arena.lines[rem_start..rem_start + orphans.min(remaining)]
+                            .iter()
+                            .map(|l| l.height)
+                            .sum();
                     if slice_pad_top + whole_h + pad_bottom <= self.content_height
                         || min_orphan_h <= self.content_height
                     {
@@ -2078,7 +2276,10 @@ impl PaginatorState {
             }
 
             take = take.max(1);
-            let slice_h: f32 = rem_lines[..take].iter().map(|l| l.height).sum();
+            let slice_h: f32 = arena.lines[rem_start..rem_start + take]
+                .iter()
+                .map(|l| l.height)
+                .sum();
             self.cursor_y += top_m;
             let abs_start_y = self.margin_top + self.cursor_y;
             if let Some(dec) = decoration {
@@ -2092,8 +2293,13 @@ impl PaginatorState {
                 );
             }
             let mut y = abs_start_y + slice_pad_top;
-            for l in &rem_lines[..take] {
-                emit_line_items(&mut item_iter, l.item_count, y, &mut self.current_items);
+            for li in rem_start..rem_start + take {
+                if let Some(mut m) = list_marker.take() {
+                    offset_display_item_y(&mut m, y);
+                    self.push_display_item(*m);
+                }
+                let l = arena.lines[li];
+                self.emit_arena_line_items(arena, &mut item_cursor, l.item_count, y);
                 y += l.height;
             }
             line_cursor += take;
@@ -2101,7 +2307,7 @@ impl PaginatorState {
             self.page_has_content = true;
             is_first_slice = false;
 
-            if line_cursor < lines.len() {
+            if line_cursor < total_lines {
                 self.flush_page();
             } else {
                 self.pending_margin_bottom = margin_bottom;
@@ -2112,26 +2318,24 @@ impl PaginatorState {
 
 fn compute_keep_with_next_height(
     first: &FlowItem,
-    rest: &[Option<FlowItem>],
+    rest: &[FlowItem],
     state: &PaginatorState,
+    arena: &Stage1Arena,
 ) -> f32 {
-    let mut needed = state.top_margin_for(first.margin_top) + first.total_height();
+    let mut needed = state.top_margin_for(first.margin_top) + first.total_height(arena);
     let mut prev_mb = first.margin_bottom;
 
-    for next_opt in rest {
-        let Some(next) = next_opt.as_ref() else {
-            continue;
-        };
+    for next in rest {
         if next.break_before == BreakBehavior::Always || matches!(next.content, FlowContent::PageBreak)
         {
             break;
         }
         needed += collapse_margins(prev_mb, next.margin_top);
         if next.keep_with_next {
-            needed += next.total_height();
+            needed += next.total_height(arena);
             prev_mb = next.margin_bottom;
         } else {
-            needed += next.min_initial_height();
+            needed += next.min_initial_height(arena);
             break;
         }
     }
@@ -2170,13 +2374,18 @@ fn emit_decoration(
     }
 }
 
-fn emit_line_items(
-    item_iter: &mut std::vec::IntoIter<DisplayItem>,
+fn emit_arena_items(
+    arena: &mut Stage1Arena,
+    item_cursor: &mut usize,
     count: usize,
     line_y: f32,
     out: &mut Vec<DisplayItem>,
 ) {
-    for mut item in item_iter.take(count) {
+    let start = *item_cursor;
+    let end = start + count;
+    *item_cursor = end;
+    for idx in start..end {
+        let mut item = arena.take_item(idx);
         offset_display_item_y(&mut item, line_y);
         out.push(item);
     }
@@ -2196,9 +2405,14 @@ fn offset_display_item_y(item: &mut DisplayItem, dy: f32) {
     }
 }
 
-fn paginate_flow(spine_index: usize, flow: Vec<FlowItem>, viewport: &Viewport) -> ChapterLayout {
+fn paginate_flow(
+    spine_index: usize,
+    flow: Vec<FlowItem>,
+    arena: &mut Stage1Arena,
+    viewport: &Viewport,
+) -> ChapterLayout {
     let mut state = PaginatorState::new(*viewport);
-    state.paginate_slice(flow);
+    state.paginate_slice(flow, arena);
     state.flush_page();
 
     ChapterLayout {

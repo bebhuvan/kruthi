@@ -224,11 +224,16 @@ impl PlainTextBuilder {
         }
     }
 
+    #[inline]
     fn push_str(&mut self, s: &str) -> (usize, usize) {
         let byte_offset = self.buf.len();
         let char_offset = self.char_count;
         self.buf.push_str(s);
-        self.char_count += s.chars().count();
+        self.char_count += if s.is_ascii() {
+            s.len()
+        } else {
+            s.chars().count()
+        };
         (char_offset, byte_offset)
     }
 }
