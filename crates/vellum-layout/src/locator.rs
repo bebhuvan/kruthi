@@ -975,10 +975,11 @@ fn resolve_tier4_fuzzy(
     // Stage 4b: Trigram-filtered banded Levenshtein for typos / minor edits.
     const MAX_OFFSETS_PER_TRIGRAM: usize = 4;
     const MAX_FUZZY_CANDIDATES: usize = 64;
+    const MAX_FUZZY_QUERY_CHARS: usize = 2048;
 
     let q_len = exact_norm.chars.len();
     let d_len = doc_norm.chars.len();
-    if q_len < 4 || d_len < 3 {
+    if !(4..=MAX_FUZZY_QUERY_CHARS).contains(&q_len) || d_len < 3 {
         return None;
     }
 

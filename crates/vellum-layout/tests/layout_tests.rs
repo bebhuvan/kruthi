@@ -1794,3 +1794,114 @@ fn adversarial_long_context_prefix_suffix_bounded_latency() {
     // 1st occurrence is at char 301; 2nd occurrence is at char 300 + 3 + 300 + 1 + 300 + 1 = 905.
     assert_eq!(res_disambig.char_range(), Some((905, 906)));
 }
+
+// ---------------------------------------------------------------------------
+// 10. Iteration 4 Regression Tests (Stage 4b Long Query & Nested Table Depth)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn adversarial_fuzzy_stage4b_long_query_bounded_latency() {
+    let chapter_text = "a".repeat(120_000);
+    let doc = make_doc(0, vec![para(&chapter_text, ComputedBlockStyle::default())]);
+
+    // Near-miss 60,001-char quote misses Tiers 1-4a and hits Stage 4b's query-length guard.
+    let mut near_miss = "a".repeat(60_000);
+    near_miss.push('b');
+    let anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 0,
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: near_miss.len(),
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: String::new(),
+            exact: near_miss,
+            suffix: String::new(),
+        },
+    };
+
+    let t0 = Instant::now();
+    let res = resolve_anchor(&anchor, &doc);
+    let elapsed = t0.elapsed();
+
+    assert!(
+        elapsed.as_millis() < 100,
+        "Stage 4b long-query fuzzy anchor resolution took {:?} (expected < 100ms)",
+        elapsed
+    );
+    assert_eq!(res, AnchorResolution::Unresolved);
+
+    // Long quotes that match after normalization must still resolve via Stage 4a.
+    let long_upper = "A".repeat(4_000);
+    let stage4a_anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 10_000,
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 14_000,
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: String::new(),
+            exact: long_upper,
+            suffix: String::new(),
+        },
+    };
+    let res4a = resolve_anchor(&stage4a_anchor, &doc);
+    assert_eq!(res4a.tier(), Some(ResolutionTier::Fuzzy));
+}
+
+#[test]
+fn adversarial_deeply_nested_table_blocks_no_stack_overflow() {
+    let leaf_text = "Deeply nested table leaf.";
+    let mut node = para(leaf_text, ComputedBlockStyle::default());
+    for _ in 0..20_000 {
+        node = Block {
+            id: None,
+            kind: BlockKind::Table,
+            style: ComputedBlockStyle::default(),
+            inlines: Vec::new(),
+            children: vec![node],
+            char_offset: 0,
+            byte_offset: 0,
+            char_len: leaf_text.chars().count(),
+        };
+    }
+
+    let top_text = "Top-level sibling paragraph.";
+    let top_block = para(top_text, ComputedBlockStyle::default());
+    let mut doc = ChapterDocument {
+        spine_index: 0,
+        href: "deep_table.xhtml".to_string(),
+        title: None,
+        blocks: vec![top_block, node],
+        plain_text: format!("{top_text}\n{leaf_text}"),
+        total_chars: top_text.chars().count() + 1 + leaf_text.chars().count(),
+    };
+
+    let layout = layout_chapter(&doc, &Viewport::default(), &ProportionalMeasurer);
+    assert!(
+        !layout.pages.is_empty(),
+        "top-level sibling content must still lay out cleanly"
+    );
+
+    // Iteratively dismantle the 20,000-deep test tree so dropping it does not overflow
+    // the default test-thread stack in debug builds.
+    let mut stack = std::mem::take(&mut doc.blocks);
+    while let Some(mut b) = stack.pop() {
+        stack.extend(std::mem::take(&mut b.children));
+    }
+}
+

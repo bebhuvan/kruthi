@@ -1119,6 +1119,14 @@ fn lower_table(
     arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
+    if inner.depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    let child_ctx = BoxContext {
+        depth: inner.depth + 1,
+        ..inner
+    };
+
     let num_cols = table
         .children
         .iter()
@@ -1131,10 +1139,12 @@ fn lower_table(
     for row in &table.children {
         if matches!(row.kind, BlockKind::TableRow { .. }) {
             lower_table_row(
-                row, num_cols, inner, viewport, measurer, kp_config, scratch, arena, out,
+                row, num_cols, child_ctx, viewport, measurer, kp_config, scratch, arena, out,
             );
         } else {
-            lower_block(row, inner, viewport, measurer, kp_config, scratch, arena, out);
+            lower_block(
+                row, child_ctx, viewport, measurer, kp_config, scratch, arena, out,
+            );
         }
     }
 
@@ -1164,6 +1174,9 @@ fn lower_table_row(
     arena: &mut Stage1Arena,
     out: &mut Vec<FlowItem>,
 ) {
+    if inner.depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
     let col_w = (inner.width / num_cols as f32).max(1.0);
     let pad_x = 4.0_f32.min(col_w * 0.2);
     let pad_y = 3.0_f32;
