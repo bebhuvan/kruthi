@@ -1682,4 +1682,115 @@ fn adversarial_tier3_and_tier4a_non_ascii_repetitive_chapter_linear_latency() {
     assert_eq!(res4.char_range(), Some((50_000, 50_001)));
 }
 
+#[test]
+fn adversarial_long_context_prefix_suffix_bounded_latency() {
+    #[cfg(not(debug_assertions))]
+    let budget_ms: u128 = 100;
+    #[cfg(debug_assertions)]
+    let budget_ms: u128 = 2_500;
 
+    let chapter_text = "a".repeat(30_000);
+    let doc = make_doc(0, vec![para(&chapter_text, ComputedBlockStyle::default())]);
+
+    let long_prefix = "é".repeat(5_000);
+    let long_suffix = "ü".repeat(5_000);
+
+    // 1. Tier 3 (resolve_tier3_text_quote): bypass Tier 1 via mismatched chapter_index.
+    let tier3_anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 15_000,
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 15_001,
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: long_prefix.clone(),
+            exact: "a".to_string(),
+            suffix: long_suffix.clone(),
+        },
+    };
+
+    let t3_start = Instant::now();
+    let res3 = resolve_anchor(&tier3_anchor, &doc);
+    let t3_elapsed = t3_start.elapsed();
+    assert_eq!(res3.tier(), Some(ResolutionTier::TextQuote));
+    assert_eq!(res3.char_range(), Some((15_000, 15_001)));
+    assert!(
+        t3_elapsed.as_millis() < budget_ms,
+        "Tier 3 long-context resolution took {:?} (expected < {}ms)",
+        t3_elapsed,
+        budget_ms
+    );
+
+    // 2. Tier 4a (resolve_tier4_fuzzy Stage 4a): uppercase exact misses Tier 3 and hits Stage 4a.
+    let tier4_anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 15_000,
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 15_001,
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: long_prefix,
+            exact: "A".to_string(),
+            suffix: long_suffix,
+        },
+    };
+
+    let t4_start = Instant::now();
+    let res4 = resolve_anchor(&tier4_anchor, &doc);
+    let t4_elapsed = t4_start.elapsed();
+    assert_eq!(res4.tier(), Some(ResolutionTier::Fuzzy));
+    assert_eq!(res4.char_range(), Some((15_000, 15_001)));
+    assert!(
+        t4_elapsed.as_millis() < budget_ms,
+        "Tier 4a long-context resolution took {:?} (expected < {}ms)",
+        t4_elapsed,
+        budget_ms
+    );
+
+    // 3. UTF-8 safe slicing keeps the nearest tail of prefix and head of suffix for disambiguation.
+    let disambig_text = format!(
+        "{}XaY{} {}ZaW{}",
+        "é".repeat(300),
+        "ü".repeat(300),
+        "é".repeat(300),
+        "ü".repeat(300),
+    );
+    let disambig_doc = make_doc(0, vec![para(&disambig_text, ComputedBlockStyle::default())]);
+    let disambig_anchor = HighlightAnchor {
+        start: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 0, // closer to 1st occurrence, so context MUST disambiguate to 2nd
+            cfi: None,
+        },
+        end: Locator {
+            chapter_index: 99,
+            href: None,
+            char_offset: 1,
+            cfi: None,
+        },
+        quote: vellum_layout::TextQuoteSelector {
+            prefix: format!("{}Z", "é".repeat(500)),
+            exact: "a".to_string(),
+            suffix: format!("W{}", "ü".repeat(500)),
+        },
+    };
+    let res_disambig = resolve_anchor(&disambig_anchor, &disambig_doc);
+    assert_eq!(res_disambig.tier(), Some(ResolutionTier::TextQuote));
+    // 1st occurrence is at char 301; 2nd occurrence is at char 300 + 3 + 300 + 1 + 300 + 1 = 905.
+    assert_eq!(res_disambig.char_range(), Some((905, 906)));
+}

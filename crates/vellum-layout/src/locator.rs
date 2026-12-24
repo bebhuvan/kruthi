@@ -699,11 +699,55 @@ pub fn resolve_anchor(anchor: &HighlightAnchor, doc: &ChapterDocument) -> Anchor
     AnchorResolution::Unresolved
 }
 
+/// Maximum number of prefix/suffix characters compared when disambiguating
+/// TextQuote and Fuzzy anchor matches. Bounds per-occurrence context scoring to O(1).
+const MAX_CONTEXT_CHARS: usize = 256;
+
+/// Returns the suffix of `s` containing at most `max_chars` Unicode scalar values,
+/// along with its exact character count.
+fn tail_chars_with_count(s: &str, max_chars: usize) -> (&str, usize) {
+    if s.is_empty() || max_chars == 0 {
+        return ("", 0);
+    }
+    let mut count = 0_usize;
+    let mut start_byte = s.len();
+    for (byte_idx, _) in s.char_indices().rev() {
+        start_byte = byte_idx;
+        count += 1;
+        if count == max_chars {
+            break;
+        }
+    }
+    (&s[start_byte..], count)
+}
+
+/// Returns the prefix of `s` containing at most `max_chars` Unicode scalar values,
+/// along with its exact character count.
+fn head_chars_with_count(s: &str, max_chars: usize) -> (&str, usize) {
+    if s.is_empty() || max_chars == 0 {
+        return ("", 0);
+    }
+    let mut count = 0_usize;
+    let mut end_byte = 0_usize;
+    for (byte_idx, ch) in s.char_indices() {
+        end_byte = byte_idx + ch.len_utf8();
+        count += 1;
+        if count == max_chars {
+            break;
+        }
+    }
+    (&s[..end_byte], count)
+}
+
 fn resolve_tier3_text_quote(
     anchor: &HighlightAnchor,
     doc: &ChapterDocument,
 ) -> Option<AnchorResolution> {
     let exact_chars = anchor.quote.exact.chars().count();
+    let (prefix_slice, prefix_chars) =
+        tail_chars_with_count(&anchor.quote.prefix, MAX_CONTEXT_CHARS);
+    let (suffix_slice, suffix_chars) =
+        head_chars_with_count(&anchor.quote.suffix, MAX_CONTEXT_CHARS);
     let mut match_count = 0_usize;
     let mut best: Option<(usize, usize, f32, usize)> = None;
     let mut prev_byte = 0_usize;
@@ -719,8 +763,10 @@ fn resolve_tier3_text_quote(
         let ctx_score = score_context(
             &doc.plain_text[..b_start],
             &doc.plain_text[b_end..],
-            &anchor.quote.prefix,
-            &anchor.quote.suffix,
+            prefix_slice,
+            prefix_chars,
+            suffix_slice,
+            suffix_chars,
         );
         let dist = start_char.abs_diff(anchor.start.char_offset);
 
@@ -750,9 +796,16 @@ fn resolve_tier3_text_quote(
     })
 }
 
-fn score_context(before: &str, after: &str, prefix: &str, suffix: &str) -> f32 {
-    let has_pre = !prefix.is_empty();
-    let has_suf = !suffix.is_empty();
+fn score_context(
+    before: &str,
+    after: &str,
+    prefix: &str,
+    prefix_chars: usize,
+    suffix: &str,
+    suffix_chars: usize,
+) -> f32 {
+    let has_pre = prefix_chars > 0;
+    let has_suf = suffix_chars > 0;
     if !has_pre && !has_suf {
         return 0.0;
     }
@@ -761,14 +814,13 @@ fn score_context(before: &str, after: &str, prefix: &str, suffix: &str) -> f32 {
         if before.ends_with(prefix) {
             1.0
         } else {
-            let total = prefix.chars().count();
             let matched = prefix
                 .chars()
                 .rev()
                 .zip(before.chars().rev())
                 .filter(|(a, b)| a == b)
                 .count();
-            matched as f32 / total as f32
+            matched as f32 / prefix_chars as f32
         }
     } else {
         0.0
@@ -778,13 +830,12 @@ fn score_context(before: &str, after: &str, prefix: &str, suffix: &str) -> f32 {
         if after.starts_with(suffix) {
             1.0
         } else {
-            let total = suffix.chars().count();
             let matched = suffix
                 .chars()
                 .zip(after.chars())
                 .filter(|(a, b)| a == b)
                 .count();
-            matched as f32 / total as f32
+            matched as f32 / suffix_chars as f32
         }
     } else {
         0.0
@@ -878,6 +929,9 @@ fn resolve_tier4_fuzzy(
     let prefix_norm = normalize_with_map(&anchor.quote.prefix);
     let suffix_norm = normalize_with_map(&anchor.quote.suffix);
 
+    let (prefix_slice, prefix_chars) = tail_chars_with_count(&prefix_norm.text, MAX_CONTEXT_CHARS);
+    let (suffix_slice, suffix_chars) = head_chars_with_count(&suffix_norm.text, MAX_CONTEXT_CHARS);
+
     // Stage 4a: Normalized exact match.
     let mut best: Option<(usize, usize, f32, usize)> = None;
     let mut prev_byte = 0_usize;
@@ -892,8 +946,10 @@ fn resolve_tier4_fuzzy(
         let ctx_score = score_context(
             &doc_norm.text[..b_start],
             &doc_norm.text[b_end..],
-            &prefix_norm.text,
-            &suffix_norm.text,
+            prefix_slice,
+            prefix_chars,
+            suffix_slice,
+            suffix_chars,
         );
         let dist = orig_start.abs_diff(anchor.start.char_offset);
         let is_better = match best {
@@ -1028,11 +1084,15 @@ fn resolve_tier4_fuzzy(
                 }
                 let (orig_start, orig_end) = norm_span_to_orig_span(&doc_norm, s, n_end);
                 let dist = orig_start.abs_diff(anchor.start.char_offset);
+                let prefix_chars_slice = &prefix_norm.chars
+                    [prefix_norm.chars.len().saturating_sub(MAX_CONTEXT_CHARS)..];
+                let suffix_chars_slice =
+                    &suffix_norm.chars[..suffix_norm.chars.len().min(MAX_CONTEXT_CHARS)];
                 let ctx_score = score_char_slice_context(
                     &doc_norm.chars[..s],
                     &doc_norm.chars[n_end..],
-                    &prefix_norm.chars,
-                    &suffix_norm.chars,
+                    prefix_chars_slice,
+                    suffix_chars_slice,
                 );
 
                 let is_better = match best {

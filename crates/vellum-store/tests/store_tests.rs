@@ -1406,3 +1406,15 @@ fn adversarial_fts5_repeated_and_excessive_terms_deduped_and_capped() {
     );
 }
 
+#[test]
+fn adversarial_chunk_plain_text_max_target_words_no_overflow() {
+    let text = "hello world\nsecond paragraph\nthird paragraph";
+
+    for target_words in [usize::MAX, usize::MAX / 4 + 1] {
+        let chunks = chunk_plain_text(text, target_words);
+        assert_eq!(chunks.len(), 1, "should not split on newline for target_words={target_words}");
+        assert_eq!(chunks[0].chunk_index, 0);
+        assert_eq!(chunks[0].char_offset, 0);
+        assert_eq!(chunks[0].body, text);
+    }
+}

@@ -58,7 +58,7 @@ ORDER BY t.rank ASC
 /// with a secondary [`MAX_CHUNK_CHARS`] cap and exact 0-based Unicode `char` offsets.
 pub fn chunk_plain_text(plain_text: &str, target_words: usize) -> Vec<TextChunk<'_>> {
     let target_words = target_words.max(1);
-    let para_soft_threshold = (target_words * 4) / 5;
+    let para_soft_threshold = (target_words / 5) * 4 + ((target_words % 5) * 4) / 5;
 
     let mut chunks = Vec::new();
     let mut chunk_start_byte: Option<usize> = None;
