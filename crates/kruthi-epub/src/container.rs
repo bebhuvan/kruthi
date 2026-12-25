@@ -8,6 +8,7 @@ use zip::ZipArchive;
 
 use crate::error::EpubError;
 use crate::text::{decode_text, with_xml};
+use crate::warnings::Warnings;
 
 /// Cap pre-allocation from untrusted ZIP central directory size headers (16 MiB).
 const MAX_PREALLOC_BYTES: u64 = 16 * 1024 * 1024;
@@ -87,29 +88,35 @@ impl<R: Read + Seek> EpubContainer<R> {
         self.resolve_entry_index(path).is_ok()
     }
 
-    /// Describe a problem with the `mimetype` entry, if there is one.
+    /// Report a problem with the `mimetype` entry, if there is one.
     ///
     /// The entry only labels the file, and many readable books have it wrong, so it
     /// never prevents opening. `META-INF/container.xml` decides whether this is an EPUB.
-    pub fn mimetype_warning(&self) -> Option<String> {
+    pub fn check_mimetype(&self, warnings: &mut Warnings) {
         let found = match self.read_text("mimetype") {
             Ok(text) => text,
-            Err(EpubError::MissingEntry(_)) => return Some("the mimetype file is missing".into()),
-            Err(err) => return Some(format!("the mimetype file is unreadable: {err}")),
+            Err(EpubError::MissingEntry(_)) => {
+                return warnings.push("the mimetype file is missing");
+            }
+            Err(err) => {
+                return warnings.push(&format!("the mimetype file is unreadable: {err}"));
+            }
         };
         let found = found.trim();
-        (found != "application/epub+zip").then(|| {
-            let shown: String = found.chars().take(80).collect();
-            format!("the mimetype is '{shown}' instead of 'application/epub+zip'")
-        })
+        if found != "application/epub+zip" {
+            warnings.push(&format!("expected mimetype 'application/epub+zip', found '{found}'"));
+        }
     }
 
     /// Parse `META-INF/container.xml` and return the normalized path to the OPF package file.
-    pub fn parse_container_xml(&self) -> Result<String, EpubError> {
+    pub fn parse_container_xml(&self, warnings: &mut Warnings) -> Result<String, EpubError> {
         const PATH: &str = "META-INF/container.xml";
         let xml = self.read_text(PATH)?;
-        let opf_raw = with_xml(PATH, &xml, find_package_path)?.value;
-        resolve_relative_path("", &opf_raw)
+        let parsed = with_xml(PATH, &xml, find_package_path)?;
+        if parsed.repaired {
+            warnings.push("the container file was damaged and repaired");
+        }
+        resolve_relative_path("", &parsed.value)
     }
 
     /// Resolve a path to a ZIP entry index with exact -> case-insensitive -> percent-decoded fallback.

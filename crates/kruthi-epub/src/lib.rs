@@ -13,6 +13,7 @@ pub mod source;
 pub mod synth;
 pub mod text;
 pub mod toc;
+pub mod warnings;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -37,8 +38,9 @@ use crate::container::{parent_dir, resolve_relative_path, EpubContainer};
 use crate::css::{parse_stylesheet, Stylesheet};
 use crate::html::html_to_chapter_document;
 use crate::opf::parse_opf;
-use crate::protection::check_protection;
+use crate::protection::{check_chapters, encrypted_files};
 use crate::toc::parse_toc;
+use crate::warnings::Warnings;
 
 /// An opened EPUB 2 or EPUB 3 book with lazy on-demand chapter loading and
 /// per-book cached CSS stylesheets.
@@ -73,20 +75,24 @@ impl<R: Read + Seek> EpubBook<R> {
     /// `META-INF/encryption.xml`, the OPF package, and the TOC (Nav/NCX) are read on open.
     pub fn from_reader(reader: R) -> Result<Self, EpubError> {
         let container = EpubContainer::new(reader)?;
-        let opf_path = container.parse_container_xml()?;
-        let opf_xml = container.read_text(&opf_path)?;
-        let mut opf = parse_opf(&opf_path, &opf_xml)?;
+        let mut warnings = Warnings::default();
+        container.check_mimetype(&mut warnings);
+        let opf_path = container.parse_container_xml(&mut warnings)?;
 
-        let mut warnings: Vec<String> = container.mimetype_warning().into_iter().collect();
-        warnings.append(&mut opf.warnings);
-        check_protection(&container, &opf, &mut warnings)?;
+        let encrypted = encrypted_files(&container, &mut warnings);
+        if encrypted.iter().any(|p| p.eq_ignore_ascii_case(&opf_path)) {
+            return Err(EpubError::DrmProtected);
+        }
+        let opf_xml = container.read_text(&opf_path)?;
+        let opf = parse_opf(&opf_path, &opf_xml, &mut warnings)?;
+        check_chapters(&encrypted, &opf, &mut warnings)?;
         let toc = parse_toc(&container, &opf, &mut warnings);
 
         Ok(Self {
             container,
             opf,
             toc,
-            warnings,
+            warnings: warnings.into_vec(),
             css_cache: Mutex::new(HashMap::new()),
         })
     }

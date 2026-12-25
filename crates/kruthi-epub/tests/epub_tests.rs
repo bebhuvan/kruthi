@@ -1166,3 +1166,61 @@ fn copy_protection_is_reported_but_font_obfuscation_is_not() {
     assert_eq!(open(encrypted(AES, "OEBPS/video.mp4")).unwrap().warnings().len(), 1);
     assert_eq!(open("garbage".into()).unwrap().warnings().len(), 1);
 }
+
+#[test]
+fn copy_protection_is_found_behind_key_info_and_on_the_package_file() {
+    let entry = |uri: &str| {
+        format!(
+            r#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><EncryptedKey xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherReference URI="META-INF/key.bin"/></CipherData></EncryptedKey></KeyInfo><CipherData><CipherReference URI="{uri}"/></CipherData></EncryptedData></encryption>"#
+        )
+    };
+    assert!(matches!(
+        damaged_book(&[("META-INF/encryption.xml", Some(entry("OEBPS/c1.xhtml").as_bytes()))]),
+        Err(EpubError::DrmProtected)
+    ));
+    assert!(matches!(
+        damaged_book(&[
+            ("META-INF/encryption.xml", Some(entry("OEBPS/content.opf").as_bytes())),
+            ("OEBPS/content.opf", Some(b"\x8Frandom")),
+        ]),
+        Err(EpubError::DrmProtected)
+    ));
+}
+
+#[test]
+fn hostile_warnings_are_bounded_and_printable() {
+    let spine = format!(
+        r#"<itemref idref="c1"/><itemref idref="{}"/>{}"#,
+        "x".repeat(1_000_000),
+        r#"<itemref idref="ghost"/>"#.repeat(10_000)
+    );
+    let opf = package("Book", "", &spine);
+    let book = damaged_book(&[
+        ("OEBPS/content.opf", Some(opf.as_bytes())),
+        ("mimetype", Some(b"\x1b[31mfake\r\nline")),
+    ])
+    .unwrap();
+    assert!(book.warnings().len() <= 100);
+    assert!(book
+        .warnings()
+        .iter()
+        .all(|w| w.chars().count() <= 300 && !w.chars().any(char::is_control)));
+}
+
+#[test]
+fn warnings_describe_what_happened_to_the_table_of_contents() {
+    let book = damaged_book(&[("OEBPS/toc.ncx", Some(b"<ncx><broken"))]).unwrap();
+    assert_eq!(book.toc().len(), 2);
+    assert_eq!(book.warnings().len(), 1);
+    assert!(!book.warnings()[0].contains("repaired"), "{:?}", book.warnings());
+
+    let nav = r#"<item id="nav" href="missing.xhtml" properties="nav" media-type="application/xhtml+xml"/>"#;
+    let opf = package("Book", nav, TWO_CHAPTERS);
+    let book = damaged_book(&[("OEBPS/content.opf", Some(opf.as_bytes()))]).unwrap();
+    assert_eq!(book.toc()[0].title, "One");
+    assert_eq!(book.warnings().len(), 1);
+
+    let container = DAMAGED_CONTAINER.replace("<rootfiles>", "<rootfiles>&");
+    let book = damaged_book(&[("META-INF/container.xml", Some(container.as_bytes()))]).unwrap();
+    assert_eq!(book.warnings().len(), 1);
+}

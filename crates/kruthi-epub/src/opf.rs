@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::container::{parent_dir, resolve_relative_path};
 use crate::error::EpubError;
 use crate::text::with_xml;
+use crate::warnings::Warnings;
 
 /// EPUB specification major version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,8 +84,6 @@ pub struct OpfPackage {
     pub href_to_spine: HashMap<String, usize>,
     /// Lowercased normalized archive path -> spine index (case-insensitive fallback).
     pub href_lower_to_spine: HashMap<String, usize>,
-    /// Defects that were worked around while reading the package.
-    pub warnings: Vec<String>,
 }
 
 impl OpfPackage {
@@ -100,14 +99,19 @@ impl OpfPackage {
 /// Parse an OPF XML document into an [`OpfPackage`].
 ///
 /// Damaged XML is repaired where possible, and unusable manifest or spine entries
-/// are skipped. Both are reported in [`OpfPackage::warnings`].
-pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError> {
+/// are skipped. Both are reported in `warnings`.
+pub fn parse_opf(
+    opf_path: &str,
+    opf_xml: &str,
+    warnings: &mut Warnings,
+) -> Result<OpfPackage, EpubError> {
     let parsed = with_xml(opf_path, opf_xml, |doc| read_package(opf_path, doc))?;
-    let mut package = parsed.value;
     if parsed.repaired {
-        package
-            .warnings
-            .insert(0, "the package file was damaged and repaired".into());
+        warnings.push("the package file was damaged and repaired");
+    }
+    let (package, skipped) = parsed.value;
+    for note in skipped.into_vec() {
+        warnings.push(&note);
     }
     Ok(package)
 }
@@ -115,8 +119,8 @@ pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError>
 fn read_package(
     opf_path: &str,
     doc: &roxmltree::Document<'_>,
-) -> Result<OpfPackage, EpubError> {
-    let mut warnings = Vec::new();
+) -> Result<(OpfPackage, Warnings), EpubError> {
+    let mut warnings = Warnings::default();
     let root = doc.root_element();
     if root.tag_name().name() != "package" {
         return Err(EpubError::InvalidOpf(format!(
@@ -290,7 +294,7 @@ fn read_package(
             .unwrap_or_default();
 
         let Ok(href) = resolve_relative_path(&opf_dir, &raw_href) else {
-            warnings.push(format!("skipped file '{id}' with an invalid path"));
+            warnings.push(&format!("skipped file '{id}' with an invalid path"));
             continue;
         };
         if properties.iter().any(|p| p == "nav") && nav_href.is_none() {
@@ -348,7 +352,7 @@ fn read_package(
             _ => continue,
         };
         let Some(item) = manifest.get(idref) else {
-            warnings.push(format!("skipped chapter '{idref}', which is not in the book"));
+            warnings.push(&format!("skipped chapter '{idref}', which is not in the book"));
             skipped_chapters = true;
             continue;
         };
@@ -382,7 +386,7 @@ fn read_package(
         metadata.cover_media_type = Some(cover_item.media_type.clone());
     }
 
-    Ok(OpfPackage {
+    let package = OpfPackage {
         version,
         opf_path: opf_path.to_string(),
         opf_dir,
@@ -394,8 +398,8 @@ fn read_package(
         nav_href,
         href_to_spine,
         href_lower_to_spine,
-        warnings,
-    })
+    };
+    Ok((package, warnings))
 }
 
 /// 3-step deterministic cover image resolution:

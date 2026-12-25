@@ -9,6 +9,7 @@ use crate::dom::{parse_html, DomArena, NodeId, NodeKind};
 use crate::error::EpubError;
 use crate::opf::OpfPackage;
 use crate::text::{with_xml, Parsed};
+use crate::warnings::Warnings;
 
 /// Maximum allowed nesting depth when parsing EPUB 3 Nav or EPUB 2 NCX TOC trees.
 const MAX_TOC_DEPTH: usize = 64;
@@ -34,7 +35,7 @@ pub struct TocEntry {
 pub fn parse_toc<R: Read + Seek>(
     container: &EpubContainer<R>,
     opf: &OpfPackage,
-    warnings: &mut Vec<String>,
+    warnings: &mut Warnings,
 ) -> Vec<TocEntry> {
     // 1. EPUB 3 Nav
     if let Some(ref nav_path) = opf.nav_href {
@@ -44,6 +45,7 @@ pub fn parse_toc<R: Read + Seek>(
                 return entries;
             }
         }
+        warnings.push("the EPUB 3 table of contents could not be used");
     }
 
     // 2. EPUB 2 NCX
@@ -54,14 +56,15 @@ pub fn parse_toc<R: Read + Seek>(
                 .and_then(|text| parse_ncx(&ncx_item.href, &text, opf));
             match parsed {
                 Ok(ncx) => {
-                    if ncx.repaired {
-                        warnings.push("the table of contents was damaged and repaired".into());
-                    }
                     if !ncx.value.is_empty() {
+                        if ncx.repaired {
+                            warnings.push("the table of contents was damaged and repaired");
+                        }
                         return ncx.value;
                     }
+                    warnings.push("the table of contents is empty");
                 }
-                Err(err) => warnings.push(format!("could not read the table of contents: {err}")),
+                Err(err) => warnings.push(&format!("could not read the table of contents: {err}")),
             }
         }
     }

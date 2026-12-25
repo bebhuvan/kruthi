@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
+use encoding_rs::{Encoding, REPLACEMENT, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
 use html5ever::data::NAMED_ENTITIES;
 
 use crate::error::EpubError;
@@ -22,6 +22,11 @@ const VOID_TAGS: [&str; 14] = [
     "track", "wbr",
 ];
 
+/// HTML elements whose content is literal text, where `<b/>` is not markup.
+const RAW_TEXT_TAGS: [&str; 8] = [
+    "iframe", "noembed", "noframes", "script", "style", "textarea", "title", "xmp",
+];
+
 /// Decode XML, XHTML, or CSS bytes to a string without ever failing.
 ///
 /// Order: byte order mark, UTF-16 without a mark, valid UTF-8, the declared
@@ -34,8 +39,9 @@ pub fn decode_text(bytes: Vec<u8>) -> String {
             .into_owned();
     }
     match bytes.get(..4) {
-        Some([b'<', 0, _, 0]) => return UTF_16LE.decode(&bytes).0.into_owned(),
-        Some([0, b'<', 0, _]) => return UTF_16BE.decode(&bytes).0.into_owned(),
+        // No text file starts with NUL-interleaved ASCII unless it is UTF-16.
+        Some([1..=0x7F, 0, 1..=0x7F, 0]) => return UTF_16LE.decode(&bytes).0.into_owned(),
+        Some([0, 1..=0x7F, 0, 1..=0x7F]) => return UTF_16BE.decode(&bytes).0.into_owned(),
         _ => {}
     }
 
@@ -47,11 +53,11 @@ pub fn decode_text(bytes: Vec<u8>) -> String {
         return encoding.decode(&bytes).0.into_owned();
     }
     let as_utf8 = String::from_utf8_lossy(&bytes);
-    // Any intact multi-byte character means this is UTF-8 with some damage.
-    if as_utf8
-        .chars()
-        .any(|c| !c.is_ascii() && c != char::REPLACEMENT_CHARACTER)
-    {
+    // Damaged UTF-8 still has mostly intact characters, while Windows-1252 text only
+    // looks like UTF-8 by accident, for example in `É”`.
+    let damaged = as_utf8.matches(char::REPLACEMENT_CHARACTER).count();
+    let intact = as_utf8.chars().filter(|c| !c.is_ascii()).count() - damaged;
+    if intact > damaged {
         return as_utf8.into_owned();
     }
     WINDOWS_1252.decode(&bytes).0.into_owned()
@@ -63,16 +69,19 @@ pub fn decode_text(bytes: Vec<u8>) -> String {
 fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
     let head = &bytes[..bytes.len().min(ENCODING_SNIFF_BYTES)];
     let head = String::from_utf8_lossy(head).to_ascii_lowercase();
-    ["encoding", "charset"].iter().find_map(|key| {
-        let after = &head[head.find(key)? + key.len()..];
-        let value = after.trim_start().strip_prefix('=')?.trim_start();
-        let label = value
-            .trim_start_matches(['"', '\''])
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
-            .next()?;
-        Encoding::for_label(label.as_bytes())
-            .filter(|enc| *enc != UTF_8 && *enc != UTF_16LE && *enc != UTF_16BE)
-    })
+    // `REPLACEMENT` stands for obsolete encodings and would erase the whole text.
+    let unusable = [UTF_8, UTF_16LE, UTF_16BE, REPLACEMENT];
+    ["encoding", "charset"]
+        .iter()
+        .flat_map(|key| head.match_indices(key).map(|(at, _)| &head[at + key.len()..]))
+        .find_map(|after| {
+            let value = after.trim_start().strip_prefix('=')?.trim_start();
+            let label = value
+                .trim_start_matches(['"', '\''])
+                .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
+                .next()?;
+            Encoding::for_label(label.as_bytes()).filter(|enc| !unusable.contains(enc))
+        })
 }
 
 /// Result of [`with_xml`]: the value and whether broken markup had to be repaired.
@@ -84,14 +93,23 @@ pub struct Parsed<T> {
 /// Parse `xml` strictly and hand it to `read`; if it is not well-formed, repair it and retry.
 ///
 /// Document type declarations are always dropped rather than processed, so entity
-/// expansion attacks stay impossible. When repair does not help either, the
-/// original parse error is returned because it describes the actual defect.
+/// expansion attacks stay impossible; a declaration alone does not count as damage.
+/// When repair does not help either, the original parse error is returned because
+/// it describes the actual defect.
 pub fn with_xml<T>(
     path: &str,
     xml: &str,
     read: impl Fn(&roxmltree::Document<'_>) -> Result<T, EpubError>,
 ) -> Result<Parsed<T>, EpubError> {
-    let strict_err = match roxmltree::Document::parse(xml) {
+    let without_doctype;
+    let strict = match roxmltree::Document::parse(xml) {
+        Err(roxmltree::Error::DtdDetected) => {
+            without_doctype = remove_doctype(xml);
+            roxmltree::Document::parse(&without_doctype)
+        }
+        other => other,
+    };
+    let strict_err = match strict {
         Ok(doc) => {
             return Ok(Parsed {
                 value: read(&doc)?,
@@ -106,8 +124,7 @@ pub fn with_xml<T>(
         if let Ok(value) = read(&doc) {
             return Ok(Parsed {
                 value,
-                // A document type declaration alone is normal, not damage.
-                repaired: !matches!(strict_err, roxmltree::Error::DtdDetected),
+                repaired: true,
             });
         }
     }
@@ -115,6 +132,31 @@ pub fn with_xml<T>(
         path: path.to_string(),
         message: strict_err.to_string(),
     })
+}
+
+/// Remove the document type declaration from the prolog.
+fn remove_doctype(xml: &str) -> String {
+    let mut i = 0;
+    while let Some(offset) = xml[i..].find('<') {
+        let at = i + offset;
+        let Some(len) = skip_non_element(&xml[at..]) else {
+            break;
+        };
+        i = at + len;
+        if xml[at..].starts_with("<!DOCTYPE") {
+            return format!("{}{}", &xml[..at], &xml[i..]);
+        }
+    }
+    xml.to_string()
+}
+
+/// The two markup dialects differ in what counts as a tag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    /// Names start with an ASCII letter, and `<a href=x/>` has the value `x/`.
+    Html,
+    /// Names may start with any letter, and `/>` always closes the element.
+    Xml,
 }
 
 /// A start tag's source range and its name.
@@ -130,12 +172,18 @@ struct StartTag<'a> {
 /// Read the start tag at `text[at]` (which must be `<`).
 ///
 /// Returns `None` when this is not a start tag, and `Some(Err(()))` when it is
-/// never closed.
-fn read_start_tag(text: &str, at: usize) -> Option<Result<StartTag<'_>, ()>> {
+/// never closed. An unquoted `<` inside means the first one was stray text; stopping
+/// there also keeps repeated calls linear in the input size.
+fn read_start_tag(
+    text: &str,
+    at: usize,
+    dialect: Dialect,
+) -> Option<Result<StartTag<'_>, ()>> {
     let bytes = text.as_bytes();
     let name_start = at + 1;
     let first = *bytes.get(name_start)?;
-    if !(first.is_ascii_alphabetic() || first == b'_' || first >= 0x80) {
+    let xml_only = dialect == Dialect::Xml && (first == b'_' || first >= 0x80);
+    if !(first.is_ascii_alphabetic() || xml_only) {
         return None;
     }
     let mut i = name_start;
@@ -157,6 +205,7 @@ fn read_start_tag(text: &str, at: usize) -> Option<Result<StartTag<'_>, ()>> {
             }
         } else {
             match b {
+                b'<' => return None,
                 b'>' => {
                     let self_closing = !bare_value && i > attrs_start && bytes[i - 1] == b'/';
                     let attrs_end = if self_closing { i - 1 } else { i };
@@ -174,7 +223,7 @@ fn read_start_tag(text: &str, at: usize) -> Option<Result<StartTag<'_>, ()>> {
                 b'=' if !bare_value => after_equals = true,
                 _ if b.is_ascii_whitespace() => bare_value = false,
                 _ if after_equals => {
-                    bare_value = true;
+                    bare_value = dialect == Dialect::Html;
                     after_equals = false;
                 }
                 _ => {}
@@ -216,8 +265,19 @@ fn skip_non_element(rest: &str) -> Option<usize> {
 fn declaration_len(rest: &str) -> usize {
     let mut quote: Option<u8> = None;
     let mut in_subset = false;
+    let mut comment_end = 0;
     for (i, b) in rest.bytes().enumerate() {
+        if i < comment_end {
+            continue;
+        }
         match (quote, b) {
+            // Comments may hold unbalanced quotes and brackets.
+            (None, b'<') if rest[i..].starts_with("<!--") => {
+                match rest[i..].find("-->") {
+                    Some(len) => comment_end = i + len + 3,
+                    None => return rest.len(),
+                }
+            }
             (Some(q), _) if b == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(b),
@@ -248,7 +308,7 @@ pub fn expand_self_closing_tags(html: &str) -> Cow<'_, str> {
             i = at + len;
             continue;
         }
-        let tag = match read_start_tag(html, at) {
+        let tag = match read_start_tag(html, at, Dialect::Html) {
             None => {
                 i = at + 1;
                 continue;
@@ -265,9 +325,7 @@ pub fn expand_self_closing_tags(html: &str) -> Cow<'_, str> {
                 out.push('>');
                 copied = tag.end;
             }
-        } else if tag.name.eq_ignore_ascii_case("script") || tag.name.eq_ignore_ascii_case("style")
-        {
-            // Raw text: a `<b/>` inside a script is not markup.
+        } else if RAW_TEXT_TAGS.iter().any(|t| tag.name.eq_ignore_ascii_case(t)) {
             match find_end_tag(&html[i..], tag.name) {
                 Some(p) => i += p,
                 None => break,
@@ -286,8 +344,14 @@ fn find_end_tag(text: &str, name: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(p) = text[from..].find("</") {
         let at = from + p;
-        let candidate = bytes.get(at + 2..at + 2 + name.len());
-        if candidate.is_some_and(|c| c.eq_ignore_ascii_case(name.as_bytes())) {
+        let name_end = at + 2 + name.len();
+        let same_name = bytes
+            .get(at + 2..name_end)
+            .is_some_and(|c| c.eq_ignore_ascii_case(name.as_bytes()));
+        let ends_there = bytes
+            .get(name_end)
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'));
+        if same_name && ends_there {
             return Some(at);
         }
         from = at + 2;
@@ -348,7 +412,7 @@ fn repair_xml(xml: &str) -> String {
             i += 2 + len + 1;
             continue;
         }
-        match read_start_tag(xml, i) {
+        match read_start_tag(xml, i, Dialect::Xml) {
             Some(Ok(tag)) if is_xml_name(local_name(tag.name)) => {
                 let name = local_name(tag.name);
                 out.push('<');
@@ -394,8 +458,22 @@ fn local_name(name: &str) -> &str {
 
 fn is_xml_name(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
-        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    chars.next().is_some_and(is_xml_name_start)
+        && chars.all(|c| {
+            is_xml_name_start(c)
+                || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}')
+                || matches!(c, '\u{203F}'..='\u{2040}')
+        })
+}
+
+/// `NameStartChar` from the XML 1.0 specification, without the prefix separator.
+fn is_xml_name_start(c: char) -> bool {
+    matches!(c,
+        'A'..='Z' | 'a'..='z' | '_' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}'
+        | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}'
+        | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}'
+        | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}'
+        | '\u{10000}'..='\u{EFFFF}')
 }
 
 fn push_attributes(out: &mut String, attrs: &str) {
@@ -551,5 +629,77 @@ mod tests {
         expand_self_closing_tags(&format!("<b/>{}", "<script>".repeat(n)));
         expand_self_closing_tags(&format!("<b/>{}", "<!--".repeat(n)));
         assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn rejected_tags_do_not_rescan_the_rest_of_the_file() {
+        let n = 200_000;
+        let start = std::time::Instant::now();
+        for unit in ["<a:", "<\u{A0}", "<a ", "<a b='<"] {
+            let text = format!("{}>", unit.repeat(n));
+            repair_xml(&text);
+            expand_self_closing_tags(&format!("<b/>{text}"));
+        }
+        assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn literal_text_that_looks_like_tags_is_left_alone() {
+        for unchanged in [
+            "<title>Using <div/> in XHTML</title>",
+            "<textarea><div/></textarea>",
+            "<script>s = '</scripture><div/>';</script>",
+        ] {
+            assert_eq!(expand_self_closing_tags(unchanged), unchanged);
+        }
+        assert_eq!(
+            expand_self_closing_tags("<p>Price <£5 or <y and <title/></p>"),
+            "<p>Price <£5 or <y and <title></title></p>"
+        );
+    }
+
+    #[test]
+    fn windows_1252_is_not_mistaken_for_damaged_utf8() {
+        assert_eq!(decode_text(b"\x93CAF\xC9\x94".to_vec()), "“CAFÉ”");
+    }
+
+    #[test]
+    fn declared_encoding_is_found_after_other_mentions() {
+        let russian = b"<!-- charset info --><meta charset=\"windows-1251\"><p>\xCF\xF0</p>";
+        assert!(decode_text(russian.to_vec()).contains("Пр"));
+        let unsupported = b"<?xml encoding='hz-gb-2312'?><p>\xE9</p>";
+        assert!(decode_text(unsupported.to_vec()).contains("<p>é</p>"));
+    }
+
+    #[test]
+    fn unmarked_utf16_is_recognised_without_a_leading_tag() {
+        for text in ["\n<package/>", "body { color: red }"] {
+            let bytes = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(decode_text(bytes), text);
+        }
+    }
+
+    #[test]
+    fn repairs_unquoted_self_closed_tags_and_invalid_names() {
+        assert_eq!(repair_xml("<a><b c=1/>& <b c=2/></a>"), r#"<a><b c="1"/>&amp; <b c="2"/></a>"#);
+        let fixed = repair_xml("<a>dose <µg> & a <x²/> b</a>");
+        assert!(roxmltree::Document::parse(&fixed).is_ok(), "{fixed}");
+    }
+
+    #[test]
+    fn doctype_comments_do_not_swallow_the_document() {
+        let xml = "<!DOCTYPE a [<!-- don't ] stop --><!ENTITY x \"y\">]><a>text</a>";
+        assert_eq!(repair_xml(xml), "<a>text</a>");
+    }
+
+    #[test]
+    fn doctype_neither_hides_damage_nor_other_errors() {
+        let read = |xml: &str| with_xml("x", xml, |doc| Ok(doc.root_element().text().map(str::to_string)));
+        assert!(!read("<!DOCTYPE a><a>x</a>").unwrap().repaired);
+        assert!(read("<!DOCTYPE a><a>x & y</a>").unwrap().repaired);
+        let result = with_xml("x", "<!DOCTYPE a><a/>", |_| {
+            Err::<(), _>(EpubError::InvalidOpf("no spine".into()))
+        });
+        assert!(matches!(result, Err(EpubError::InvalidOpf(_))));
     }
 }

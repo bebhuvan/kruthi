@@ -768,3 +768,9 @@ fn one_unreadable_chapter_does_not_disable_search() {
     engine.open_book_source("empty", source(vec![0, 1, 2])).unwrap();
     assert!(engine.index_book("empty").is_err());
 }
+
+#[test]
+fn copy_protection_has_its_own_error_code() {
+    let error = kruthi_core::KruthiError::from(kruthi_epub::EpubError::DrmProtected);
+    assert_eq!(error.code(), "DRM_PROTECTED");
+}

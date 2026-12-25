@@ -6,6 +6,7 @@ use crate::container::{resolve_relative_path, EpubContainer};
 use crate::error::EpubError;
 use crate::opf::OpfPackage;
 use crate::text::with_xml;
+use crate::warnings::Warnings;
 
 const ENCRYPTION_PATH: &str = "META-INF/encryption.xml";
 
@@ -15,28 +16,35 @@ const FONT_OBFUSCATION: [&str; 2] = [
     "http://ns.adobe.com/pdf/enc#RC",
 ];
 
-/// Fail with [`EpubError::DrmProtected`] if any chapter is encrypted.
-///
-/// Encrypted chapters decode to random characters, so opening such a book would
-/// show and index garbage. Encrypted non-chapter files only produce a warning.
-pub fn check_protection<R: Read + Seek>(
+/// List the archive paths of encrypted files, leaving out obfuscated fonts.
+pub fn encrypted_files<R: Read + Seek>(
     container: &EpubContainer<R>,
-    opf: &OpfPackage,
-    warnings: &mut Vec<String>,
-) -> Result<(), EpubError> {
+    warnings: &mut Warnings,
+) -> Vec<String> {
     if !container.has_entry(ENCRYPTION_PATH) {
-        return Ok(());
+        return Vec::new();
     }
     let encrypted = container
         .read_text(ENCRYPTION_PATH)
         .and_then(|xml| with_xml(ENCRYPTION_PATH, &xml, |doc| Ok(encrypted_paths(doc))));
-    let encrypted = match encrypted {
+    match encrypted {
         Ok(parsed) => parsed.value,
         Err(err) => {
-            warnings.push(format!("could not read the encryption list: {err}"));
-            return Ok(());
+            warnings.push(&format!("could not read the encryption list: {err}"));
+            Vec::new()
         }
-    };
+    }
+}
+
+/// Fail with [`EpubError::DrmProtected`] if any chapter is encrypted.
+///
+/// Encrypted chapters decode to random characters, so opening such a book would
+/// show and index garbage. Encrypted non-chapter files only produce a warning.
+pub fn check_chapters(
+    encrypted: &[String],
+    opf: &OpfPackage,
+    warnings: &mut Warnings,
+) -> Result<(), EpubError> {
     if encrypted
         .iter()
         .any(|path| opf.spine_index_for_href(path).is_some())
@@ -44,10 +52,7 @@ pub fn check_protection<R: Read + Seek>(
         return Err(EpubError::DrmProtected);
     }
     if !encrypted.is_empty() {
-        warnings.push(format!(
-            "{} encrypted file(s) cannot be shown",
-            encrypted.len()
-        ));
+        warnings.push(&format!("{} encrypted file(s) cannot be shown", encrypted.len()));
     }
     Ok(())
 }
@@ -56,20 +61,20 @@ fn encrypted_paths(doc: &roxmltree::Document<'_>) -> Vec<String> {
     doc.descendants()
         .filter(|n| n.tag_name().name() == "EncryptedData")
         .filter_map(|data| {
-            // Only the direct child describes the file; `KeyInfo` may hold others.
-            let algorithm = data
-                .children()
-                .find(|n| n.tag_name().name() == "EncryptionMethod")
+            // Look at direct children only: `KeyInfo` may describe an encrypted key,
+            // with a method and a reference of its own.
+            let algorithm = child(data, "EncryptionMethod")
                 .and_then(|n| n.attribute("Algorithm"))
                 .unwrap_or("");
             if FONT_OBFUSCATION.contains(&algorithm.trim()) {
                 return None;
             }
-            let uri = data
-                .descendants()
-                .find(|n| n.tag_name().name() == "CipherReference")?
-                .attribute("URI")?;
-            resolve_relative_path("", uri.trim()).ok()
+            let reference = child(child(data, "CipherData")?, "CipherReference")?;
+            resolve_relative_path("", reference.attribute("URI")?.trim()).ok()
         })
         .collect()
+}
+
+fn child<'a, 'i>(node: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
+    node.children().find(|n| n.tag_name().name() == name)
 }
