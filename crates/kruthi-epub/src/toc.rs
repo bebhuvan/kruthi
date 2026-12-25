@@ -44,7 +44,8 @@ impl<'a> TocContext<'a> {
         }
     }
 
-    /// Count one more entry, unless there are too many already.
+    /// Count one more entry, unless there are too many already. Called before reading
+    /// what is inside it, so that a parent is never dropped for its children.
     fn take_entry(&self) -> bool {
         let left = self.entries_left.get();
         self.entries_left.set(left.saturating_sub(1));
@@ -102,12 +103,10 @@ pub fn parse_toc<R: Read + Seek>(
 
 /// Parse an EPUB 3 Nav document (`roxmltree` fast-path with `html5ever` fallback).
 fn parse_epub3_nav(nav_path: &str, nav_text: &str, opf: &OpfPackage) -> Vec<TocEntry> {
-    let ctx = &TocContext::new(nav_path, opf);
-
     let is_safe_xml = check_attributes(nav_text).and_then(|()| check_namespaces(nav_text));
     if is_safe_xml.is_ok() {
         if let Ok(doc) = roxmltree::Document::parse(nav_text) {
-            let entries = parse_epub3_nav_xml(&doc, ctx);
+            let entries = parse_epub3_nav_xml(&doc, &TocContext::new(nav_path, opf));
             if !entries.is_empty() {
                 return entries;
             }
@@ -116,7 +115,7 @@ fn parse_epub3_nav(nav_path: &str, nav_text: &str, opf: &OpfPackage) -> Vec<TocE
 
     // Fallback for HTML5-only Nav docs (void <meta>/<link>, &nbsp; entities, etc.)
     match parse_html(nav_text) {
-        Ok(arena) => parse_epub3_nav_html(&arena, ctx),
+        Ok(arena) => parse_epub3_nav_html(&arena, &TocContext::new(nav_path, opf)),
         Err(_) => Vec::new(),
     }
 }
@@ -182,6 +181,9 @@ fn parse_nav_ol_xml(
         .children()
         .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("li"))
     {
+        if !ctx.take_entry() {
+            break;
+        }
         let mut title = String::new();
         let mut href = String::new();
         let mut fragment = None;
@@ -205,7 +207,7 @@ fn parse_nav_ol_xml(
             }
         }
 
-        if (!title.is_empty() || !children.is_empty()) && ctx.take_entry() {
+        if !title.is_empty() || !children.is_empty() {
             entries.push(TocEntry {
                 title,
                 href,
@@ -306,6 +308,9 @@ fn parse_nav_ol_html(
             continue;
         }
 
+        if !ctx.take_entry() {
+            break;
+        }
         let mut title = String::new();
         let mut href = String::new();
         let mut fragment = None;
@@ -334,7 +339,7 @@ fn parse_nav_ol_html(
             }
         }
 
-        if (!title.is_empty() || !children.is_empty()) && ctx.take_entry() {
+        if !title.is_empty() || !children.is_empty() {
             entries.push(TocEntry {
                 title,
                 href,
@@ -376,6 +381,9 @@ fn parse_nav_points(
         .children()
         .filter(|n| n.is_element() && n.tag_name().name() == "navPoint")
     {
+        if !ctx.take_entry() {
+            break;
+        }
         let title = np
             .children()
             .find(|n| n.is_element() && n.tag_name().name() == "navLabel")
@@ -396,7 +404,7 @@ fn parse_nav_points(
 
         let children = parse_nav_points(np, ctx, depth + 1);
 
-        if (!title.is_empty() || !children.is_empty()) && ctx.take_entry() {
+        if !title.is_empty() || !children.is_empty() {
             entries.push(TocEntry {
                 title,
                 href,

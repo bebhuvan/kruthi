@@ -9,16 +9,16 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use kruthi_epub::ReaderStyle;
-use kruthi_layout::{ChapterLayout, Viewport};
+use kruthi_layout::{ChapterLayout, DisplayItem, PageDisplayList, Viewport};
 
 /// Default maximum number of chapters retained in the display-list LRU cache.
 pub const DEFAULT_CHAPTER_CACHE_CAPACITY: u32 = 5;
 /// Hard upper bound on cached chapters to preserve the `< 40 MB` RSS budget.
 pub const MAX_CHAPTER_CACHE_CAPACITY: u32 = 6;
 
-/// Most drawing items kept across all cached chapters (about 100 MB). Only unusually
-/// long chapters reach it. The most recent chapter always stays.
-const MAX_CACHED_ITEMS: usize = 500_000;
+/// Most memory for all cached chapters (100 MiB). Only unusually long chapters reach
+/// it. The most recent chapter always stays.
+const MAX_CACHED_BYTES: usize = 100 * 1024 * 1024;
 
 /// Quantized, hashable viewport key (0.01 px/em resolution).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,8 +69,19 @@ pub struct CachedChapter {
 }
 
 impl CachedChapter {
-    fn item_count(&self) -> usize {
-        self.layout.pages.iter().map(|page| 1 + page.items.len()).sum()
+    /// Approximate memory used by the pages.
+    fn size(&self) -> usize {
+        let text_len = |item: &DisplayItem| match item {
+            DisplayItem::TextRun { text, .. } => text.len(),
+            DisplayItem::Image { src, alt, .. } => src.len() + alt.len(),
+            _ => 0,
+        };
+        let page_size = |page: &PageDisplayList| {
+            size_of::<PageDisplayList>()
+                + page.items.len() * size_of::<DisplayItem>()
+                + page.items.iter().map(text_len).sum::<usize>()
+        };
+        self.layout.pages.iter().map(page_size).sum()
     }
 }
 
@@ -135,8 +146,8 @@ impl ChapterLayoutCache {
         self.entries.push_front((key, value));
         let mut total = 0;
         let mut fits = |(_, chapter): &(_, Arc<CachedChapter>)| {
-            total += chapter.item_count();
-            total <= MAX_CACHED_ITEMS
+            total += chapter.size();
+            total <= MAX_CACHED_BYTES
         };
         let kept = self.entries.iter().take_while(|entry| fits(entry)).count();
         self.entries.truncate(kept.max(1));
@@ -239,7 +250,6 @@ impl Hasher for Fnv1aHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kruthi_layout::PageDisplayList;
 
     fn dummy_chapter(spine_index: usize) -> Arc<CachedChapter> {
         Arc::new(CachedChapter {
@@ -282,12 +292,12 @@ mod tests {
         let vp = Viewport::default();
         let mut cache = ChapterLayoutCache::new(5);
         for index in 0..4 {
-            cache.insert(key("b", index, &vp, 1), long(MAX_CACHED_ITEMS / 2));
+            cache.insert(key("b", index, &vp, 1), long(MAX_CACHED_BYTES / 2 / size_of::<PageDisplayList>()));
         }
         assert_eq!(cache.len(), 2);
         assert!(cache.get(&key("b", 3, &vp, 1)).is_some());
 
-        cache.insert(key("b", 9, &vp, 1), long(MAX_CACHED_ITEMS + 1));
+        cache.insert(key("b", 9, &vp, 1), long(MAX_CACHED_BYTES / size_of::<PageDisplayList>() + 1));
         assert_eq!(cache.len(), 1);
         assert!(cache.get(&key("b", 9, &vp, 1)).is_some());
     }

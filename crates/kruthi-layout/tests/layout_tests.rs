@@ -1905,3 +1905,44 @@ fn adversarial_deeply_nested_table_blocks_no_stack_overflow() {
     }
 }
 
+
+fn layout_html(body: &str) -> kruthi_layout::ChapterLayout {
+    let html = format!("<html><body>{body}</body></html>");
+    let style = kruthi_epub::ReaderStyle::default();
+    let doc = kruthi_epub::html::html_to_chapter_document(0, "c.xhtml", &html, &style, |_| None).unwrap();
+    layout_chapter(&doc, &Viewport::default(), &ProportionalMeasurer)
+}
+
+#[test]
+fn small_text_in_a_large_list_item_does_not_panic() {
+    let layout = layout_html(
+        "<ul><li style='font-size:3em'><p style='font-size:0.2em'>hello</p></li></ul>",
+    );
+    assert_eq!(layout.pages.len(), 1);
+}
+
+#[test]
+fn long_runs_of_headings_fill_their_pages() {
+    let layout = layout_html(&"<h6>a</h6>".repeat(20_000));
+    assert!(layout.pages.len() < 2_000, "{} pages", layout.pages.len());
+}
+
+#[test]
+fn words_of_one_link_share_its_target() {
+    let target = "x".repeat(10_000);
+    let words = "word ".repeat(2_000);
+    let layout = layout_html(&format!(
+        "<p style='text-align:justify'><a href='http://{target}'>{words}</a></p>"
+    ));
+    let links: Vec<_> = layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .filter_map(|item| match item {
+            DisplayItem::TextRun { link_href, .. } => link_href.clone(),
+            _ => None,
+        })
+        .collect();
+    assert!(links.len() > 1_000);
+    assert!(links.iter().all(|link| std::sync::Arc::ptr_eq(link, &links[0])));
+}

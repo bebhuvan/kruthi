@@ -207,6 +207,12 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<i32> {
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another process may have migrated while this one waited for the lock.
+    let version = read_schema_version(&tx)?;
+    if version >= CURRENT_SCHEMA_VERSION {
+        drop(tx);
+        return migrate(conn);
+    }
     if version < 1 {
         tx.execute_batch(MIGRATION_V1_SQL)?;
     }

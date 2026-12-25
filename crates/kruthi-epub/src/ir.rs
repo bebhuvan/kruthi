@@ -2,6 +2,8 @@
 //!
 //! These types form the contract between `kruthi-epub` and `kruthi-layout`.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 /// A parsed, style-resolved chapter ready for typesetting and full-text indexing.
@@ -77,7 +79,7 @@ pub enum Inline {
     Text {
         text: String,
         style: ComputedInlineStyle,
-        link: Option<String>,
+        link: Option<Arc<str>>,
         char_offset: usize,
         byte_offset: usize,
     },

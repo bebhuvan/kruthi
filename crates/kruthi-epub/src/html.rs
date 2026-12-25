@@ -11,7 +11,7 @@ use crate::ir::{
     Inline, ReaderStyle, WhiteSpace,
 };
 use crate::limits::{
-    MAX_CHAPTER_CHARS, MAX_LINE_BREAKS, MAX_LINKED_STYLESHEETS, MAX_LINK_BYTES,
+    MAX_CHAPTER_CHARS, MAX_LINE_BREAKS, MAX_LINKED_STYLESHEETS, MAX_LINK_BYTES, MAX_LINK_LEN,
     MAX_PARAGRAPH_COST, MAX_STYLE_COST, WIDE_CHAR_COST,
 };
 
@@ -259,6 +259,7 @@ impl PlainTextBuilder {
         if !self.buf.is_empty() && !self.buf.ends_with('\n') {
             self.buf.push('\n');
             self.char_count += 1;
+            self.check_limits();
         }
     }
 
@@ -276,6 +277,14 @@ impl PlainTextBuilder {
         self.char_count += chars;
         self.paragraph_cost += chars + wide * (WIDE_CHAR_COST - 1);
         self.line_breaks += s.bytes().filter(|&b| b == b'\n').count();
+        self.check_limits();
+        (char_offset, byte_offset)
+    }
+
+    fn check_limits(&mut self) {
+        if self.exceeded.is_some() {
+            return;
+        }
         self.exceeded = if self.char_count > MAX_CHAPTER_CHARS {
             Some("the chapter has too much text")
         } else if self.paragraph_cost > MAX_PARAGRAPH_COST {
@@ -285,13 +294,15 @@ impl PlainTextBuilder {
         } else {
             None
         };
-        (char_offset, byte_offset)
     }
 
-    /// Copy a link target for one more piece of text, unless they add up to too much.
-    fn copy_link(&mut self, link: &str) -> Option<String> {
-        self.link_bytes = self.link_bytes.saturating_add(link.len());
-        (self.link_bytes <= MAX_LINK_BYTES).then(|| link.to_owned())
+    /// Keep a link target, unless it is too long or they add up to too much.
+    fn keep_link(&mut self, link: String) -> Option<Arc<str>> {
+        if link.len() > MAX_LINK_LEN {
+            return None;
+        }
+        self.link_bytes += link.len();
+        (self.link_bytes <= MAX_LINK_BYTES).then(|| link.into())
     }
 }
 
@@ -474,6 +485,9 @@ impl<'a> ExtractCtx<'a> {
         depth: usize,
     ) {
         if depth >= MAX_DOM_DEPTH {
+            return;
+        }
+        if self.builder.exceeded.is_some() {
             return;
         }
         let NodeKind::Element(ref el) = self.arena.nodes[node_id].kind else {
@@ -803,6 +817,9 @@ impl<'a> ExtractCtx<'a> {
             return;
         }
         for &child_id in &self.arena.nodes[node_id].children {
+            if self.builder.exceeded.is_some() {
+                return;
+            }
             let NodeKind::Element(ref el) = self.arena.nodes[child_id].kind else {
                 continue;
             };
@@ -1033,7 +1050,7 @@ impl<'a> ExtractCtx<'a> {
         node_id: NodeId,
         block_style: &ComputedBlockStyle,
         parent_inline: &ComputedInlineStyle,
-        current_link: Option<&str>,
+        current_link: Option<&Arc<str>>,
         state: &mut InlineState,
         out_inlines: &mut Vec<Inline>,
         depth: usize,
@@ -1119,11 +1136,13 @@ impl<'a> ExtractCtx<'a> {
                     }
                     _ => {
                         let resolved_link = if el.tag() == "a" {
-                            el.attr("href").map(|h| resolve_link_href(self.chapter_dir, h))
+                            el.attr("href")
+                                .map(|h| resolve_link_href(self.chapter_dir, h))
+                                .and_then(|link| self.builder.keep_link(link))
                         } else {
                             None
                         };
-                        let link_ref = resolved_link.as_deref().or(current_link);
+                        let link_ref = resolved_link.as_ref().or(current_link);
                         let prev_ws = state.white_space;
                         state.white_space = child_block.white_space;
                         for &c in &self.arena.nodes[node_id].children {
@@ -1149,7 +1168,7 @@ impl<'a> ExtractCtx<'a> {
         &mut self,
         raw: &str,
         style: &ComputedInlineStyle,
-        link: Option<&str>,
+        link: Option<&Arc<str>>,
         state: &mut InlineState,
         out_inlines: &mut Vec<Inline>,
     ) {
@@ -1194,7 +1213,7 @@ impl<'a> ExtractCtx<'a> {
         out_inlines.push(Inline::Text {
             text: normalized,
             style: style.clone(),
-            link: link.and_then(|link| self.builder.copy_link(link)),
+            link: link.cloned(),
             char_offset,
             byte_offset,
         });

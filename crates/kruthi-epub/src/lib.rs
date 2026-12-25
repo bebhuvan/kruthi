@@ -60,7 +60,7 @@ pub struct EpubBook<R: Read + Seek> {
 #[derive(Default)]
 struct CssCache {
     sheets: HashMap<String, Option<Arc<Stylesheet>>>,
-    /// Sum of [`Stylesheet::cost`].
+    /// Sum of [`Stylesheet::cost`] and the size of the paths.
     cost: usize,
 }
 
@@ -209,6 +209,11 @@ impl<R: Read + Seek> EpubBook<R> {
         if doc.title.is_none() {
             doc.title = find_toc_title_for_spine(&self.toc, spine_index);
         }
+        if let Some(title) = &mut doc.title {
+            if let Some((end, _)) = title.char_indices().nth(limits::MAX_TITLE_CHARS) {
+                title.truncate(end);
+            }
+        }
 
         Ok(doc)
     }
@@ -226,11 +231,14 @@ impl<R: Read + Seek> EpubBook<R> {
         let parsed = css_text.map(|css| Arc::new(parse_stylesheet(&css)));
 
         if let Ok(mut cache) = self.css_cache.lock() {
-            cache.cost += parsed.as_ref().map_or(1, |sheet| sheet.cost());
-            if cache.cost > 2 * limits::MAX_STYLE_COST {
+            // Every entry costs something, including missing and empty sheets.
+            let cost = 1 + norm_path.len() / 32 + parsed.as_ref().map_or(0, |sheet| sheet.cost());
+            if cache.cost + cost > 2 * limits::MAX_STYLE_COST {
                 *cache = CssCache::default();
             }
-            cache.sheets.insert(norm_path, parsed.clone());
+            if cache.sheets.insert(norm_path, parsed.clone()).is_none() {
+                cache.cost += cost;
+            }
         }
         parsed
     }
@@ -277,6 +285,12 @@ impl<R: Read + Seek + Send> BookSource for EpubBook<R> {
         EpubBook::chapter_href(self, spine_index)
             .and_then(|href| self.opf.href_to_spine.get(href))
             .is_some_and(|&first| first != spine_index)
+    }
+
+    fn chapter_file_size(&self, spine_index: usize) -> u64 {
+        EpubBook::chapter_href(self, spine_index)
+            .and_then(|href| self.container.checksum(href))
+            .map_or(0, |(_, size)| size)
     }
 
     fn load_chapter(

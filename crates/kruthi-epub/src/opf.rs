@@ -1,6 +1,6 @@
 //! EPUB 2 & 3 OPF package parser (metadata, manifest, spine, 3-step cover resolution).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -151,8 +151,8 @@ fn read_package(
         .children()
         .find(|n| n.is_element() && n.tag_name().name() == "metadata")
     {
-        // First pass: collect EPUB 3 `refines` and `<meta>` tags.
-        let mut refines: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        // First pass: `<meta>` tags, including which titles are marked as the main one.
+        let mut main_title_ids: HashSet<&str> = HashSet::new();
         for child in meta_node.children().filter(|n| n.is_element()) {
             if child.tag_name().name() == "meta" {
                 // EPUB 2: <meta name="..." content="..."/>
@@ -176,11 +176,8 @@ fn read_package(
                     let val = child.text().unwrap_or("").trim();
                     if let Some(refines_attr) = child.attribute("refines") {
                         let target = refines_attr.trim().trim_start_matches('#');
-                        if !target.is_empty() && !val.is_empty() {
-                            refines
-                                .entry(target.to_string())
-                                .or_default()
-                                .push((prop_t.to_string(), val.to_string()));
+                        if prop_t == "title-type" && val.eq_ignore_ascii_case("main") {
+                            main_title_ids.insert(target);
                         }
                     } else if prop_t == "dcterms:modified" && !val.is_empty() {
                         metadata.modified = Some(val.to_string());
@@ -235,15 +232,10 @@ fn read_package(
         }
 
         // Pick main title if refined with `title-type == "main"`, else first.
-        if let Some((_, main_title)) = titles.iter().find(|(id_opt, _)| {
-            id_opt.as_ref().is_some_and(|id| {
-                refines.get(id).is_some_and(|props| {
-                    props
-                        .iter()
-                        .any(|(k, v)| k == "title-type" && v.eq_ignore_ascii_case("main"))
-                })
-            })
-        }) {
+        if let Some((_, main_title)) = titles
+            .iter()
+            .find(|(id, _)| id.as_deref().is_some_and(|id| main_title_ids.contains(id)))
+        {
             metadata.title = main_title.clone();
         } else if let Some((_, first_title)) = titles.into_iter().next() {
             metadata.title = first_title;

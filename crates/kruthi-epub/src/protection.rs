@@ -1,5 +1,6 @@
 //! Copy protection (DRM) detection from `META-INF/encryption.xml`.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek};
 
 use crate::container::{resolve_relative_path, EpubContainer};
@@ -46,11 +47,14 @@ pub fn check_chapters<R: Read + Seek>(
     opf: &OpfPackage,
     warnings: &mut Warnings,
 ) -> Result<(), EpubError> {
-    if opf
-        .spine
-        .iter()
-        .any(|item| is_encrypted(container, encrypted, &item.href))
-    {
+    // Looked up in sets, because both lists can be long.
+    let paths: HashSet<&str> = encrypted.iter().map(String::as_str).collect();
+    let entry = |path: &str| container.resolve_entry_index(path).ok();
+    let entries: HashSet<usize> = paths.iter().filter_map(|path| entry(path)).collect();
+    let is_encrypted = |path: &str| {
+        paths.contains(path) || entry(path).is_some_and(|index| entries.contains(&index))
+    };
+    if !paths.is_empty() && opf.spine.iter().any(|item| is_encrypted(&item.href)) {
         return Err(EpubError::DrmProtected);
     }
     if !encrypted.is_empty() {

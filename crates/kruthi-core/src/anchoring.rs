@@ -13,8 +13,9 @@ const DISTINCTIVE_CHARS: usize = 40;
 /// How much of the text next to a quote must match for a short quote to be trusted.
 const CONTEXT_CHARS: usize = 16;
 
-/// Most text kept in memory while searching a book (32 MiB, several long novels).
-const MAX_CACHED_TEXT_BYTES: usize = 32 * 1024 * 1024;
+/// How much of a book is searched, measured with [`reading_cost`] (64 MiB, many long
+/// novels). The nearest chapters come first.
+const MAX_SEARCH_COST: usize = 64 * 1024 * 1024;
 
 /// Where a quote was found.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,8 +43,8 @@ pub struct Finder {
     /// Text of the chapters searched so far. Only a search of the whole book fills
     /// this, and it needs each chapter's text once per missing quote.
     texts: HashMap<usize, String>,
-    /// Total size of `texts`, which stops growing at [`MAX_CACHED_TEXT_BYTES`].
-    text_bytes: usize,
+    /// Cost of `texts`, which stops growing at [`MAX_SEARCH_COST`].
+    cost: usize,
     /// Earlier results by highlight ID, with the shift that was known at the time.
     found: HashMap<String, (HighlightAnchor, isize, Option<Location>)>,
 }
@@ -90,11 +91,17 @@ impl Finder {
             None => None,
         };
 
+        let needles = needles(anchor);
         let mut elsewhere: Option<Location> = None;
         let mut count = 0;
-        for chapter in search_order(own_index, source.chapter_count(), self.shift) {
-            // Cheap test first: similarity matching is too slow to run on every chapter.
-            if !self.chapter_contains(source, chapter, &anchor.quote.exact) {
+        let chapters = if needles.is_empty() {
+            Vec::new()
+        } else {
+            search_order(own_index, source.chapter_count(), self.shift)
+        };
+        for chapter in chapters {
+            // Cheap test first: loading and matching is too slow to do for every chapter.
+            if !self.chapter_contains(source, chapter, &needles) {
                 continue;
             }
             match resolve_in(source, anchor, chapter) {
@@ -130,21 +137,36 @@ impl Finder {
         }
     }
 
-    fn chapter_contains(&mut self, source: &dyn BookSource, chapter: usize, quote: &str) -> bool {
+    fn chapter_contains(
+        &mut self,
+        source: &dyn BookSource,
+        chapter: usize,
+        needles: &[String],
+    ) -> bool {
+        let is_in = |text: &str| needles.iter().any(|needle| text.contains(needle));
         if let Some(text) = self.texts.get(&chapter) {
-            return text.contains(quote);
+            return is_in(text);
+        }
+        // Reading the rest again for every highlight would take far too long.
+        if self.cost > MAX_SEARCH_COST || source.is_repeated_chapter(chapter) {
+            return false;
         }
         let text = source
             .search_document(chapter)
             .map(|doc| doc.plain_text)
             .unwrap_or_default();
-        let found = text.contains(quote);
-        if self.text_bytes + text.len() <= MAX_CACHED_TEXT_BYTES {
-            self.text_bytes += text.len();
-            self.texts.insert(chapter, text);
-        }
+        self.cost += reading_cost(source, chapter, text.len());
+        let found = is_in(&text);
+        self.texts.insert(chapter, text);
         found
     }
+}
+
+/// What reading a chapter costs in memory and time, in bytes of text. A chapter with
+/// little or no text, or that cannot be read, still has to be parsed.
+pub fn reading_cost(source: &dyn BookSource, chapter: usize, text_len: usize) -> usize {
+    let file_size = usize::try_from(source.chapter_file_size(chapter)).unwrap_or(usize::MAX);
+    text_len.saturating_add(file_size / 4).saturating_add(1024)
 }
 
 /// Build an anchor for a position from the text on both sides of it.
@@ -172,7 +194,7 @@ pub fn anchor_for_position(
     let start = char_offset.saturating_sub(behind);
     let anchor = HighlightAnchor {
         start: kruthi_layout::Locator::new(chapter_index, start),
-        end: kruthi_layout::Locator::new(chapter_index, start + behind + ahead),
+        end: kruthi_layout::Locator::new(chapter_index, start.saturating_add(behind + ahead)),
         quote: TextQuoteSelector {
             prefix: before.chars().take(quote_start).collect(),
             suffix: after.chars().skip(ahead).collect(),
@@ -180,6 +202,30 @@ pub fn anchor_for_position(
         },
     };
     Some((anchor, behind))
+}
+
+/// Texts of which a chapter must contain at least one to be accepted in place of the
+/// chapter the anchor names. This mirrors the rules in [`resolve_in`].
+fn needles(anchor: &HighlightAnchor) -> Vec<String> {
+    let quote = &anchor.quote;
+    if is_distinctive(anchor) {
+        return vec![quote.exact.clone()];
+    }
+    let mut needles = Vec::new();
+    let prefix_chars = quote.prefix.chars().count();
+    let suffix_chars = quote.suffix.chars().count();
+    if prefix_chars >= CONTEXT_CHARS {
+        let near = quote.prefix.chars().skip(prefix_chars - CONTEXT_CHARS);
+        needles.push(near.chain(quote.exact.chars()).collect());
+    }
+    if suffix_chars >= CONTEXT_CHARS {
+        let near = quote.suffix.chars().take(CONTEXT_CHARS);
+        needles.push(quote.exact.chars().chain(near).collect());
+    }
+    if needles.is_empty() && has_context(anchor) {
+        needles.push([&*quote.prefix, &quote.exact, &quote.suffix].concat());
+    }
+    needles
 }
 
 /// All chapters except `own`: the expected one first, then by distance.
@@ -191,8 +237,11 @@ fn search_order(own: usize, count: usize, shift: isize) -> Vec<usize> {
 }
 
 fn signed_distance(from: usize, to: usize) -> isize {
-    // Chapter counts are far below `isize::MAX`.
-    to as isize - from as isize
+    // The chapter an anchor names is stored data, and can be any number.
+    match (isize::try_from(from), isize::try_from(to)) {
+        (Ok(from), Ok(to)) => to - from,
+        _ => 0,
+    }
 }
 
 fn resolve_in(
@@ -272,7 +321,7 @@ fn context_matches(
     let suffix = side_matches(anchor.quote.suffix.chars(), after);
     prefix == SideMatch::Full
         || suffix == SideMatch::Full
-        || (prefix == SideMatch::ToEdge && suffix == SideMatch::ToEdge)
+        || (has_context(anchor) && prefix == SideMatch::ToEdge && suffix == SideMatch::ToEdge)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -302,5 +351,48 @@ fn side_matches(
         SideMatch::ToEdge
     } else {
         SideMatch::No
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn anchor(prefix: &str, exact: &str, suffix: &str) -> HighlightAnchor {
+        HighlightAnchor {
+            start: kruthi_layout::Locator::new(5, 0),
+            end: kruthi_layout::Locator::new(5, exact.len()),
+            quote: TextQuoteSelector {
+                prefix: prefix.into(),
+                exact: exact.into(),
+                suffix: suffix.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn quote_without_context_is_not_proven_by_a_chapter_of_its_own() {
+        let html = "<html><body><p>Interlude</p></body></html>";
+        let style = ReaderStyle::default();
+        let doc = kruthi_epub::html::html_to_chapter_document(0, "c", html, &style, |_| None).unwrap();
+        assert!(!context_matches(&anchor("", "Interlude", ""), &doc, 0, 9));
+        assert!(needles(&anchor("", "Interlude", "")).is_empty());
+    }
+
+    #[test]
+    fn chapters_are_loaded_only_if_the_context_occurs() {
+        let long = "0123456789abcdefghij";
+        assert_eq!(needles(&anchor(long, "x", "")), ["456789abcdefghijx"]);
+        assert_eq!(needles(&anchor("a", "x", long)), ["x0123456789abcdef"]);
+        assert_eq!(needles(&anchor("a", "x", "b")), ["axb"]);
+        let quote = "q".repeat(DISTINCTIVE_CHARS);
+        assert_eq!(needles(&anchor(long, &quote, long)), std::slice::from_ref(&quote));
+    }
+
+    #[test]
+    fn stored_numbers_cannot_overflow() {
+        assert_eq!(signed_distance(usize::MAX, 0), 0);
+        assert_eq!(signed_distance(5, 3), -2);
+        assert!(anchor_for_position(0, usize::MAX, "", "hello").is_some());
     }
 }

@@ -132,6 +132,16 @@ impl ElemName for ArenaElemName {
     }
 }
 
+/// The different names in a `class` attribute.
+fn split_classes(value: &str) -> Vec<String> {
+    let mut classes: Vec<&str> = value.split_ascii_whitespace().collect();
+    if classes.len() > 1 {
+        classes.sort_unstable();
+        classes.dedup();
+    }
+    classes.into_iter().map(str::to_owned).collect()
+}
+
 /// Whether the parser reopens this element when it is not closed properly.
 fn is_formatting_tag(tag: &str) -> bool {
     matches!(
@@ -165,6 +175,18 @@ impl Usage {
 
     fn add_work(&self, steps: usize) {
         self.work.set(self.work.get().saturating_add(steps));
+    }
+
+    /// Count the copies made of one attribute.
+    fn add_attribute(&self, attr: &Attribute) {
+        let name = &attr.name.local;
+        let classes = if (**name).eq_ignore_ascii_case("class") {
+            attr.value.split_ascii_whitespace().count()
+        } else {
+            0
+        };
+        let text = name.len() + 2 * attr.value.len();
+        self.add_bytes(size_of::<(String, String)>() + text + classes * CLASS_BYTES);
     }
 
     fn is_exceeded(&self) -> bool {
@@ -257,7 +279,7 @@ impl TreeSink for ArenaSink {
         // The parser can repeat an element many times over, so past the limit only its
         // name is kept.
         for attr in &attrs {
-            self.usage.add_bytes(size_of::<(String, String)>() + 2 * attr.value.len());
+            self.usage.add_attribute(attr);
         }
         let attrs = if self.usage.is_exceeded() {
             Vec::new()
@@ -270,8 +292,7 @@ impl TreeSink for ArenaSink {
             if local.eq_ignore_ascii_case("id") && !val.is_empty() {
                 id_attr = Some(val.clone());
             } else if local.eq_ignore_ascii_case("class") {
-                classes.extend(val.split_ascii_whitespace().map(str::to_owned));
-                self.usage.add_bytes(classes.len() * CLASS_BYTES);
+                classes = split_classes(&val);
             }
             attr_vec.push((local, val));
         }
@@ -415,14 +436,18 @@ impl TreeSink for ArenaSink {
         let mut nodes = self.nodes.borrow_mut();
         if let NodeKind::Element(ref mut el) = nodes[*target].kind {
             for attr in attrs {
+                self.usage.add_work(el.attrs.len());
+                self.usage.add_attribute(&attr);
+                if self.usage.is_exceeded() {
+                    return;
+                }
                 let local = attr.name.local.to_string();
                 if !el.attrs.iter().any(|(k, _)| k == &local) {
                     let val = attr.value.to_string();
                     if local.eq_ignore_ascii_case("id") && el.id.is_none() && !val.is_empty() {
                         el.id = Some(val.clone());
                     } else if local.eq_ignore_ascii_case("class") && el.classes.is_empty() {
-                        el.classes
-                            .extend(val.split_ascii_whitespace().map(str::to_owned));
+                        el.classes = split_classes(&val);
                     }
                     el.attrs.push((local, val));
                 }

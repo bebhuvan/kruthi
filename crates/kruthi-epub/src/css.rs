@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use cssparser::{Parser, Token};
 
 use crate::dom::{DomArena, ElementData, NodeId, NodeKind};
-use crate::limits::{MAX_CSS_BYTES, MAX_FONT_NAME_BYTES, MAX_STYLE_COST, MAX_STYLE_WORK};
+use crate::limits::{
+    MAX_CSS_BYTES, MAX_FONT_NAME_BYTES, MAX_INLINE_STYLE_BYTES, MAX_STYLE_COST, MAX_STYLE_NESTING,
+    MAX_STYLE_WORK,
+};
 use crate::ir::{
     BreakBehavior, Color, ComputedBlockStyle, ComputedInlineStyle, FontFamily, FontStyle,
     FontWeight, ReaderStyle, TextAlign, WhiteSpace,
@@ -42,6 +45,19 @@ pub struct CompoundSelector {
 }
 
 impl CompoundSelector {
+    /// See [`StyleRule::cost`]. Long names count as several parts.
+    fn cost(&self) -> usize {
+        let names = self.tag.iter().chain(&self.id).chain(&self.classes);
+        let bytes: usize = names.map(String::len).sum();
+        1 + self.classes.len() + self.pseudos.len() + bytes / 32
+    }
+
+    fn add_pseudo(&mut self, pseudo: PseudoClass) {
+        if !self.pseudos.contains(&pseudo) {
+            self.pseudos.push(pseudo);
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.tag.is_none()
             && self.id.is_none()
@@ -57,7 +73,15 @@ impl CompoundSelector {
         el: &ElementData,
         work_left: &Cell<usize>,
     ) -> bool {
-        spend(work_left, 1 + self.classes.len() * el.classes.len());
+        let attrs = if self.pseudos.contains(&PseudoClass::Link) {
+            el.attrs.len()
+        } else {
+            0
+        };
+        let steps = self.classes.len().saturating_mul(el.classes.len());
+        if !spend(work_left, steps.saturating_add(1 + attrs)) {
+            return false;
+        }
         if let Some(ref tag) = self.tag {
             if el.tag() != tag {
                 return false;
@@ -96,9 +120,11 @@ impl CompoundSelector {
     }
 }
 
-/// Count `steps` against a work budget.
-fn spend(work_left: &Cell<usize>, steps: usize) {
-    work_left.set(work_left.get().saturating_sub(steps));
+/// Count `steps` against a work budget, and tell whether there was enough left.
+fn spend(work_left: &Cell<usize>, steps: usize) -> bool {
+    let left = work_left.get().checked_sub(steps);
+    work_left.set(left.unwrap_or(0));
+    left.is_some()
 }
 
 fn is_nth_element_child(
@@ -112,8 +138,7 @@ fn is_nth_element_child(
     };
     let children = &arena.nodes[parent_id].children;
     let is_element = |&&c: &&NodeId| {
-        spend(work_left, 1);
-        matches!(arena.nodes[c].kind, NodeKind::Element(_))
+        !spend(work_left, 1) || matches!(arena.nodes[c].kind, NodeKind::Element(_))
     };
     let found = if first {
         children.iter().find(is_element)
@@ -323,17 +348,17 @@ impl StyleRule {
         self.selectors
             .iter()
             .map(|sel| {
-                let classes: usize = sel.parts.iter().map(|part| part.classes.len()).sum();
-                1 + sel.parts.len() + classes + self.declarations.len()
+                let parts: usize = sel.parts.iter().map(CompoundSelector::cost).sum();
+                1 + parts + self.declarations.len()
             })
-            .sum()
+            .fold(0, usize::saturating_add)
     }
 }
 
 impl Stylesheet {
     /// Total cost of the rules, at most [`MAX_STYLE_COST`] when parsed from a file.
     pub fn cost(&self) -> usize {
-        self.rules.iter().map(StyleRule::cost).sum()
+        self.rules.iter().map(StyleRule::cost).fold(0, usize::saturating_add)
     }
 }
 
@@ -349,7 +374,7 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
     }
     let mut parser = Parser::new(css);
     let mut rules = Vec::new();
-    parse_rule_list_impl(&mut parser, &mut rules, &mut 0);
+    parse_rule_list_impl(&mut parser, &mut rules, &mut 0, 0);
     Stylesheet { rules }
 }
 
@@ -359,7 +384,12 @@ pub fn parse_inline_declarations(style_attr: &str) -> Vec<Declaration> {
     parse_declarations(&mut parser)
 }
 
-fn parse_rule_list_impl(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>, cost: &mut usize) {
+fn parse_rule_list_impl(
+    parser: &mut Parser<'_>,
+    out: &mut Vec<StyleRule>,
+    cost: &mut usize,
+    depth: usize,
+) {
     while *cost <= MAX_STYLE_COST {
         let state = parser.state();
         let next = match parser.next_including_whitespace() {
@@ -370,7 +400,7 @@ fn parse_rule_list_impl(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>, cost:
             Token::WhiteSpace(_) | Token::CDO | Token::CDC => continue,
             Token::AtKeyword(name) => {
                 if name.eq_ignore_ascii_case("media") {
-                    parse_media_at_rule(parser, out, cost);
+                    parse_media_at_rule(parser, out, cost, depth);
                 } else {
                     skip_at_rule(parser);
                 }
@@ -389,14 +419,19 @@ fn parse_rule_list_impl(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>, cost:
     }
 }
 
-fn parse_media_at_rule(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>, cost: &mut usize) {
-    let mut skip_media = false;
+fn parse_media_at_rule(
+    parser: &mut Parser<'_>,
+    out: &mut Vec<StyleRule>,
+    cost: &mut usize,
+    depth: usize,
+) {
+    let mut skip_media = depth >= MAX_STYLE_NESTING;
     loop {
         match parser.next() {
             Ok(Token::CurlyBracketBlock) => {
                 if !skip_media {
                     let _ = parser.parse_nested_block(|nested| {
-                        parse_rule_list_impl(nested, out, cost);
+                        parse_rule_list_impl(nested, out, cost, depth + 1);
                         Ok::<(), cssparser::ParseError<()>>(())
                     });
                 }
@@ -440,6 +475,8 @@ fn parse_qualified_rule(parser: &mut Parser<'_>) -> Option<StyleRule> {
     let mut found_block = false;
 
     loop {
+        // Read a selector list that is too long to its end, but do not keep it all.
+        prelude.truncate(MAX_STYLE_COST + 1);
         match parser.next_including_whitespace() {
             Ok(Token::CurlyBracketBlock) => {
                 found_block = true;
@@ -468,7 +505,7 @@ fn parse_qualified_rule(parser: &mut Parser<'_>) -> Option<StyleRule> {
         Ok::<(), cssparser::ParseError<()>>(())
     });
 
-    if declarations.is_empty() {
+    if declarations.is_empty() || prelude.len() > MAX_STYLE_COST {
         return None;
     }
 
@@ -551,9 +588,9 @@ fn parse_single_selector(tokens: &[SelTok]) -> Option<Selector> {
                 if let Some(SelTok::Ident(pseudo)) = tokens.get(i + 1) {
                     let lower = pseudo.to_ascii_lowercase();
                     match lower.as_str() {
-                        "link" | "visited" | "any-link" => current.pseudos.push(PseudoClass::Link),
-                        "first-child" => current.pseudos.push(PseudoClass::FirstChild),
-                        "last-child" => current.pseudos.push(PseudoClass::LastChild),
+                        "link" | "visited" | "any-link" => current.add_pseudo(PseudoClass::Link),
+                        "first-child" => current.add_pseudo(PseudoClass::FirstChild),
+                        "last-child" => current.add_pseudo(PseudoClass::LastChild),
                         _ => return None,
                     }
                     i += 2;
@@ -580,8 +617,8 @@ fn parse_single_selector(tokens: &[SelTok]) -> Option<Selector> {
             id_count = id_count.saturating_add(1);
         }
         cls_count = cls_count
-            .saturating_add(p.classes.len() as u16)
-            .saturating_add(p.pseudos.len() as u16);
+            .saturating_add(saturating_u16(p.classes.len()))
+            .saturating_add(saturating_u16(p.pseudos.len()));
         if p.tag.is_some() {
             tag_count = tag_count.saturating_add(1);
         }
@@ -592,6 +629,10 @@ fn parse_single_selector(tokens: &[SelTok]) -> Option<Selector> {
         combinators,
         specificity: Specificity(id_count, cls_count, tag_count),
     })
+}
+
+fn saturating_u16(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
 }
 
 fn flush_combinator(
@@ -625,7 +666,7 @@ enum ValTok {
 
 fn parse_declarations(parser: &mut Parser<'_>) -> Vec<Declaration> {
     let mut out = Vec::new();
-    loop {
+    while out.len() <= MAX_STYLE_COST {
         // Find property name
         let prop_name = match parser.next() {
             Ok(Token::Ident(name)) => name.to_ascii_lowercase(),
@@ -650,7 +691,7 @@ fn parse_declarations(parser: &mut Parser<'_>) -> Vec<Declaration> {
 
         // Collect value tokens until `;` or EOF
         let mut vals = Vec::new();
-        collect_value_tokens(parser, &mut vals);
+        collect_value_tokens(parser, &mut vals, 0);
 
         // Check trailing `!important`
         let mut important = false;
@@ -682,7 +723,7 @@ fn skip_to_semicolon(parser: &mut Parser<'_>) {
     }
 }
 
-fn collect_value_tokens(parser: &mut Parser<'_>, out: &mut Vec<ValTok>) {
+fn collect_value_tokens(parser: &mut Parser<'_>, out: &mut Vec<ValTok>, depth: usize) {
     while let Ok(t) = parser.next() {
         let tok = t.clone();
         match tok {
@@ -697,11 +738,11 @@ fn collect_value_tokens(parser: &mut Parser<'_>, out: &mut Vec<ValTok>) {
             }
             Token::Delim(c) => out.push(ValTok::Delim(c)),
             Token::Comma => out.push(ValTok::Comma),
-            Token::Function(name) => {
+            Token::Function(name) if depth < MAX_STYLE_NESTING => {
                 let fn_name = name.to_ascii_lowercase();
                 let mut args = Vec::new();
                 let _ = parser.parse_nested_block(|nested| {
-                    collect_value_tokens(nested, &mut args);
+                    collect_value_tokens(nested, &mut args, depth + 1);
                     Ok::<(), cssparser::ParseError<()>>(())
                 });
                 out.push(ValTok::Function(fn_name, args));
@@ -1339,7 +1380,9 @@ impl<'a> CascadeIndex<'a> {
             }
         }
 
-        let style_attr = el.attr("style");
+        let style_attr = el
+            .attr("style")
+            .filter(|style| style.len() <= MAX_INLINE_STYLE_BYTES);
 
         if !scratch.is_empty() || style_attr.is_some() {
             let parent_font_size = parent_block.font_size_em;

@@ -142,6 +142,8 @@ pub fn with_xml<T>(
     };
 
     let fixed = repair_xml(xml);
+    // The repair can read tags differently, and find attributes the check did not see.
+    check_attributes(&fixed)?;
     if let Ok(doc) = roxmltree::Document::parse(&fixed) {
         if let Ok(value) = read(&doc) {
             return Ok(Parsed {

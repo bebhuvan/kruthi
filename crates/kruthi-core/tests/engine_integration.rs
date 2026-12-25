@@ -811,6 +811,12 @@ fn an_oversized_chapter_is_reported_and_the_rest_is_searchable() {
     let stats = engine.index_book(&book).unwrap();
     assert_eq!(stats.skipped_chapters, [0]);
     assert_eq!(engine.search_book(&book, "zebra", None, 10).unwrap().len(), 1);
+    let options = AskBookOptions {
+        allow_spoilers: true,
+        ..Default::default()
+    };
+    let context = engine.build_spoiler_free_context(&book, &options).unwrap();
+    assert!(context.context_text.contains("zebra"));
 }
 
 #[test]

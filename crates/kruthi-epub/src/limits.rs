@@ -27,7 +27,7 @@ pub const MAX_SPINE_ITEMS: usize = 50_000;
 pub const MAX_TOC_ENTRIES: usize = 100_000;
 
 /// Most attributes on one element. Parsers compare each attribute with all others.
-pub const MAX_ATTRIBUTES: usize = 1_000;
+pub const MAX_ATTRIBUTES: usize = 3_000;
 
 /// Most different XML namespace prefixes in one file. Each element can hold a copy of the
 /// list of those in scope.
@@ -52,9 +52,16 @@ pub const WIDE_CHAR_COST: usize = 4;
 /// Most explicit line breaks in one chapter.
 pub const MAX_LINE_BREAKS: usize = 400_000;
 
-/// Total length of link targets in one chapter. Each piece of linked text has a copy.
-/// Links after this are shown as plain text.
+/// Total length of link targets in one chapter.
+/// Links after this are shown as plain text, as are single links longer than
+/// [`MAX_LINK_LEN`].
 pub const MAX_LINK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Longest link target, far beyond what web servers accept.
+pub const MAX_LINK_LEN: usize = 16 * 1024;
+
+/// Longest chapter title kept, in characters.
+pub const MAX_TITLE_CHARS: usize = 1_000;
 
 /// Largest style file, decompressed (8 MiB).
 pub const MAX_CSS_BYTES: usize = 8 * 1024 * 1024;
@@ -64,6 +71,12 @@ pub const MAX_STYLE_COST: usize = 200_000;
 
 /// Most style files linked from one chapter.
 pub const MAX_LINKED_STYLESHEETS: usize = 64;
+
+/// Longest `style` attribute read.
+pub const MAX_INLINE_STYLE_BYTES: usize = 64 * 1024;
+
+/// Deepest nesting of blocks and functions followed in styles.
+pub const MAX_STYLE_NESTING: usize = 32;
 
 /// Steps spent matching selectors in one chapter before the rest is left unstyled.
 pub const MAX_STYLE_WORK: usize = 50_000_000;
@@ -101,7 +114,11 @@ fn has_too_many_attributes(text: &[u8]) -> bool {
     let mut ranges = vec![(0, text.len())];
     while let Some((mut at, range_end)) = ranges.pop() {
         while let Some(offset) = text[at..range_end].iter().position(|&b| b == b'<') {
-            let start = at + offset + 1;
+            let mut start = at + offset + 1;
+            // End tags can have attributes too.
+            if text.get(start) == Some(&b'/') {
+                start += 1;
+            }
             let is_name = |b: &u8| b.is_ascii_alphabetic() || matches!(b, b'_' | b':') || *b >= 0x80;
             if !text.get(start).is_some_and(is_name) {
                 at = start;
@@ -125,12 +142,14 @@ fn has_too_many_attributes(text: &[u8]) -> bool {
 fn scan_tag(text: &[u8], start: usize, quoted: &mut Vec<(usize, usize)>) -> Option<usize> {
     #[derive(PartialEq)]
     enum State {
+        TagName,
+        BeforeName,
         Name,
-        Between,
+        AfterName,
         AfterEquals,
         BareValue,
     }
-    let mut state = State::Name;
+    let mut state = State::TagName;
     let mut count = 0;
     let mut i = start;
     while let Some(&b) = text.get(i) {
@@ -144,20 +163,21 @@ fn scan_tag(text: &[u8], start: usize, quoted: &mut Vec<(usize, usize)>) -> Opti
                     quoted.push((value, end));
                 }
                 i = end;
-                state = State::Between;
+                state = State::BeforeName;
             }
             _ if b.is_ascii_whitespace() => {
-                if state != State::AfterEquals {
-                    state = State::Between;
-                }
+                state = match state {
+                    State::Name | State::AfterName => State::AfterName,
+                    State::AfterEquals => State::AfterEquals,
+                    _ => State::BeforeName,
+                };
             }
             b'/' if state != State::AfterEquals && state != State::BareValue => {
-                state = State::Between;
+                state = State::BeforeName;
             }
-            b'=' if state == State::Name => state = State::AfterEquals,
-            // An equals sign may follow the name after a space.
-            b'=' if state == State::Between => state = State::AfterEquals,
-            _ if state == State::Between => {
+            b'=' if matches!(state, State::Name | State::AfterName) => state = State::AfterEquals,
+            // Anything else here starts a name, even an equals sign.
+            _ if matches!(state, State::BeforeName | State::AfterName) => {
                 count += 1;
                 if count > MAX_ATTRIBUTES {
                     return None;
@@ -185,6 +205,8 @@ mod tests {
             format!("<p{}>", many.replace(' ', "/").replace("=1", "")),
             format!("<!-- <p a=\" --><p{many}>"),
             format!("<p '{many}>"),
+            format!("<p{}>", many.replace(" a", " =")),
+            format!("</p{many}>"),
         ] {
             assert!(check_attributes(&markup).is_err(), "{markup:.40}");
         }

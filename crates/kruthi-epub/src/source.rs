@@ -42,6 +42,10 @@ pub trait BookSource: Send {
     fn is_repeated_chapter(&self, _spine_index: usize) -> bool {
         false
     }
+    /// Size of the chapter's file, or 0 if it is not known.
+    fn chapter_file_size(&self, _spine_index: usize) -> u64 {
+        0
+    }
     fn load_chapter(
         &self,
         spine_index: usize,

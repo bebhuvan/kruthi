@@ -2025,7 +2025,7 @@ mod tests {
                     font_size_em: 0.75,
                     ..Default::default()
                 },
-                link: Some("#fn1".to_string()),
+                link: Some("#fn1".into()),
                 char_offset: 13,
                 byte_offset: 13,
             },

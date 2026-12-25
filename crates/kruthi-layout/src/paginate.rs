@@ -127,10 +127,10 @@ pub fn layout_chapter_with_config(
 ) -> ChapterLayout {
     let mut scratch = KpScratch::new();
     let mut arena = Stage1Arena::with_capacity(
-        doc.blocks.len().saturating_mul(6),
-        // Short blocks need few items, so the text length bounds the second guess.
+        doc.blocks.len().saturating_mul(6).min(MAX_INITIAL_CAPACITY),
         (doc.plain_text.len() / 6)
-            .max(doc.blocks.len().saturating_mul(16).min(doc.plain_text.len())),
+            .max(doc.blocks.len().saturating_mul(16))
+            .min(MAX_INITIAL_CAPACITY),
     );
     let root_ctx = BoxContext {
         x: viewport.safe_margin_left(),
@@ -140,7 +140,7 @@ pub fn layout_chapter_with_config(
         depth: 0,
     };
 
-    let mut flow = Vec::with_capacity(doc.blocks.len() * 2);
+    let mut flow = Vec::with_capacity((doc.blocks.len() * 2).min(MAX_INITIAL_CAPACITY));
     lower_blocks(
         &doc.blocks,
         root_ctx,
@@ -1061,7 +1061,7 @@ fn attach_list_marker(
                 let marker_x = (item_x - marker_w - 0.4 * font_px).max(viewport.safe_margin_left());
                 let baseline_offset =
                     ((first_line.height - (fm.ascent + fm.descent)) * 0.5 + fm.ascent)
-                        .clamp(fm.ascent, first_line.height);
+                        .clamp(fm.ascent.min(first_line.height), first_line.height);
                 // Zero-length char/byte span so hit_test & offset invariants stay pristine.
                 *list_marker = Some(Box::new(DisplayItem::TextRun {
                     x: marker_x,
@@ -1878,6 +1878,12 @@ fn collapse_margins(a: f32, b: f32) -> f32 {
 
 const PAGE_ITEMS_INIT_CAP: usize = 320;
 
+/// Longest run of headings kept together with the text below them.
+const MAX_KEEP_WITH_NEXT: usize = 64;
+
+/// Most entries to reserve in advance. Longer chapters grow as they need.
+const MAX_INITIAL_CAPACITY: usize = 65_536;
+
 struct PaginatorState {
     viewport: Viewport,
     content_height: f32,
@@ -2021,8 +2027,11 @@ impl PaginatorState {
 
             // Heading keep-with-next (including chained headings like h1 + h2 + p).
             if item.keep_with_next && self.page_has_content {
-                let needed = compute_keep_with_next_height(&item, iter.as_slice(), self, arena);
-                if self.cursor_y + needed > self.content_height {
+                let limit = self.content_height;
+                let needed = keep_with_next_height(&item, iter.as_slice(), limit, arena);
+                let end = self.cursor_y + self.top_margin_for(item.margin_top) + needed;
+                // A chain taller than a page has to be split somewhere anyway.
+                if needed <= limit && end > limit {
                     self.flush_page();
                 }
             }
@@ -2348,16 +2357,21 @@ impl PaginatorState {
     }
 }
 
-fn compute_keep_with_next_height(
+/// Height of an item and those it must stay with, without the margin above. Stops
+/// counting once that exceeds `limit`.
+fn keep_with_next_height(
     first: &FlowItem,
     rest: &[FlowItem],
-    state: &PaginatorState,
+    limit: f32,
     arena: &Stage1Arena,
 ) -> f32 {
-    let mut needed = state.top_margin_for(first.margin_top) + first.total_height(arena);
+    let mut needed = first.total_height(arena);
     let mut prev_mb = first.margin_bottom;
 
-    for next in rest {
+    for next in rest.iter().take(MAX_KEEP_WITH_NEXT) {
+        if needed > limit {
+            break;
+        }
         if next.break_before == BreakBehavior::Always || matches!(next.content, FlowContent::PageBreak)
         {
             break;

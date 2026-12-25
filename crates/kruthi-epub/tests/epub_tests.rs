@@ -1246,12 +1246,16 @@ fn load_body(head: &str, body: &str) -> Result<ChapterDocument, EpubError> {
 
 #[test]
 fn oversized_chapters_are_refused_and_the_rest_stay_readable() {
-    let attributes: String = (0..2_000).map(|i| format!(" a{i}=''")).collect();
+    let attributes: String = (0..4_000).map(|i| format!(" a{i}=''")).collect();
     let unclosed_bold: String = (0..20_000).map(|i| format!("<b a{i}=''>")).collect();
     for (what, body) in [
         ("elements", "<p>a".repeat(800_000)),
         ("unclosed bold text", unclosed_bold),
         ("attributes", format!("<p{attributes}>a</p>")),
+        ("attributes that start with =", format!("<p{}>a</p>", attributes.replace(" a", " ="))),
+        ("attributes on an end tag", format!("<p>a</p{attributes}>")),
+        ("copied attribute names", format!("<p><b {}>{}", "a".repeat(1 << 20), "<p>x".repeat(500))),
+        ("copied class names", format!("<p><b class=\"{}\">{}", "a ".repeat(50_000), "<p>x".repeat(500))),
         ("text", format!("<p>{}</p>", "word ".repeat(600_000)).repeat(3)),
         ("one paragraph", "word ".repeat(810_000)),
         ("one Chinese paragraph", "\u{4E2D}".repeat(1_100_000)),
@@ -1360,4 +1364,90 @@ fn nested_namespaces_do_not_multiply() {
     ])
     .unwrap();
     assert_eq!(chapter_text(&book, 0), "First");
+}
+
+#[test]
+fn repeated_body_tags_share_the_limits() {
+    let tags: String = (0..200)
+        .map(|tag| {
+            let attributes: String = (0..500).map(|i| format!(" a{tag}_{i}")).collect();
+            format!("<body{attributes}>")
+        })
+        .collect();
+    assert!(matches!(load_body("", &tags), Err(EpubError::LimitExceeded(_))));
+}
+
+#[test]
+fn styles_stop_at_the_work_limit_within_one_rule() {
+    // Each of these would take billions of steps, or run out of stack or memory.
+    let first = "p:first-child".to_string() + &":first-child".repeat(100_000);
+    let classes = "a ".repeat(500_000);
+    for (css, body) in [
+        (format!("{first}{{color:red}}"), format!("{}<p>x</p>", "<!---->".repeat(50_000))),
+        (format!("{}{{color:red}}", ".a".repeat(50_000)), format!("<p class=\"{classes}\">x</p>")),
+        (".a{color:red}".repeat(40_000), format!("<p class=\"{classes}\">x</p>")),
+        ("@media{".repeat(100_000), "<p>x</p>".into()),
+        (format!("p{{color:{}", "f(".repeat(100_000)), "<p>x</p>".into()),
+        (format!("{}p{{color:red}}", "p,".repeat(500_000)), "<p>x</p>".into()),
+        (String::new(), format!("<p style=\"color:{}\">x</p>", "f(".repeat(30_000))),
+    ] {
+        let doc = load_body(&format!("<style>{css}</style>"), &body).unwrap();
+        assert_eq!(doc.plain_text, "x", "{css:.30}");
+    }
+}
+
+#[test]
+fn moderately_nested_styles_still_apply() {
+    let css = "@media screen{@media all{.x{font-weight:bold}}}";
+    let doc = load_body(&format!("<style>{css}</style>"), "<p class='y x x'>x</p>").unwrap();
+    assert_eq!(doc.blocks[0].style.font_weight, kruthi_epub::FontWeight::Bold);
+}
+
+#[test]
+fn full_contents_list_keeps_parents_and_their_children() {
+    use kruthi_epub::limits::MAX_TOC_ENTRIES;
+
+    let point = |inner: &str| {
+        format!(r#"<navPoint><navLabel><text>a</text></navLabel><content src="c1.xhtml"/>{inner}</navPoint>"#)
+    };
+    let part = point(&point("").repeat(MAX_TOC_ENTRIES / 2 + 10));
+    let ncx = format!("<ncx><navMap>{part}{part}</navMap></ncx>");
+    let book = damaged_book(&[("OEBPS/toc.ncx", Some(ncx.as_bytes()))]).unwrap();
+    let kept: usize = book.toc().iter().map(|entry| 1 + entry.children.len()).sum();
+    assert_eq!((book.toc().len(), kept), (2, MAX_TOC_ENTRIES));
+}
+
+#[test]
+fn long_encryption_and_title_lists_open_quickly() {
+    let encrypted: String = (0..20_000)
+        .map(|i| format!(r#"<EncryptedData><CipherData><CipherReference URI="x{i}"/></CipherData></EncryptedData>"#))
+        .collect();
+    let encryption = format!("<encryption>{encrypted}</encryption>");
+    let titles = r#"<dc:title id="t">a</dc:title>"#.repeat(20_000);
+    let refined = r##"<meta property="x" refines="#t">y</meta>"##.repeat(20_000);
+    let main = r##"<dc:title id="m">Main</dc:title><meta property="title-type" refines="#m">main</meta>"##;
+    let opf = package("Book", "", &r#"<itemref idref="c1"/>"#.repeat(20_000))
+        .replace("</metadata>", &format!("{titles}{refined}{main}</metadata>"));
+    let start = std::time::Instant::now();
+    let book = damaged_book(&[
+        ("META-INF/encryption.xml", Some(encryption.as_bytes())),
+        ("OEBPS/content.opf", Some(opf.as_bytes())),
+    ])
+    .unwrap();
+    assert_eq!(book.metadata().title, "Main");
+    assert!(start.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn attributes_found_only_by_the_xml_repair_are_counted() {
+    let hidden: String = (0..4_000).map(|i| format!("\u{A0}a{i}")).collect();
+    let opf = package("Book", "", TWO_CHAPTERS).replace("<package", &format!("<package {hidden}"));
+    let result = damaged_book(&[("OEBPS/content.opf", Some(opf.as_bytes()))]);
+    assert!(matches!(result, Err(EpubError::LimitExceeded(_))));
+}
+
+#[test]
+fn very_long_titles_are_shortened() {
+    let doc = load_body(&format!("<title>{}</title>", "é".repeat(5_000)), "<p>x</p>").unwrap();
+    assert_eq!(doc.title.unwrap().chars().count(), 1_000);
 }

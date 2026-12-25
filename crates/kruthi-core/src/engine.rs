@@ -25,7 +25,7 @@ use crate::adapters::{
     layout_anchor_to_store, metadata_to_dto, page_to_dto, search_hit_to_ai,
     store_anchor_to_layout, store_locator_to_reading_position, toc_to_dtos, usize_to_u32,
 };
-use crate::anchoring::{anchor_for_position, Finder, Location};
+use crate::anchoring::{anchor_for_position, reading_cost, Finder, Location};
 use crate::cache::{
     hash_reader_style, CachedChapter, ChapterLayoutCache, LayoutCacheKey, ViewportKey,
 };
@@ -46,8 +46,9 @@ struct OpenBookEntry {
 /// How much text around the reading position is used to find it in a new edition.
 const POSITION_CONTEXT_CHARS: usize = 200;
 
-/// Most text indexed for search per book (256 MiB, more than a large encyclopedia).
-const MAX_INDEXED_BYTES: usize = 256 * 1024 * 1024;
+/// How much of a book is indexed for search or read for a question, measured with
+/// [`reading_cost`] (256 MiB, more than a large encyclopedia).
+const MAX_READING_COST: usize = 256 * 1024 * 1024;
 
 /// Unified, `Send`, FFI-ready e-book engine facade.
 ///
@@ -652,20 +653,22 @@ impl KruthiEngine {
         let mut total_words: u64 = 0;
         let mut chapters_indexed = 0;
 
-        let mut bytes_left = MAX_INDEXED_BYTES;
+        let mut cost_left = MAX_READING_COST;
         let stream = (0..chapter_count).filter_map(|idx| {
             // A file can be listed many times over. Finding it once is enough.
             if entry.source.is_repeated_chapter(idx) {
                 return None;
             }
-            if bytes_left == 0 {
+            if cost_left == 0 {
                 skipped_chapters.push(usize_to_u32(idx));
                 return None;
             }
-            match entry.source.search_document(idx) {
+            let result = entry.source.search_document(idx);
+            let text_len = result.as_ref().map_or(0, |doc| doc.plain_text.len());
+            cost_left = cost_left.saturating_sub(reading_cost(&*entry.source, idx, text_len));
+            match result {
                 Ok(doc) => {
                     chapters_indexed += 1;
-                    bytes_left = bytes_left.saturating_sub(doc.plain_text.len());
                     total_words = total_words
                         .saturating_add(doc.plain_text.split_whitespace().count() as u64);
                     Some(SearchDocument {
@@ -1092,8 +1095,26 @@ impl KruthiEngine {
             // Walk backwards from the active boundary chapter so we never load all
             // 100 chapters into RAM on a large stress book.
             let mut accumulated_chars = 0usize;
+            let mut cost_left = MAX_READING_COST;
+            let mut first_err = None;
             for idx in (0..=max_ch).rev() {
-                let doc = entry.source.search_document(idx)?;
+                if cost_left == 0 {
+                    break;
+                }
+                if idx != max_ch && entry.source.is_repeated_chapter(idx) {
+                    continue;
+                }
+                let result = entry.source.search_document(idx);
+                let text_len = result.as_ref().map_or(0, |doc| doc.plain_text.len());
+                cost_left = cost_left.saturating_sub(reading_cost(&*entry.source, idx, text_len));
+                let doc = match result {
+                    Ok(doc) => doc,
+                    // One unreadable chapter must not rule out questions about the rest.
+                    Err(err) => {
+                        first_err.get_or_insert(err);
+                        continue;
+                    }
+                };
                 let effective_len = match policy {
                     SpoilerPolicy::StrictUpTo(pos) if idx == pos.chapter_index as usize => {
                         (pos.char_offset as usize).min(doc.plain_text.chars().count())
@@ -1109,6 +1130,9 @@ impl KruthiEngine {
                 if accumulated_chars >= max_context_chars {
                     break;
                 }
+            }
+            if let Some(err) = first_err.filter(|_| chapters.is_empty()) {
+                return Err(err.into());
             }
             chapters.reverse();
         }
