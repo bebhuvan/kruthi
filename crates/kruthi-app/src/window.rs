@@ -9,13 +9,14 @@ use std::time::Instant;
 use softbuffer::{Context, Surface};
 use vello_cpu::Pixmap;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Icon, Window, WindowId};
 
 use crate::app::{App, Input, Key, Request};
+use crate::canvas::Rect;
 use crate::library::Folders;
 
 type Error = Box<dyn std::error::Error>;
@@ -27,6 +28,8 @@ enum Message {
     Work,
     Add(Vec<PathBuf>),
     Cover(String, PathBuf),
+    /// A dialog was closed.
+    Answered,
 }
 
 struct Shown {
@@ -41,6 +44,10 @@ struct Desk {
     shown: Option<Shown>,
     frame: Pixmap,
     modifiers: ModifiersState,
+    /// A dialog is open. There is never more than one.
+    is_asking: bool,
+    /// Where the window of an input method was last placed.
+    caret_area: Option<Rect>,
     /// Reported while a page could not be shown.
     failure: Option<Error>,
 }
@@ -66,6 +73,8 @@ pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
         shown: None,
         frame: Pixmap::new(1, 1),
         modifiers: ModifiersState::empty(),
+        is_asking: false,
+        caret_area: None,
         failure: None,
     };
     events.run_app(&mut desk)?;
@@ -129,6 +138,12 @@ impl Desk {
         }
         shown.window.pre_present_notify();
         buffer.present()?;
+        if let Some(caret) = self.app.caret_area.filter(|c| self.caret_area != Some(*c)) {
+            let (at, size) =
+                (LogicalPosition::new(caret.x, caret.y), LogicalSize::new(caret.w, caret.h));
+            shown.window.set_ime_cursor_area(at, size);
+            self.caret_area = Some(caret);
+        }
         if again {
             shown.window.request_redraw();
         }
@@ -151,6 +166,11 @@ impl Desk {
 
     fn answer(&mut self, request: Request, events: &ActiveEventLoop) {
         let Some(shown) = &self.shown else { return };
+        let is_question =
+            matches!(request, Request::PickFiles | Request::PickFolder | Request::PickPicture(_));
+        if is_question && std::mem::replace(&mut self.is_asking, true) {
+            return;
+        }
         let dialog = rfd::FileDialog::new().set_parent(shown.window.as_ref());
         let proxy = self.proxy.clone();
         // Dialogs wait for the person, so they wait on a thread of their own. On a Mac they
@@ -160,6 +180,7 @@ impl Desk {
                 if let Some(message) = question() {
                     let _ = proxy.send_event(message);
                 }
+                let _ = proxy.send_event(Message::Answered);
             };
             if cfg!(target_os = "macos") {
                 answer();
@@ -273,6 +294,7 @@ impl ApplicationHandler<Message> for Desk {
             }
             Message::Add(files) => self.app.add(files),
             Message::Cover(id, file) => self.app.choose_cover(&id, &file),
+            Message::Answered => self.is_asking = false,
         }
         self.redraw();
     }
@@ -319,14 +341,20 @@ impl ApplicationHandler<Message> for Desk {
                 self.input(Input::Wheel { dx, dy, is_smooth }, events);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let is_command = if cfg!(target_os = "macos") {
-                    self.modifiers.super_key()
-                } else {
-                    self.modifiers.control_key()
-                };
+                let held = self.modifiers;
+                let is_mac = cfg!(target_os = "macos");
+                // AltGr is Control and Alt together on Windows, and types letters.
+                let is_command =
+                    if is_mac { held.super_key() } else { held.control_key() && !held.alt_key() };
+                let is_typed = !is_command
+                    && !held.super_key()
+                    && (is_mac && !held.control_key() || held.control_key() == held.alt_key());
                 match &event.logical_key {
+                    // With another key it often changes the keyboard.
                     WinitKey::Named(NamedKey::Space) => {
-                        self.input(Input::Text(" ".into()), events);
+                        if is_typed {
+                            self.input(Input::Text(" ".into()), events);
+                        }
                     }
                     WinitKey::Named(name) => {
                         if let Some(key) = named_key(name, self.modifiers.shift_key()) {
@@ -338,7 +366,7 @@ impl ApplicationHandler<Message> for Desk {
                             self.input(Input::Key(Key::Command(c.to_ascii_lowercase())), events);
                         }
                     }
-                    WinitKey::Character(_) if !self.modifiers.alt_key() => {
+                    WinitKey::Character(_) if is_typed => {
                         if let Some(text) = event.text {
                             self.input(Input::Text(text.to_string()), events);
                         }
@@ -347,6 +375,7 @@ impl ApplicationHandler<Message> for Desk {
                 }
             }
             // Kannada and other scripts are often typed with the help of an input method.
+            WindowEvent::Ime(Ime::Preedit(text, _)) => self.input(Input::Compose(text), events),
             WindowEvent::Ime(Ime::Commit(text)) => self.input(Input::Text(text), events),
             WindowEvent::DroppedFile(path) => self.input(Input::Drop(path), events),
             _ => {}

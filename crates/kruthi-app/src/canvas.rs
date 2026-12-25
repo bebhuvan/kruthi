@@ -140,7 +140,9 @@ pub struct Type {
 }
 
 impl Type {
+    /// Never smaller than 1, however small the window is that it was worked out for.
     pub const fn size(size: f32) -> Self {
+        let size = if size >= 1.0 { size } else { 1.0 };
         Self { face: Face::Garamond, size, tracking: 0.0 }
     }
 
@@ -227,6 +229,9 @@ impl Setter {
     pub fn shorten(&self, text: &str, t: Type, width: f32) -> String {
         if self.width(text, t) <= width {
             return text.to_string();
+        }
+        if text.is_empty() || width <= 0.0 {
+            return String::new();
         }
         let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
         let cut = |i: usize| format!("{}…", text[..ends[i]].trim_end());
@@ -395,6 +400,9 @@ impl Canvas {
             return;
         }
         let rect = self.snapped(r);
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
         let (pw, ph) = (f64::from(picture.width()), f64::from(picture.height()));
         let is_exact = (rect.width() - pw).abs() < 1.5 && (rect.height() - ph).abs() < 1.5;
         let fit = if is_exact {

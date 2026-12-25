@@ -891,18 +891,30 @@ pub fn set_line(text: &str, font: &FontSpec, fonts: &FontSet, tracking: f32) -> 
     let tracking = if text.chars().any(is_indic) { 0.0 } else { tracking * run.size_px };
     let mut line = SetLine::default();
     let mut added = 0.0;
+    // Between letters only: neither inside one, nor after the last.
+    let mut is_after_letter = false;
     for part in &run.parts {
         let Some(word) = &part.word else {
-            added += tracking;
+            if is_after_letter {
+                added += tracking;
+            }
+            is_after_letter = true;
             continue;
         };
+        let mut last_byte = None;
         for glyph in &word.glyphs {
+            if last_byte != Some(glyph.byte) {
+                if is_after_letter {
+                    added += tracking;
+                }
+                last_byte = Some(glyph.byte);
+                is_after_letter = true;
+            }
             let positioned = PositionedGlyph {
                 glyph_id: glyph.glyph_id,
                 x: part.x + glyph.x * run.size_px + added,
                 y: -glyph.y * run.size_px,
             };
-            added += tracking;
             match line.runs.last_mut() {
                 Some(last) if last.font == glyph.font => last.glyphs.push(positioned),
                 _ => line.runs.push(GlyphRun {

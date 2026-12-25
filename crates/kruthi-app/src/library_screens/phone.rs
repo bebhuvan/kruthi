@@ -105,7 +105,7 @@ impl App {
             row.books.iter().map(|&i| (self.lib.books[i].cover_ratio() * tall).round()).collect();
         let total = 2.0 * SIDE - 22.0 + widths.iter().map(|w| w + 22.0).sum::<f32>();
         let books = Rect::new(0.0, area.y + 66.0, area.w, area.h - 66.0);
-        let at = self.scrolled(ScrollId::Row(row.name.clone()), books, true, total - area.w);
+        let at = self.scrolled(ScrollId::Row(row.kind.clone()), books, true, total - area.w);
         let mut x = SIDE - at;
         for (&index, &width) in row.books.iter().zip(&widths) {
             let r = Rect::new(x, line - tall, width, tall);
@@ -305,7 +305,7 @@ impl App {
         let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
         let line = self.down(583.0).min(h - self.phone.insets.bottom - 140.0);
-        let is_running = self.import.is_running;
+        let is_running = self.import.running > 0;
         let words: &[&str] = if is_running {
             &["Reading", "your", "books"]
         } else if self.lib.books.is_empty() {
@@ -517,7 +517,7 @@ impl App {
         covers.extend((0..PLAIN.len()).map(|i| (Cover::Plain(i), PLAIN_RATIO)));
         let total = 2.0 * SIDE - 14.0 + covers.iter().map(|(_, r)| r * 90.0 + 14.0).sum::<f32>();
         let strip = Rect::new(0.0, top, w, 100.0);
-        let along = self.scrolled(ScrollId::Row("covers".into()), strip, true, total - w);
+        let along = self.scrolled(ScrollId::Covers, strip, true, total - w);
         let mut x = SIDE - along;
         for (cover, ratio) in covers {
             let r = Rect::new(x, top, ratio * 90.0, 90.0);

@@ -10,6 +10,7 @@ use kruthi_core::KruthiError;
 use vello_cpu::peniko::ImageAlphaType;
 use vello_cpu::{PixelMetadata, Pixmap};
 
+use crate::library::write_whole;
 use crate::canvas::{is_kannada, Canvas, Ink, Rect, Type};
 
 /// Width of a plain cover for a height of 1.
@@ -128,7 +129,7 @@ pub fn keep(data: &[u8], path: &Path) -> Option<()> {
     let mut out = Vec::new();
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
     picture.to_rgb8().write_with_encoder(encoder).ok()?;
-    std::fs::write(path, out).ok()
+    write_whole(path, &out).ok()
 }
 
 /// Fit a picture to exactly `width` by `height` pixels.
@@ -161,6 +162,8 @@ pub struct PictureKey {
     pub inside: Option<String>,
     pub width: u32,
     pub height: u32,
+    /// How often the file has changed since the app was started.
+    pub version: u32,
 }
 
 /// Pictures ready to be drawn, and those that are being prepared.
@@ -169,6 +172,7 @@ pub struct Pictures {
     ready: HashMap<PictureKey, Entry>,
     clock: u64,
     bytes: usize,
+    versions: HashMap<PathBuf, u32>,
     /// To be prepared, for the worker to take.
     pub wanted: Vec<PictureKey>,
 }
@@ -191,9 +195,15 @@ impl Pictures {
         None
     }
 
+    pub fn version(&self, file: &Path) -> u32 {
+        self.versions.get(file).copied().unwrap_or(0)
+    }
+
     /// The same picture at another size, to show in the meantime.
     pub fn any_size(&self, file: &Path) -> Option<Arc<Pixmap>> {
-        let same = self.ready.iter().filter(|(k, e)| k.file == file && e.picture.is_some());
+        let version = self.version(file);
+        let is_same = |k: &PictureKey| k.file == file && k.version == version;
+        let same = self.ready.iter().filter(|(k, e)| is_same(k) && e.picture.is_some());
         same.max_by_key(|(k, _)| k.height).and_then(|(_, e)| e.picture.clone())
     }
 
@@ -219,6 +229,8 @@ impl Pictures {
 
     /// Forget a file that has changed.
     pub fn forget(&mut self, file: &Path) {
+        // The old picture may still be on its way.
+        *self.versions.entry(file.to_path_buf()).or_default() += 1;
         let size = |p: &Pixmap| usize::from(p.width()) * usize::from(p.height()) * 4;
         let mut freed = 0;
         self.ready.retain(|key, entry| {
@@ -234,6 +246,9 @@ impl Pictures {
 
 /// Draw a plain cover: the title at the top and the author at the foot.
 pub fn draw_plain(cv: &mut Canvas, plain: &Plain, title: &str, author: &str, r: Rect) {
+    if r.w < 1.0 || r.h < 1.0 {
+        return;
+    }
     cv.fill(r, plain.ground);
     cv.push_clip(r);
     let words: Vec<&str> = title.split_whitespace().collect();

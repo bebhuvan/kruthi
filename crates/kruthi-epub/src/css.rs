@@ -432,11 +432,14 @@ fn parse_media_at_rule(
 ) {
     // Any of the queries between commas is enough.
     let mut is_wanted = false;
+    let mut has_queries = false;
     let mut query = MediaQuery::default();
     loop {
         match parser.next() {
             Ok(Token::CurlyBracketBlock) => {
-                if (is_wanted || query.matches()) && depth < MAX_STYLE_NESTING {
+                // Without any query it is for everything.
+                let is_wanted = is_wanted || query.matches() || !has_queries && !query.is_started;
+                if is_wanted && depth < MAX_STYLE_NESTING {
                     let _ = parser.parse_nested_block(|nested| {
                         parse_rule_list_impl(nested, out, cost, depth + 1);
                         Ok::<(), cssparser::ParseError<()>>(())
@@ -445,22 +448,22 @@ fn parse_media_at_rule(
                 return;
             }
             Ok(Token::Semicolon) | Err(_) => return,
-            Ok(Token::Comma) => is_wanted |= std::mem::take(&mut query).matches(),
-            Ok(Token::Ident(ident)) => match ident.to_ascii_lowercase().as_str() {
-                "not" => query.is_negated = true,
-                "only" | "and" | "all" | "screen" => {}
-                // For paper, or for the apps of one shop, such as `amzn-kf8`.
-                _ => query.is_other = true,
-            },
+            Ok(Token::Comma) => {
+                has_queries = true;
+                is_wanted |= std::mem::take(&mut query).matches();
+            }
+            Ok(Token::Ident(ident)) => query.read(ident),
             Ok(Token::ParenthesisBlock) => {
                 let feature = parser.parse_nested_block(|nested| {
                     let feature = nested.expect_ident()?.to_ascii_lowercase();
-                    let value = nested
-                        .expect_colon()
-                        .and_then(|()| nested.expect_ident())
-                        .map(|value| value.to_ascii_lowercase());
-                    Ok::<_, cssparser::ParseError<()>>((feature, value.unwrap_or_default()))
+                    let value = match nested.expect_colon().ok().and_then(|()| nested.next().ok()) {
+                        Some(Token::Ident(value)) => value.to_ascii_lowercase(),
+                        Some(Token::Number { value, .. }) => value.to_string(),
+                        _ => String::new(),
+                    };
+                    Ok::<_, cssparser::ParseError<()>>((feature, value))
                 });
+                query.is_started = true;
                 query.is_other |= match feature {
                     Ok((name, value)) => !media_feature_matches(&name, &value),
                     Err(_) => true,
@@ -474,14 +477,26 @@ fn parse_media_at_rule(
 /// One of the queries of an `@media` rule.
 #[derive(Default)]
 struct MediaQuery {
+    /// There is something between the commas.
+    is_started: bool,
     is_negated: bool,
     /// Asks for something that a page of a book on a screen is not.
     is_other: bool,
 }
 
 impl MediaQuery {
+    fn read(&mut self, word: &str) {
+        self.is_started = true;
+        match word.to_ascii_lowercase().as_str() {
+            "not" => self.is_negated = true,
+            "only" | "and" | "all" | "screen" => {}
+            // For paper, or for the apps of one shop, such as `amzn-kf8`.
+            _ => self.is_other = true,
+        }
+    }
+
     fn matches(&self) -> bool {
-        self.is_negated == self.is_other
+        self.is_started && self.is_negated == self.is_other
     }
 }
 
@@ -491,7 +506,9 @@ fn media_feature_matches(name: &str, value: &str) -> bool {
     match name {
         "orientation" => value == "portrait",
         "prefers-color-scheme" => value == "light",
-        "color" => true,
+        "color" => value != "0",
+        "monochrome" => value == "0",
+        "min-monochrome" => false,
         _ => name.starts_with("min-"),
     }
 }
@@ -590,7 +607,8 @@ fn parse_single_selector(tokens: &[SelTok]) -> Option<Selector> {
                 i += 1;
             }
             SelTok::Delim(joint @ ('>' | '+')) => {
-                if current.is_empty() && parts.is_empty() {
+                let has_joint = pending_comb.is_some_and(|c| c != Combinator::Descendant);
+                if current.is_empty() && (parts.is_empty() || has_joint) {
                     return None;
                 }
                 if !current.is_empty() {
@@ -655,6 +673,8 @@ fn parse_single_selector(tokens: &[SelTok]) -> Option<Selector> {
 
     if !current.is_empty() {
         parts.push(current);
+    } else if pending_comb.is_some_and(|c| c != Combinator::Descendant) {
+        return None; // `h2 >` is not `h2`.
     }
     if parts.is_empty() || parts.len() != combinators.len() + 1 {
         return None;
@@ -1030,8 +1050,17 @@ fn parse_property(name: &str, vals: &[ValTok], important: bool, out: &mut Vec<De
             }
         }
         "list-style" | "list-style-type" => {
-            let is_none = |v: &ValTok| matches!(v, ValTok::Ident(s) if s.eq_ignore_ascii_case("none"));
-            push(Property::ListMarkers(!vals.iter().any(is_none)));
+            let mut words = vals.iter().filter_map(|v| match v {
+                ValTok::Ident(s) => Some(s.to_ascii_lowercase()),
+                _ => None,
+            });
+            if words.clone().any(|w| w == "inherit" || w == "unset") {
+                return; // It is inherited anyway.
+            }
+            // `none` can also mean that there is no picture instead of the marker.
+            let has_kind = words.clone().any(|w| !matches!(w.as_str(), "none" | "inside" | "outside"));
+            let has_none = words.any(|w| w == "none");
+            push(Property::ListMarkers(has_kind || !has_none));
         }
         _ => {}
     }
@@ -1708,11 +1737,11 @@ fn apply_ua_defaults(
             inline.is_code = true;
         }
         "sup" => {
-            inline.superscript = true;
+            (inline.superscript, inline.subscript) = (true, false);
             inline.font_size_em *= 0.75;
         }
         "sub" => {
-            inline.subscript = true;
+            (inline.superscript, inline.subscript) = (false, true);
             inline.font_size_em *= 0.75;
         }
         "small" => {

@@ -1561,10 +1561,46 @@ fn superscripts_stay_raised_in_books_that_shift_them_by_hand() {
 #[test]
 fn styles_for_other_media_are_left_out() {
     let is_used = |query: &str| !parse_stylesheet(&format!("@media {query} {{ p {{ margin: 0 }} }}")).rules.is_empty();
-    for query in ["screen", "all", "only screen and (min-width: 30em)", "print, screen", "not print", "(orientation: portrait)", "not amzn-mobi"] {
+    for query in ["screen", "all", "only screen and (min-width: 30em)", "print, screen", "not print", "(orientation: portrait)", "not amzn-mobi", "", "(color)", "(monochrome: 0)"] {
         assert!(is_used(query), "{query}");
     }
-    for query in ["print", "amzn-kf8", "amzn-mobi", "not screen", "screen and (max-width: 480px)", "(prefers-color-scheme: dark)", "speech, print"] {
+    for query in ["print", "amzn-kf8", "amzn-mobi", "not screen", "screen and (max-width: 480px)", "(prefers-color-scheme: dark)", "speech, print", "print, ", ", print", "(color: 0)", "(min-monochrome: 1)"] {
         assert!(!is_used(query), "{query}");
     }
+}
+
+#[test]
+fn unfinished_selectors_style_nothing() {
+    for selector in ["h2 +", "h2 >", "div > + p", "+ p"] {
+        let css = format!("{selector} {{ color: #010203 }}");
+        assert!(parse_stylesheet(&css).rules.is_empty(), "{selector}");
+    }
+    assert_eq!(parse_stylesheet("div > p , h2 + p { color: #010203 }").rules[0].selectors.len(), 2);
+}
+
+#[test]
+fn list_markers_are_hidden_only_when_asked() {
+    let has_markers = |css: &str| {
+        let doc = load_body(&format!("<style>ul{{{css}}}</style>"), "<ul><li>x</li></ul>").unwrap();
+        !format!("{:?}", doc.blocks).contains("list_markers: false")
+    };
+    for css in ["list-style: disc outside none", "list-style: decimal none", "list-style-type: circle"] {
+        assert!(has_markers(css), "{css}");
+    }
+    for css in ["list-style: none", "list-style: none inside", "list-style-type: none"] {
+        assert!(!has_markers(css), "{css}");
+    }
+    assert!(!has_markers("list-style-type: none; list-style-type: inherit"));
+}
+
+#[test]
+fn the_inner_one_of_nested_raised_and_lowered_letters_counts() {
+    let doc = load_body("", "<p><sup>x<sub>1</sub></sup><sub>2<sup>a</sup></sub></p>").unwrap();
+    let text = format!("{:?}", doc.blocks);
+    let raised: Vec<bool> =
+        text.match_indices("superscript: ").map(|(i, m)| text[i + m.len()..].starts_with("true")).collect();
+    let lowered: Vec<bool> =
+        text.match_indices("subscript: ").map(|(i, m)| text[i + m.len()..].starts_with("true")).collect();
+    assert_eq!(raised, [true, false, false, true], "{text}");
+    assert_eq!(lowered, [false, true, true, false], "{text}");
 }

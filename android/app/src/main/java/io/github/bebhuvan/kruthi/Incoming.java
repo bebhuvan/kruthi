@@ -50,14 +50,14 @@ final class Incoming {
                 });
     }
 
-    /** Where files are copied to on their way into the library, which then deletes them. */
+    /** Where files are copied to on their way into the library, which then deletes the books. */
     private static File folder(Context context) {
         File folder = new File(context.getCacheDir(), "incoming");
         folder.mkdirs();
         return folder;
     }
 
-    /** Delete what was left when the app was stopped in the middle of adding books. */
+    /** Delete pictures that were used, and what was left if the app was stopped on the way. */
     static void clearOld(Context context) {
         COPIER.execute(() -> delete(folder(context)));
     }

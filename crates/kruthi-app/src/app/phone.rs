@@ -96,7 +96,7 @@ impl App {
     }
 
     pub fn is_importing(&self) -> bool {
-        self.import.is_running
+        self.import.running > 0
     }
 
     /// Add books that were chosen in the system's file picker or sent by another app.

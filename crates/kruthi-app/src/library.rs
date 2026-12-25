@@ -70,10 +70,24 @@ impl Folders {
     }
 }
 
+/// A name beside `path` for a file that is not finished, of this process alone.
+pub(crate) fn unfinished(path: &Path) -> PathBuf {
+    path.with_extension(format!("{}.part", std::process::id()))
+}
+
+/// Write a file so that nobody ever finds half of it, even after a crash.
+pub(crate) fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let part = unfinished(path);
+    std::fs::write(&part, data)?;
+    std::fs::rename(part, path)
+}
+
 /// `book_id` as part of a file name. IDs from other devices can hold anything.
 fn file_name(book_id: &str) -> String {
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if !book_id.is_empty() && book_id.len() <= 100 && book_id.chars().all(is_plain) {
+    // Not in capitals, which some systems do not tell from small letters, and not a name
+    // that Windows keeps for itself, such as `con`.
+    let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+    if book_id.len() > 4 && book_id.len() <= 100 && book_id.chars().all(is_plain) {
         return book_id.to_string();
     }
     let hash = |seed: u64| {
@@ -153,7 +167,7 @@ impl Book {
 }
 
 /// Which shelf a row of books is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ShelfKind {
     /// Books being read, taken from their own shelves for the time being.
     Now,

@@ -226,9 +226,8 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_cover<'a>(
     file: JString<'a>,
 ) {
     with(env, handle, |_, phone| {
-        let file = file.to_string();
-        phone.app.choose_cover(&book_id.to_string(), Path::new(&file));
-        let _ = std::fs::remove_file(file);
+        // It is read in the background. The copy is deleted when the app is next started.
+        phone.app.choose_cover(&book_id.to_string(), Path::new(&file.to_string()));
         Ok(())
     });
 }

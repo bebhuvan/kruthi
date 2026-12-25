@@ -1,6 +1,7 @@
 //! Finding the first words of a book.
 
 use kruthi_epub::{Block, BlockKind, BookSource, Inline, ReaderStyle};
+use kruthi_layout::letters;
 
 /// Longest text returned, in characters.
 const MAX_CHARS: usize = 240;
@@ -62,6 +63,19 @@ fn first_paragraph(blocks: &[Block]) -> Option<String> {
     })
 }
 
+/// Whether the full stop after `text` belongs to an initial or a title such as `Mr.`
+fn is_short_form(text: &[char]) -> bool {
+    const TITLES: [&str; 23] = [
+        "mr", "mrs", "ms", "dr", "st", "mt", "jr", "sr", "esq", "rev", "hon", "prof", "capt",
+        "col", "gen", "lt", "sgt", "maj", "messrs", "mme", "mlle", "vol", "ch",
+    ];
+    // With the signs of Kannada and other scripts, which are not all letters by themselves.
+    let is_part = |c: &char| c.is_alphabetic() || ('\u{900}'..='\u{DFF}').contains(c);
+    let start = text.iter().rposition(|c| !is_part(c)).map_or(0, |i| i + 1);
+    let word = text[start..].iter().collect::<String>().to_lowercase();
+    word != "i" && letters(&word).count() == 1 || TITLES.contains(&word.as_str())
+}
+
 /// The first sentence, or its start with an ellipsis if it is long.
 fn first_sentences(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -75,9 +89,7 @@ fn first_sentences(text: &str) -> String {
         }
         let ends_word = chars.get(end).is_none_or(|c| c.is_whitespace());
         let next_starts = chars.get(end + 1).is_none_or(|c| !c.is_lowercase());
-        // Not after an abbreviation such as `Mr.` or an initial.
-        let word = chars[..i].iter().rev().take_while(|c| c.is_alphabetic()).count();
-        if ends_word && next_starts && (word > 3 || chars[i] != '.') {
+        if ends_word && next_starts && (chars[i] != '.' || !is_short_form(&chars[..i])) {
             return chars[..end].iter().collect();
         }
     }
@@ -102,6 +114,10 @@ mod tests {
         );
         assert_eq!(first_sentences("“How easy it is!” she thought. Then"), "“How easy it is!” she thought.");
         assert_eq!(first_sentences("ಎರಡು ಮೂರು ವರ್ಷಗಳು ಕಳೆದುಹೋದುವು. ಶೋಭನೆಯು"), "ಎರಡು ಮೂರು ವರ್ಷಗಳು ಕಳೆದುಹೋದುವು.");
+        assert_eq!(first_sentences("It was hot. Next day"), "It was hot.");
+        assert_eq!(first_sentences("ಅವಳು ಅಮ್ಮ. ನಾನು"), "ಅವಳು ಅಮ್ಮ.");
+        assert_eq!(first_sentences("ಬಿ. ಎಂ. ಶ್ರೀ ಬಂದರು. ಆಮೇಲೆ"), "ಬಿ. ಎಂ. ಶ್ರೀ ಬಂದರು.");
+        assert_eq!(first_sentences("J. B. Priestley wrote. Then"), "J. B. Priestley wrote.");
         let long = first_sentences(&"word after word ".repeat(40));
         assert!(long.ends_with("word…") || long.ends_with("after…"));
         assert!(long.chars().count() <= 241);

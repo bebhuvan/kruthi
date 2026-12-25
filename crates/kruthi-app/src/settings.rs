@@ -105,9 +105,6 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        // Written beside the old file first, so a crash cannot leave half a file.
-        let new = path.with_extension("new");
-        std::fs::write(&new, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(new, path)
+        crate::library::write_whole(path, serde_json::to_string_pretty(self)?.as_bytes())
     }
 }

@@ -22,6 +22,8 @@ const TOP: f32 = 76.0;
 const GUTTER: f32 = 96.0;
 /// Below this width one page is shown.
 const TWO_PAGES: f32 = 1080.0;
+/// How far one notch of a mouse wheel moves things.
+const NOTCH: f32 = 120.0;
 const T20: Type = Type::size(20.0);
 /// Places kept for going back after following links.
 const MAX_HISTORY: usize = 50;
@@ -76,10 +78,10 @@ pub(crate) struct Reader {
 #[derive(Debug, Clone)]
 struct Sheet {
     is_double: bool,
-    /// Top of the text.
-    top: f32,
     /// Left edges of the text of both pages.
     x: [f32; 2],
+    /// Top of the text.
+    top: f32,
     width: f32,
     /// From one line to the next.
     leading: f32,
@@ -115,7 +117,8 @@ impl App {
             (width, [(w - width) * 0.5; 2])
         };
         let (width, x) = (width.floor(), x.map(f32::round));
-        let lines = ((h - TOP - 88.0) / leading).floor().max(4.0);
+        let top = TOP;
+        let lines = ((h - top - 88.0) / leading).floor().max(4.0);
         let size = size * self.settings.face.scale();
         let viewport = Viewport {
             width,
@@ -135,7 +138,7 @@ impl App {
             ..ReaderStyle::default()
         };
         let key = format!("{width}/{lines}/{:?}/{:?}", self.settings.size, self.settings.face);
-        Sheet { is_double, top: TOP, x, width, leading, viewport, style, key }
+        Sheet { is_double, x, top, width, leading, viewport, style, key }
     }
 
     fn count_job(&self, index: usize, sheet: &Sheet, place: Option<(u32, u32)>) -> CountJob {
@@ -464,12 +467,22 @@ impl App {
         let Some(reader) = &mut self.reader else { return };
         let is_new = reader.last_wheel.elapsed().as_millis() > 160;
         reader.last_wheel = Instant::now();
-        if is_new {
+        let is_turned_round = !is_smooth && reader.wheel * delta < 0.0;
+        if is_new && is_smooth || is_turned_round {
             reader.wheel = 0.0;
         }
         let before = reader.wheel;
         reader.wheel += delta;
-        let enough = if is_smooth { 40.0 } else { 1.0 };
+        if !is_smooth {
+            // Every notch of a wheel is one page. Some wheels report parts of a notch.
+            if reader.wheel.abs() >= NOTCH {
+                let by = if reader.wheel < 0.0 { 1 } else { -1 };
+                reader.wheel = 0.0;
+                self.turn(by);
+            }
+            return;
+        }
+        let enough = 40.0;
         // The rest of the swipe, and what the touchpad adds after it, does nothing more.
         if before.abs() < enough && reader.wheel.abs() >= enough {
             let by = if reader.wheel < 0.0 { 1 } else { -1 };
@@ -726,7 +739,7 @@ impl App {
         let is_beside = sheet.is_double && margin >= 130.0;
         let width = if is_beside { margin.min(230.0) } else { sheet.width };
         let mut lines = self.cv.setter.wrap(&note.text, t, width);
-        let most = if is_beside { ((h - TOP - 120.0) / leading) as usize } else { 7 };
+        let most = if is_beside { ((h - sheet.top - 120.0) / leading) as usize } else { 7 };
         let is_long = lines.len() > most;
         if is_long {
             lines.truncate(most.saturating_sub(1).max(1));
@@ -737,7 +750,10 @@ impl App {
         let height = (lines.len() + usize::from(is_long)) as f32 * leading;
         let (left, mut y) = if is_beside {
             let left = if is_right { sheet.x[1] + sheet.width + 20.0 } else { sheet.x[0] - 20.0 - width };
-            (left, note.y.min(h - 88.0 - height).max(TOP))
+            let top = note.y.min(h - 88.0 - height).max(sheet.top);
+            // Pressing the note does not turn the page.
+            self.zone(Rect::new(left, top, width, height), Action::Nothing);
+            (left, top)
         } else {
             // No room beside the page: along the foot of the window instead.
             let top = h - height - 48.0;

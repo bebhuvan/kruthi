@@ -93,6 +93,12 @@ pub(crate) fn aksharas(text: &str) -> Aksharas<'_> {
     }
 }
 
+/// The letters of `text` as a reader sees them, each with its byte offset. An akshara with
+/// all its signs is one letter. For carets, and for dividing words that are too long.
+pub fn letters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    aksharas(text)
+}
+
 /// Fewest syllables kept together on either side of an added hyphen.
 const MIN_SYLLABLES: usize = 2;
 
