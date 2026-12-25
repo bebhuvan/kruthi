@@ -784,3 +784,11 @@ fn covers_can_all_be_plain() {
     app.choose(Choice::Covers(Covers::AsTheyCame));
     assert_eq!(app.lib.books[0].cover, Cover::Chosen);
 }
+
+#[test]
+fn snow_is_now_called_white() {
+    let home = Home::new("snow");
+    let file = home.write("settings.json", br#"{"paper":"Snow","size":"Large"}"#);
+    let settings = Settings::load(&file);
+    assert_eq!((settings.paper, settings.size), (Paper::White, Size::Large));
+}

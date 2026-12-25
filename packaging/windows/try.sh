@@ -19,7 +19,7 @@ powershell -NoProfile -Command '
     $points = foreach ($x in 1..19) { foreach ($y in 1..19) {
         $picture.GetPixel($area.Width * $x / 20, $area.Height * $y / 20).ToArgb() -band 0xffffff
     } }
-    $page = @($points | Where-Object { $_ -eq 0xeff0f1 }).Count
+    $page = @($points | Where-Object { $_ -eq 0xffffff }).Count
     Write-Output "$page of $($points.Count) points have the colour of a page."
     if ($page -lt $points.Count / 2) { throw "The window cannot be seen." }
     $app.CloseMainWindow() | Out-Null

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="page">#eff0f1</color>
+    <color name="page">#ffffff</color>
     <color name="icon">#2d2f73</color>
 
     <style name="Kruthi" parent="android:Theme.Material.Light.NoActionBar">

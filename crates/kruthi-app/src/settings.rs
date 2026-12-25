@@ -37,9 +37,12 @@ impl Size {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Paper {
+    /// Files from before White was pure white can say Snow.
     #[default]
+    #[serde(alias = "Snow")]
     White,
-    Snow,
+    /// The soft grey that White was before.
+    Mist,
     Sky,
     Lilac,
     Leaf,
@@ -185,12 +188,12 @@ pub struct Palette {
 
 impl Paper {
     pub const ALL: [Paper; 6] =
-        [Paper::White, Paper::Snow, Paper::Sky, Paper::Lilac, Paper::Leaf, Paper::Night];
+        [Paper::White, Paper::Mist, Paper::Sky, Paper::Lilac, Paper::Leaf, Paper::Night];
 
     pub fn name(self) -> &'static str {
         match self {
             Paper::White => "White",
-            Paper::Snow => "Snow",
+            Paper::Mist => "Mist",
             Paper::Sky => "Sky",
             Paper::Lilac => "Lilac",
             Paper::Leaf => "Leaf",
@@ -200,8 +203,8 @@ impl Paper {
 
     pub const fn palette(self) -> Palette {
         let (page, ink, quiet, blue, red) = match self {
-            Paper::White => (0xeff0f1, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
-            Paper::Snow => (0xffffff, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
+            Paper::White => (0xffffff, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
+            Paper::Mist => (0xeff0f1, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
             Paper::Sky => (0xdde7ef, 0x10202c, 0x49596a, 0x1b3a94, 0x96152a),
             Paper::Lilac => (0xd9d5e3, 0x1d1830, 0x565069, 0x1f3f9c, 0xa3182c),
             Paper::Leaf => (0xd8e4db, 0x13211a, 0x46584d, 0x1c3c8e, 0x96152a),
