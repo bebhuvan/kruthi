@@ -250,8 +250,7 @@ impl App {
 
     /// Where the page for putting a book right was opened from.
     pub(crate) fn before_edit(&self, id: &str) -> Screen {
-        let is_new = self.lib.get(id).is_some_and(|b| b.card.shelf_id.is_none())
-            && self.import.new.iter().any(|n| n == id);
+        let is_new = self.import.new.len() > 1 && self.import.new.iter().any(|n| n == id);
         if is_new { Screen::Arrivals } else { Screen::Book(id.to_string()) }
     }
 

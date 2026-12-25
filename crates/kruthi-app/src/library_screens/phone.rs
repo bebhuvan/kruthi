@@ -125,7 +125,8 @@ impl App {
     }
 
     /// A book on a shelf, with its title below the line.
-    fn draw_phone_standing(&mut self, index: usize, r: Rect, action: Option<Action>) {
+    /// A book on a shelf, with its title below the line. Returns where the words end.
+    fn draw_phone_standing(&mut self, index: usize, r: Rect, action: Option<Action>) -> f32 {
         let palette = self.palette();
         let book = self.lib.books[index].clone();
         self.draw_cover(index, book.cover, r, r);
@@ -149,6 +150,7 @@ impl App {
         let area = self.cv.clip().meet(&Rect::new(r.x, r.y, r.w, r.h + 100.0));
         let action = action.unwrap_or(Action::OpenBook(book.id));
         self.zones.push(Zone { area, action, cover: Some(r) });
+        y + 22.0
     }
 
     pub(crate) fn draw_phone_book(&mut self, id: &str) {
@@ -393,7 +395,7 @@ impl App {
 
         let line = self.down(440.0);
         self.cv.rule(0.0, line, w, palette.ink);
-        let strip = Rect::new(0.0, line - 226.0, w, 310.0);
+        let strip = Rect::new(0.0, line - 226.0, w, 350.0);
         let total = 2.0 * SIDE - 20.0 + books.len() as f32 * 170.0;
         let at = self.scrolled(ScrollId::Arrivals, strip, true, total - w);
         let mut x = SIDE - at;
@@ -403,9 +405,11 @@ impl App {
             let tall = (150.0 / ratio).min(225.0);
             let r = Rect::new(x, line - tall, tall * ratio, tall);
             if self.cv.shows(&Rect::new(x, strip.y, 150.0, strip.h)) {
-                // From here a book is put right rather than read.
-                let edit = Action::Go(Screen::Edit(self.lib.books[index].id.clone()));
-                self.draw_phone_standing(index, r, Some(edit));
+                let id = self.lib.books[index].id.clone();
+                let read = Action::Read { book_id: id.clone(), from_start: false };
+                let below = self.draw_phone_standing(index, r, Some(read));
+                let edit = Action::Go(Screen::Edit(id));
+                self.button((x, below, 40.0), "Edit", T17, palette.quiet, edit);
             }
             x += 170.0;
         }
@@ -416,8 +420,8 @@ impl App {
             self.cv.text_in(SIDE - 3.0, top, 84.0, &name, t, palette.ink);
         }
 
-        // Below the books: where they should go, and what was left out.
-        let area = Rect::new(0.0, line + 100.0, w, (h - line - 100.0).max(0.0));
+        // Below the books: where they can go, though they can be read without, and what was left out.
+        let area = Rect::new(0.0, line + 136.0, w, (h - line - 136.0).max(0.0));
         let limit = self.phone.below - area.h;
         let at = self.scrolled(ScrollId::Choices, area, false, limit);
         self.cv.push_clip(area);
@@ -468,15 +472,13 @@ impl App {
             2 => "Put both on".into(),
             _ => format!("Put all {} on", in_words(count)),
         };
-        self.cv.text_in(SIDE, top, 26.0, &ask, T19, palette.quiet);
-        let mut words: Vec<_> = self
-            .lib
-            .shelves
-            .iter()
-            .map(|s| (s.name.clone(), palette.ink, false, Action::PutOn(s.id.clone())))
-            .collect();
+        let mut words = vec![(ask, palette.quiet, false, Action::Nothing)];
+        let shelves = self.lib.shelves.iter();
+        words.extend(
+            shelves.map(|s| (s.name.clone(), palette.ink, false, Action::PutOn(s.id.clone()))),
+        );
         words.push(("A new shelf".into(), palette.ink, false, Action::NameShelf));
-        26.0 + self.flow(top + 26.0, Type::size(28.0), 26.0, 46.0, &words)
+        self.flow(top, T19, 24.0, 44.0, &words)
     }
 
     pub(crate) fn draw_phone_edit(&mut self, id: &str) {

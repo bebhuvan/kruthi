@@ -123,7 +123,7 @@ def main():
     phone.picture("new-books")
 
     # A new shelf, named with the keyboard.
-    phone.tap(90, down(440) + 100 + 6 + 26 + 23)
+    phone.tap(205, down(440) + 136 + 6 + 22)
     phone.picture("naming-a-shelf")
     adb("shell", "input", "text", "Winter")
     time.sleep(1)
@@ -167,7 +167,7 @@ def main():
     phone.start()
     phone.picture("opened-again")
 
-    phone.tap(-100, down(72))
+    phone.tap(-185, down(72))
     phone.picture("all-books")
     phone.tap(100, down(130))
     adb("shell", "input", "text", "moby")
@@ -175,7 +175,7 @@ def main():
     phone.picture("finding-a-book")
     phone.back()
     phone.back()
-    phone.tap(-80, down(72))
+    phone.tap(-105, down(72))
     phone.picture("all-notes")
 
     log = adb("logcat", "-d", "*:E")

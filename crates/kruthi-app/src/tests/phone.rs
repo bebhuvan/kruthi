@@ -42,8 +42,8 @@ fn open(home: &Home) -> App {
     app
 }
 
-fn receive(app: &mut App, path: PathBuf) {
-    app.receive(vec![path]);
+fn receive(app: &mut App, files: Vec<PathBuf>) {
+    app.receive(files);
     while app.is_importing() {
         assert!(app.wait_for_work(), "the import did not finish");
     }
@@ -53,13 +53,8 @@ fn receive(app: &mut App, path: PathBuf) {
 /// Open the only book on its first page.
 fn read(home: &Home) -> App {
     let mut app = open(home);
-    receive(&mut app, home.long_book());
-    let id = app.lib.books[0].id.clone();
-    app.go(Screen::Book(id));
-    draw(&mut app);
-    let (x, y) = place_of(&app, |a| matches!(a, crate::app::Action::Read { .. }));
-    tap(&mut app, x, y);
-    assert_eq!(app.screen(), &Screen::Reading);
+    receive(&mut app, vec![home.long_book()]);
+    assert_eq!(app.screen(), &Screen::Reading, "one book is opened at once");
     app
 }
 
@@ -68,8 +63,15 @@ fn a_shelf_is_named_with_the_keyboard() {
     use crate::app::Action;
     let home = Home::new("phone-shelf");
     let mut app = open(&home);
-    receive(&mut app, home.book());
+    receive(&mut app, vec![home.book(), home.long_book()]);
     assert_eq!(app.screen(), &Screen::Arrivals);
+    // A new book can be read before it has a shelf.
+    let (x, y) = place_of(&app, |a| matches!(a, Action::Read { .. }));
+    tap(&mut app, x, y);
+    assert_eq!(app.screen(), &Screen::Reading);
+    app.back();
+    app.go(Screen::Arrivals);
+    draw(&mut app);
     let (x, y) = place_of(&app, |a| *a == Action::NameShelf);
     tap(&mut app, x, y);
     assert_eq!(app.typing(), Some(("shelf", "")));
@@ -79,7 +81,7 @@ fn a_shelf_is_named_with_the_keyboard() {
     assert_eq!(&field.text[field.caret..], "!");
     app.finish_typing();
     assert_eq!(app.typing(), None);
-    assert_eq!(app.lib.rows()[0].name, "ಕನ್ನಡ 🙂!");
+    assert!(app.lib.rows().iter().any(|r| r.name == "ಕನ್ನಡ 🙂!"));
     assert!(app.back());
     assert_eq!(app.screen(), &Screen::Shelves);
     assert!(!app.back(), "the system goes on from here");

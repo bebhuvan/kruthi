@@ -430,6 +430,21 @@ impl App {
         self.workers.import(paths);
     }
 
+    /// Show what an import brought. One book is read at once, and several stand in a row.
+    fn show_import(&mut self) {
+        let import = &self.import;
+        let has_failures = import.protected > 0 || !import.unreadable.is_empty();
+        let mut books = import.new.iter().chain(&import.known);
+        let only = books.next().filter(|_| books.next().is_none() && !has_failures).cloned();
+        match only {
+            Some(id) => {
+                self.go(Screen::Book(id.clone()));
+                self.open_reader(&id, false);
+            }
+            None => self.go(Screen::Arrivals),
+        }
+    }
+
     // ── Frames ───────────────────────────────────────────────────────────────
 
     /// Draw the whole window. Returns whether another frame should follow at once.
@@ -585,7 +600,7 @@ impl App {
                 self.import.running = self.import.running.saturating_sub(1);
                 self.reload();
                 if self.import.running == 0 && self.screen != Screen::Reading {
-                    self.go(Screen::Arrivals);
+                    self.show_import();
                 }
             }
         }
