@@ -4,9 +4,9 @@
 @font-face{font-family:"Tiro Kannada";src:url(fonts/tiro-kannada.woff2);font-display:swap;unicode-range:U+0C80-0CFF,U+200C-200D,U+0964-0965}
 
 /* The colours, sizes and spaces are those of the app: settings.rs and covers.rs. */
-:root{--page:#eff0f1;--ink:#14161a;--quiet:#5a5f67;--blue:#1f3f9c;--edge:clamp(20px,4.45vw,64px);
+:root{--page:#fff;--ink:#14161a;--quiet:#5a5f67;--blue:#1f3f9c;--edge:clamp(20px,4.45vw,64px);
   --garamond:Garamond,"Tiro Kannada",Georgia,serif;--face:var(--garamond);--scale:1;color-scheme:light}
-[data-paper=snow]{--page:#fff}
+[data-paper=mist]{--page:#eff0f1}
 [data-paper=sky]{--page:#dde7ef;--ink:#10202c;--quiet:#49596a;--blue:#1b3a94}
 [data-paper=lilac]{--page:#d9d5e3;--ink:#1d1830;--quiet:#565069}
 [data-paper=leaf]{--page:#d8e4db;--ink:#13211a;--quiet:#46584d;--blue:#1c3c8e}
@@ -81,7 +81,7 @@ h1{height:var(--tall);display:flex;align-items:flex-end;font-size:var(--big);lin
 .panel button[aria-pressed=true],.panel button:hover{color:var(--ink)}
 .papers{display:grid;grid-template-columns:repeat(6,1fr);min-height:380px;font:20px/28px var(--garamond)}
 .papers button{--quiet:inherit;display:flex;align-items:flex-end;padding:0 0 28px clamp(8px,1.2vw,18px);background:var(--page);color:var(--ink)}
-.papers button[data-paper=white]{--page:#eff0f1;--ink:#14161a}.papers button[data-paper=snow]{--ink:#14161a}
+.papers button[data-paper=white]{--page:#fff;--ink:#14161a}.papers button[data-paper=mist]{--ink:#14161a}
 .papers button:focus-visible{outline-offset:-6px}
 .papers [aria-pressed=true] span,.papers button:hover span{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.28em}
 
