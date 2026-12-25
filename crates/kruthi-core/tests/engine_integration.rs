@@ -703,3 +703,74 @@ fn adversarial_same_chunk_fts5_spoiler_cannot_leak_and_future_chapters_counted()
     );
 }
 
+
+/// A source whose listed chapters cannot be read.
+struct UnreadableChapters {
+    inner: CanaryBookSource,
+    unreadable: Vec<usize>,
+}
+
+impl BookSource for UnreadableChapters {
+    fn metadata(&self) -> &kruthi_epub::Metadata {
+        self.inner.metadata()
+    }
+    fn toc(&self) -> &[kruthi_epub::TocEntry] {
+        self.inner.toc()
+    }
+    fn chapter_count(&self) -> usize {
+        self.inner.chapter_count()
+    }
+    fn chapter_href(&self, spine_index: usize) -> Option<&str> {
+        self.inner.chapter_href(spine_index)
+    }
+    fn load_chapter(
+        &self,
+        spine_index: usize,
+        reader_style: &ReaderStyle,
+    ) -> Result<kruthi_epub::ChapterDocument, kruthi_epub::EpubError> {
+        if self.unreadable.contains(&spine_index) {
+            return Err(kruthi_epub::EpubError::MissingEntry("gone.xhtml".into()));
+        }
+        self.inner.load_chapter(spine_index, reader_style)
+    }
+    fn read_resource(&self, path: &str) -> Result<Vec<u8>, kruthi_epub::EpubError> {
+        self.inner.read_resource(path)
+    }
+    fn cover_image(&self) -> Result<Option<kruthi_core::CoverImage>, kruthi_epub::EpubError> {
+        self.inner.cover_image()
+    }
+}
+
+#[test]
+fn one_unreadable_chapter_does_not_disable_search() {
+    let source = |unreadable: Vec<usize>| {
+        Box::new(UnreadableChapters {
+            inner: CanaryBookSource {
+                meta: kruthi_epub::Metadata::default(),
+                chapters: ["alpha", "beta", "gamma"]
+                    .map(|word| (word.to_string(), format!("{word} moby")))
+                    .to_vec(),
+            },
+            unreadable,
+        })
+    };
+    let mut engine = KruthiEngine::open_in_memory().unwrap();
+
+    engine.open_book_source("partial", source(vec![1])).unwrap();
+    let stats = engine.index_book("partial").unwrap();
+    assert_eq!(stats.chapters_indexed, 2);
+    assert_eq!(stats.skipped_chapters, [1]);
+    let hits = engine.search_book("partial", "moby", None, 10).unwrap();
+    let mut chapters: Vec<u32> = hits.iter().map(|h| h.chapter_index).collect();
+    chapters.sort_unstable();
+    assert_eq!(chapters, [0, 2]);
+
+    engine.open_book_source("empty", source(vec![0, 1, 2])).unwrap();
+    assert!(engine.index_book("empty").is_err());
+}
+
+#[test]
+fn copy_protection_has_its_own_error_code() {
+    let error = kruthi_core::KruthiError::from(kruthi_epub::EpubError::DrmProtected);
+    assert_eq!(error.code(), "DRM_PROTECTED");
+}

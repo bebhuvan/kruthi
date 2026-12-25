@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kruthi_ai::{
@@ -13,12 +12,12 @@ use kruthi_ai::{
 };
 use kruthi_epub::{BookSource, EpubBook, PageProgressionDirection, ReaderStyle};
 use kruthi_layout::{
-    layout_chapter, resolve_anchor, resolve_cfi, AnchorResolution, HighlightAnchor as LayoutAnchor,
+    layout_chapter, resolve_cfi, HighlightAnchor as LayoutAnchor,
     ProportionalMeasurer, TextMeasurer, Viewport,
 };
 use kruthi_store::{
-    BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
-    SearchHit, Store, SyncOp,
+    BookIdentity, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
+    Locator as StoreLocator, SearchHit, Store, SyncOp,
 };
 
 use crate::adapters::{
@@ -26,6 +25,7 @@ use crate::adapters::{
     layout_anchor_to_store, metadata_to_dto, page_to_dto, search_hit_to_ai,
     store_anchor_to_layout, store_locator_to_reading_position, toc_to_dtos, usize_to_u32,
 };
+use crate::anchoring::{anchor_for_position, Finder, Location};
 use crate::cache::{
     hash_reader_style, CachedChapter, ChapterLayoutCache, LayoutCacheKey, ViewportKey,
 };
@@ -39,7 +39,12 @@ use crate::types::{
 struct OpenBookEntry {
     source: Box<dyn BookSource>,
     page_progression_direction: PageProgressionDirection,
+    /// Where highlights are in this file. The text cannot change while it is open.
+    finder: Mutex<Finder>,
 }
+
+/// How much text around the reading position is used to find it in a new edition.
+const POSITION_CONTEXT_CHARS: usize = 200;
 
 /// Unified, `Send`, FFI-ready e-book engine facade.
 ///
@@ -136,9 +141,12 @@ impl KruthiEngine {
 
     /// Lazily inspect an EPUB file's metadata, spine count, and TOC without
     /// opening a SQLite database or parsing any chapter HTML.
+    ///
+    /// The returned `book_id` is the one a new library entry would get. An existing
+    /// entry may keep a different one, which [`Self::open_book`] returns.
     pub fn inspect_epub_file(path: &str) -> Result<BookSummary, KruthiError> {
         let book = EpubBook::open(path)?;
-        let book_id = derive_book_id(book.metadata().identifier.as_deref(), path);
+        let book_id = book.content_fingerprint();
         let direction = book.page_progression_direction();
         let chapter_count = book.chapter_count();
         let metadata = metadata_to_dto(&book_id, book.metadata(), chapter_count, direction);
@@ -148,6 +156,10 @@ impl KruthiEngine {
             metadata,
             toc,
             chapter_count: usize_to_u32(chapter_count),
+            restored: false,
+            edition_changed: false,
+            indexed: false,
+            warnings: book.warnings().to_vec(),
         })
     }
 
@@ -155,13 +167,33 @@ impl KruthiEngine {
 
     /// Lazily open an EPUB from disk (< 20 ms) and register it in the library store.
     ///
+    /// The book is recognised by its contents, so a moved or renamed file keeps its
+    /// highlights, and a new edition takes over those of the old one. Opening a book
+    /// that was deleted restores it.
+    ///
     /// Does NOT parse chapters or build the FTS5 index; call [`Self::index_book`]
     /// explicitly when full-text search is desired.
     pub fn open_book(&mut self, path: &str) -> Result<BookSummary, KruthiError> {
         let book = EpubBook::open(path)?;
-        let book_id = derive_book_id(book.metadata().identifier.as_deref(), path);
+        let fingerprint = book.content_fingerprint();
         let direction = book.page_progression_direction();
-        self.register_open_book(book_id, Box::new(book), Some(path.to_string()), direction)
+        let meta = book.metadata();
+        let existing = self.store.find_same_book(&BookIdentity {
+            fingerprint: &fingerprint,
+            identifier: meta.identifier.as_deref(),
+            title: &meta.title,
+            authors: &meta.authors,
+            legacy_path_id: Some(&legacy_path_id(path)),
+        })?;
+        let record = existing
+            .unwrap_or_else(|| BookRecord::new(fingerprint.as_str(), "", now_epoch_ms()));
+        self.register_open_book(
+            record,
+            Some(fingerprint),
+            Box::new(book),
+            Some(path.to_string()),
+            direction,
+        )
     }
 
     /// Lazily open an EPUB from an in-memory byte buffer under `book_id`.
@@ -176,8 +208,10 @@ impl KruthiEngine {
             ));
         }
         let book = EpubBook::from_bytes(bytes)?;
+        let fingerprint = book.content_fingerprint();
         let direction = book.page_progression_direction();
-        self.register_open_book(book_id.to_string(), Box::new(book), None, direction)
+        let record = self.record_for_id(book_id)?;
+        self.register_open_book(record, Some(fingerprint), Box::new(book), None, direction)
     }
 
     /// Register any format-agnostic [`BookSource`] implementation under `book_id`.
@@ -191,62 +225,88 @@ impl KruthiEngine {
                 "book_id must not be empty".to_string(),
             ));
         }
+        let record = self.record_for_id(book_id)?;
+        let fingerprint = source.content_fingerprint();
         self.register_open_book(
-            book_id.to_string(),
+            record,
+            fingerprint,
             source,
             None,
             PageProgressionDirection::Default,
         )
     }
 
+    /// The stored record for a caller-chosen ID, or a new one.
+    fn record_for_id(&self, book_id: &str) -> Result<BookRecord, KruthiError> {
+        Ok(self
+            .store
+            .find_book(book_id)?
+            .unwrap_or_else(|| BookRecord::new(book_id, "", now_epoch_ms())))
+    }
+
+    /// Bring `record` up to date with the opened file, save it, and keep the book open.
     fn register_open_book(
         &mut self,
-        book_id: String,
+        mut record: BookRecord,
+        fingerprint: Option<String>,
         source: Box<dyn BookSource>,
         file_path: Option<String>,
         direction: PageProgressionDirection,
     ) -> Result<BookSummary, KruthiError> {
         let now = now_epoch_ms();
+        let book_id = record.id.clone();
         let meta = source.metadata();
         let chapter_count = source.chapter_count();
         let chapter_count_u32 = usize_to_u32(chapter_count);
 
-        let existing = self.store.get_book(&book_id)?;
-        let mut record = match existing {
-            Some(mut rec) => {
-                rec.title = meta.title.clone();
-                rec.authors = meta.authors.clone();
-                rec.language = meta.language.clone();
-                rec.publisher = meta.publisher.clone();
-                rec.identifier = meta.identifier.clone();
-                if file_path.is_some() {
-                    rec.file_path = file_path;
-                }
-                rec.chapter_count = chapter_count_u32;
-                rec.last_opened_at = Some(now);
-                rec.updated_at = now;
-                rec
-            }
-            None => {
-                let mut rec = BookRecord::new(book_id.clone(), meta.title.clone(), now);
-                rec.authors = meta.authors.clone();
-                rec.language = meta.language.clone();
-                rec.publisher = meta.publisher.clone();
-                rec.identifier = meta.identifier.clone();
-                rec.format = "epub".to_string();
-                rec.file_path = file_path;
-                rec.chapter_count = chapter_count_u32;
-                rec.last_opened_at = Some(now);
-                rec
-            }
+        let restored =
+            record.deleted_at.take().is_some() || self.store.is_book_deleted(&book_id)?;
+        let opened = self.store.opened_edition(&book_id)?;
+        // Another device may have synced the fingerprint of its own file, so what was
+        // last opened here comes first.
+        let edition_changed = match (opened.as_ref().or(record.file_hash.as_ref()), &fingerprint) {
+            (Some(old), Some(new)) => old != new,
+            // Saved before fingerprints existed: only an obvious change can be seen.
+            _ => record.chapter_count != 0 && record.chapter_count != chapter_count_u32,
         };
-        if record.title.trim().is_empty() {
-            record.title = book_id.clone();
+        // The search index holds the text of the file last opened here. If that is
+        // unknown and another device has opened the book since, it may be out of date.
+        let index_outdated = edition_changed || (opened.is_none() && record.file_hash.is_some());
+        if index_outdated && self.store.is_indexed(&book_id)? {
+            self.carry_over_progress(&book_id, opened, &fingerprint, source.as_ref())?;
+            self.store.clear_index(&book_id)?;
         }
-        self.store.upsert_book(&record)?;
+        if edition_changed || restored {
+            record.word_count = 0; // Not counted yet.
+        }
+
+        record.title = if meta.title.trim().is_empty() {
+            book_id.clone()
+        } else {
+            meta.title.clone()
+        };
+        record.authors = meta.authors.clone();
+        record.language = meta.language.clone();
+        record.publisher = meta.publisher.clone();
+        record.identifier = meta.identifier.clone();
+        record.file_hash = fingerprint.clone().or(record.file_hash);
+        record.file_path = file_path.or(record.file_path);
+        record.chapter_count = chapter_count_u32;
+        record.last_opened_at = Some(now);
+        record.updated_at = now;
+        if restored {
+            self.store.restore_book(&record)?;
+        } else {
+            self.store.upsert_book(&record)?;
+        }
+        // Last, so that a crash in between repeats the steps above.
+        self.store
+            .set_opened_edition(&book_id, fingerprint.as_deref())?;
+        let indexed = self.store.is_indexed(&book_id)?;
 
         let metadata_dto = metadata_to_dto(&book_id, meta, chapter_count, direction);
         let toc = toc_to_dtos(source.toc());
+        let warnings = source.warnings().to_vec();
 
         self.layout_cache.invalidate_book(&book_id);
         self.open_books.insert(
@@ -254,6 +314,7 @@ impl KruthiEngine {
             OpenBookEntry {
                 source,
                 page_progression_direction: direction,
+                finder: Mutex::default(),
             },
         );
 
@@ -262,7 +323,72 @@ impl KruthiEngine {
             metadata: metadata_dto,
             toc,
             chapter_count: chapter_count_u32,
+            restored,
+            edition_changed,
+            indexed,
+            warnings,
         })
+    }
+
+    /// Move the reading position to the same text in a new edition.
+    ///
+    /// The old text comes from the search index, which belongs to the `indexed` edition.
+    /// If the position is from another edition or its text is gone, it stays as it is.
+    fn carry_over_progress(
+        &mut self,
+        book_id: &str,
+        indexed: Option<String>,
+        new_edition: &Option<String>,
+        source: &dyn BookSource,
+    ) -> Result<(), KruthiError> {
+        let Some(mut progress) = self.store.get_reading_progress(book_id)? else {
+            return Ok(());
+        };
+        // Positions saved before editions were recorded are taken to be from this device.
+        if progress.edition.is_some()
+            && (progress.edition != indexed || progress.edition == *new_edition)
+        {
+            return Ok(());
+        }
+        let position = &progress.locator;
+        let Some((before, after)) =
+            self.store
+                .indexed_text_around(book_id, position, POSITION_CONTEXT_CHARS)?
+        else {
+            return Ok(());
+        };
+        let anchor = anchor_for_position(
+            position.chapter_index as usize,
+            position.char_offset as usize,
+            &before,
+            &after,
+        );
+        let Some((anchor, offset_in_quote)) = anchor else {
+            return Ok(());
+        };
+        if let Some(found) = Finder::default().locate(source, &anchor) {
+            let offset = (found.start_char + offset_in_quote).min(found.end_char);
+            progress.locator = StoreLocator::new(
+                usize_to_u32(found.chapter_index),
+                usize_to_u32(offset),
+                None,
+            );
+            progress.edition.clone_from(new_edition);
+            progress.updated_at = now_epoch_ms();
+            self.store.set_reading_progress(&progress)?;
+        }
+        Ok(())
+    }
+
+    /// Where a highlight is in the opened file, which may be a newer edition.
+    fn find_highlight(entry: &OpenBookEntry, highlight: &HighlightRecord) -> Option<Location> {
+        // A panic elsewhere leaves only cached results behind, so they stay usable.
+        let mut finder = entry.finder.lock().unwrap_or_else(PoisonError::into_inner);
+        finder.locate_highlight(
+            entry.source.as_ref(),
+            &highlight.id,
+            store_anchor_to_layout(&highlight.anchor),
+        )
     }
 
     /// Close an open book and evict its entries from the chapter layout cache.
@@ -509,6 +635,8 @@ impl KruthiEngine {
 
     /// Stream-index every chapter of an open book into SQLite FTS5 one chapter
     /// at a time, keeping peak RSS well below the 40 MB budget.
+    ///
+    /// Unreadable chapters are skipped and listed in [`IndexStatsDto::skipped_chapters`].
     pub fn index_book(&mut self, book_id: &str) -> Result<IndexStatsDto, KruthiError> {
         let entry = self
             .open_books
@@ -516,10 +644,11 @@ impl KruthiEngine {
             .ok_or_else(|| KruthiError::BookNotOpen(book_id.to_string()))?;
         let chapter_count = entry.source.chapter_count();
 
-        let mut load_err: Option<KruthiError> = None;
+        let mut first_err: Option<KruthiError> = None;
+        let mut skipped_chapters: Vec<u32> = Vec::new();
         let mut total_words: u64 = 0;
 
-        let stream = (0..chapter_count).map_while(|idx| match entry.source.search_document(idx) {
+        let stream = (0..chapter_count).filter_map(|idx| match entry.source.search_document(idx) {
             Ok(doc) => {
                 total_words =
                     total_words.saturating_add(doc.plain_text.split_whitespace().count() as u64);
@@ -530,17 +659,20 @@ impl KruthiEngine {
                 })
             }
             Err(err) => {
-                load_err = Some(err.into());
+                skipped_chapters.push(usize_to_u32(idx));
+                first_err.get_or_insert(err.into());
                 None
             }
         });
 
         let chunks_indexed = self.store.index_book_chapters_iter(book_id, stream)?;
 
-        // If a mid-book chapter failed to parse, clear partial chunks and surface the error.
-        if let Some(err) = load_err {
-            let _ = self.store.index_book_chapters(book_id, &[]);
-            return Err(err);
+        // One unreadable chapter must not hide the rest of the book from search,
+        // but a book with no readable chapters is an error.
+        if let Some(err) = first_err {
+            if skipped_chapters.len() == chapter_count {
+                return Err(err);
+            }
         }
 
         let chapter_count_u32 = usize_to_u32(chapter_count);
@@ -555,7 +687,8 @@ impl KruthiEngine {
 
         Ok(IndexStatsDto {
             book_id: book_id.to_string(),
-            chapters_indexed: chapter_count_u32,
+            chapters_indexed: chapter_count_u32 - usize_to_u32(skipped_chapters.len()),
+            skipped_chapters,
             chunks_indexed,
             word_count: total_words,
         })
@@ -593,6 +726,7 @@ impl KruthiEngine {
             locator: (&locator).into(),
             percentage,
             updated_at: now_epoch_ms(),
+            edition: self.store.opened_edition(book_id)?,
         };
         self.store.set_reading_progress(&progress)?;
         Ok(progress)
@@ -731,6 +865,7 @@ impl KruthiEngine {
     }
 
     /// Resolve a persisted highlight's resilient 4-tier anchor against an open book,
+    /// following its text to another chapter if a new edition moved it, and
     /// optionally computing its page index and selection rectangles for `viewport`.
     pub fn resolve_highlight(
         &mut self,
@@ -752,29 +887,16 @@ impl KruthiEngine {
             });
         }
 
-        let chapter_index = hl.anchor.start.chapter_index;
-        let doc = {
-            let entry = self.open_entry(book_id)?;
-            let chapter_count = entry.source.chapter_count();
-            if (chapter_index as usize) >= chapter_count {
-                return Err(KruthiError::ChapterOutOfBounds {
-                    chapter_index,
-                    chapter_count: usize_to_u32(chapter_count),
-                });
-            }
-            entry
-                .source
-                .load_chapter(chapter_index as usize, &ReaderStyle::default())?
-        };
-
-        let layout_anchor = store_anchor_to_layout(&hl.anchor);
-        match resolve_anchor(&layout_anchor, &doc) {
-            AnchorResolution::Resolved {
+        let location = Self::find_highlight(self.open_entry(book_id)?, &hl);
+        match location {
+            Some(Location {
+                chapter_index,
                 start_char,
                 end_char,
                 tier,
                 confidence,
-            } => {
+            }) => {
+                let chapter_index = usize_to_u32(chapter_index);
                 let (page_index, rects) = if let Some(vp) = viewport {
                     let cached = self.get_or_layout_chapter(book_id, chapter_index, &vp)?;
                     if let Some(p_idx) = cached.layout.page_for_char_offset(start_char) {
@@ -804,9 +926,9 @@ impl KruthiEngine {
                     rects,
                 })
             }
-            AnchorResolution::Unresolved => Ok(ResolvedHighlightDto {
+            None => Ok(ResolvedHighlightDto {
                 highlight_id: hl.id,
-                chapter_index,
+                chapter_index: hl.anchor.start.chapter_index,
                 resolved: false,
                 start_char: None,
                 end_char: None,
@@ -1012,13 +1134,26 @@ impl KruthiEngine {
                 notes_by_hl.entry(hl_id).or_default().push(note.body);
             }
         }
-        let ai_highlights = highlights
-            .iter()
-            .map(|hl| {
-                let attached = notes_by_hl.get(&hl.id).map(|bodies| bodies.join("\n"));
-                highlight_to_ai(hl, attached)
-            })
-            .collect();
+        let mut ai_highlights = Vec::new();
+        let mut unplaced_highlights = 0;
+        for mut hl in highlights {
+            // Judge spoilers by where the text is now, not where an older edition had it.
+            match Self::find_highlight(entry, &hl) {
+                Some(found) => {
+                    let chapter = usize_to_u32(found.chapter_index);
+                    let start = usize_to_u32(found.start_char);
+                    hl.anchor.start = StoreLocator::new(chapter, start, None);
+                    hl.anchor.end = StoreLocator::new(chapter, usize_to_u32(found.end_char), None);
+                }
+                None if matches!(policy, SpoilerPolicy::StrictUpTo(_)) => {
+                    unplaced_highlights += 1;
+                    continue;
+                }
+                None => {}
+            }
+            let attached = notes_by_hl.get(&hl.id).map(|bodies| bodies.join("\n"));
+            ai_highlights.push(highlight_to_ai(&hl, attached));
+        }
 
         let meta = entry.source.metadata();
         let builder = ContextBuilder::with_policy(policy)
@@ -1029,6 +1164,9 @@ impl KruthiEngine {
             .highlights(ai_highlights);
 
         let mut built = builder.build();
+        built.excluded_future_highlights = built
+            .excluded_future_highlights
+            .saturating_add(unplaced_highlights);
         if let SpoilerPolicy::StrictUpTo(pos) = policy {
             if chapter_count > 0 {
                 let skipped_future =
@@ -1047,21 +1185,11 @@ impl KruthiEngine {
     }
 }
 
-fn derive_book_id(identifier: Option<&str>, path: &str) -> String {
-    if let Some(id) = identifier {
-        let trimmed = id.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
+/// The ID that earlier versions gave to a book without a publisher identifier.
+fn legacy_path_id(path: &str) -> String {
     let canonical = std::fs::canonicalize(path)
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| {
-            Path::new(path)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string())
-        });
+        .unwrap_or_else(|_| path.to_string());
     format!("file:{canonical}")
 }
 

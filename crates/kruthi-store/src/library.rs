@@ -3,36 +3,49 @@ use rusqlite::{params, OptionalExtension, Row, Transaction, TransactionBehavior}
 use crate::error::{Result, StoreError};
 use crate::models::{BookRecord, EntityType, OpKind};
 use crate::sync::{
-    has_delete_op_tx, now_epoch_ms, record_local_op_tx, replay_ops_for_book_tx, DeletePayload,
+    book_is_deleted, now_epoch_ms, record_local_op_tx, replay_ops_for_book_tx, DeletePayload,
 };
 use crate::Store;
+
+/// Columns in the order that [`row_to_book`] reads them.
+pub(crate) const BOOK_COLUMNS: &str = "id, title, authors, language, publisher, identifier, \
+     format, file_path, file_hash, chapter_count, word_count, \
+     added_at, last_opened_at, updated_at, deleted_at";
 
 impl Store {
     /// Insert or update a book in the library catalog.
     ///
     /// Atomically records a [`crate::SyncOp`] and replays any previously deferred
-    /// remote sync operations targeting this `book.id`.
+    /// remote sync operations targeting this `book.id`. A deleted book is refused, so
+    /// a routine update can never undo a deletion; see [`Store::restore_book`].
     pub fn upsert_book(&mut self, book: &BookRecord) -> Result<()> {
+        self.write_book(book, OpKind::Upsert)
+    }
+
+    /// Bring a deleted book back together with its highlights, notes, and position.
+    ///
+    /// Call this only when the person adds the book again. The restore is synced and
+    /// wins over every deletion that this device knew about.
+    pub fn restore_book(&mut self, book: &BookRecord) -> Result<()> {
+        self.write_book(book, OpKind::Restore)
+    }
+
+    fn write_book(&mut self, book: &BookRecord, op_kind: OpKind) -> Result<()> {
         if book.deleted_at.is_some() {
             return Err(StoreError::InvalidInput(
-                "cannot upsert a soft-deleted book; use delete_book instead".into(),
+                "cannot save a book that is marked as deleted; use delete_book instead".into(),
             ));
         }
         validate_book_record(book)?;
 
         let mut next_clock = self.clock.clone();
-        let payload = serde_json::to_string(book)?;
+        let payload = book_payload(book)?;
         let created_at = now_epoch_ms();
 
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row_is_deleted: bool = tx
-            .prepare_cached("SELECT 1 FROM books WHERE id = ?1 AND deleted_at IS NOT NULL")?
-            .query_row(params![book.id], |row| row.get::<_, i32>(0))
-            .optional()?
-            .is_some();
-        if row_is_deleted || has_delete_op_tx(&tx, EntityType::Book, &book.id)? {
+        if op_kind == OpKind::Upsert && book_is_deleted(&tx, &book.id)? {
             return Err(StoreError::InvalidInput(format!(
                 "cannot resurrect deleted book '{}'",
                 book.id
@@ -46,7 +59,7 @@ impl Store {
             EntityType::Book,
             &book.id,
             &book.id,
-            OpKind::Upsert,
+            op_kind,
             &payload,
             created_at,
         )?;
@@ -59,13 +72,9 @@ impl Store {
 
     /// Fetch an active (non-deleted) book by ID.
     pub fn get_book(&self, book_id: &str) -> Result<Option<BookRecord>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, title, authors, language, publisher, identifier, format,
-                    file_path, file_hash, chapter_count, word_count,
-                    added_at, last_opened_at, updated_at, deleted_at
-             FROM books
-             WHERE id = ?1 AND deleted_at IS NULL",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {BOOK_COLUMNS} FROM books WHERE id = ?1 AND deleted_at IS NULL"
+        ))?;
         stmt.query_row(params![book_id], row_to_book)
             .optional()
             .map_err(StoreError::from)
@@ -73,14 +82,11 @@ impl Store {
 
     /// List all active (non-deleted) books ordered by most recently opened, then added.
     pub fn list_books(&self) -> Result<Vec<BookRecord>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, title, authors, language, publisher, identifier, format,
-                    file_path, file_hash, chapter_count, word_count,
-                    added_at, last_opened_at, updated_at, deleted_at
-             FROM books
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {BOOK_COLUMNS} FROM books
              WHERE deleted_at IS NULL
-             ORDER BY COALESCE(last_opened_at, 0) DESC, added_at DESC, id ASC",
-        )?;
+             ORDER BY COALESCE(last_opened_at, 0) DESC, added_at DESC, id ASC"
+        ))?;
         let rows = stmt.query_map([], row_to_book)?;
         let mut books = Vec::new();
         for row in rows {
@@ -105,7 +111,7 @@ impl Store {
         book.updated_at = book.updated_at.max(opened_at);
 
         upsert_book_row(&tx, &book)?;
-        let payload = serde_json::to_string(&book)?;
+        let payload = book_payload(&book)?;
         record_local_op_tx(
             &tx,
             &mut next_clock,
@@ -160,6 +166,14 @@ impl Store {
         self.clock = next_clock;
         Ok(true)
     }
+}
+
+/// Serialize a book for the sync log without its path, which only makes sense on
+/// this device and can reveal private folder names.
+fn book_payload(book: &BookRecord) -> Result<String> {
+    let mut shared = book.clone();
+    shared.file_path = None;
+    Ok(serde_json::to_string(&shared)?)
 }
 
 pub(crate) fn validate_book_record(book: &BookRecord) -> Result<()> {
@@ -250,19 +264,15 @@ pub(crate) fn active_book_exists_tx(tx: &Transaction<'_>, book_id: &str) -> Resu
 }
 
 fn get_active_book_tx(tx: &Transaction<'_>, book_id: &str) -> Result<Option<BookRecord>> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT id, title, authors, language, publisher, identifier, format,
-                file_path, file_hash, chapter_count, word_count,
-                added_at, last_opened_at, updated_at, deleted_at
-         FROM books
-         WHERE id = ?1 AND deleted_at IS NULL",
-    )?;
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT {BOOK_COLUMNS} FROM books WHERE id = ?1 AND deleted_at IS NULL"
+    ))?;
     stmt.query_row(params![book_id], row_to_book)
         .optional()
         .map_err(StoreError::from)
 }
 
-fn row_to_book(row: &Row<'_>) -> rusqlite::Result<BookRecord> {
+pub(crate) fn row_to_book(row: &Row<'_>) -> rusqlite::Result<BookRecord> {
     let authors_json: String = row.get(2)?;
     let authors: Vec<String> = serde_json::from_str(&authors_json).map_err(|err| {
         rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(err))

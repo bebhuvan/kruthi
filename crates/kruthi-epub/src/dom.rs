@@ -8,6 +8,8 @@ use html5ever::interface::ElemName;
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{parse_document, Attribute, LocalName, Namespace, ParseOpts, QualName};
 
+use crate::text::expand_self_closing_tags;
+
 /// Index into [`DomArena::nodes`].
 pub type NodeId = usize;
 
@@ -382,8 +384,11 @@ impl TreeSink for ArenaSink {
 }
 
 /// Parse an HTML5 / XHTML document string into a flat [`DomArena`].
+///
+/// Self-closed elements such as `<title/>` are read as empty, as XHTML requires.
 pub fn parse_html(html: &str) -> DomArena {
     let html = html.strip_prefix('\u{FEFF}').unwrap_or(html);
+    let html = expand_self_closing_tags(html);
     let cap = (html.len() / 64).saturating_add(16);
-    parse_document(ArenaSink::with_capacity(cap), ParseOpts::default()).one(html)
+    parse_document(ArenaSink::with_capacity(cap), ParseOpts::default()).one(&*html)
 }

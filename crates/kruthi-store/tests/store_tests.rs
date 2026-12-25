@@ -340,6 +340,7 @@ fn annotations_crud_validation_and_locator_ordering() {
             locator: Locator::new(0, 10, None),
             percentage: bad_pct,
             updated_at: 1_000,
+            edition: None,
         });
         assert!(matches!(err, Err(StoreError::InvalidInput(_))));
     }
@@ -349,6 +350,7 @@ fn annotations_crud_validation_and_locator_ordering() {
         locator: Locator::new(2, 120, Some("epubcfi(/6/6!/4/2:120)".into())),
         percentage: 0.42,
         updated_at: 3_000,
+        edition: None,
     };
     store.set_reading_progress(&progress).unwrap();
     assert_eq!(store.get_reading_progress("b1").unwrap(), Some(progress));
@@ -415,6 +417,7 @@ fn sync_1_two_store_bidirectional_convergence() {
         locator: Locator::new(1, 200, None),
         percentage: 0.25,
         updated_at: 1_500,
+        edition: None,
     })
     .unwrap();
     let hl_a = a
@@ -530,12 +533,14 @@ fn sync_4_concurrent_edits_lww_and_device_id_tie_breaking() {
         locator: Locator::new(1, 10, None),
         percentage: 0.10,
         updated_at: 5_000,
+        edition: None,
     };
     let p_high = ReadingProgress {
         book_id: "b1".into(),
         locator: Locator::new(4, 99, None),
         percentage: 0.80,
         updated_at: 5_000,
+        edition: None,
     };
 
     let op_low = SyncOp {
@@ -663,6 +668,7 @@ fn sync_6_missing_book_deferral_and_automatic_replay() {
         locator: Locator::new(3, 55, None),
         percentage: 0.5,
         updated_at: 2_000,
+        edition: None,
     })
     .unwrap();
     a.create_highlight(&sample_highlight(
@@ -910,6 +916,7 @@ fn regression_sync_envelope_vs_payload_consistency_and_rollback() {
         locator: Locator::new(0, 10, None),
         percentage: 0.2,
         updated_at: 2_000,
+        edition: None,
     })
     .unwrap();
     let hl_payload =
@@ -1167,6 +1174,7 @@ fn regression_replayed_deferred_zero_on_existing_book_metadata_update() {
         locator: Locator::new(1, 20, None),
         percentage: 0.25,
         updated_at: 1_500,
+        edition: None,
     })
     .unwrap();
     a.create_highlight(&sample_highlight("hl-1", "b1", 1, 5, 15, "yellow"))
@@ -1417,4 +1425,125 @@ fn adversarial_chunk_plain_text_max_target_words_no_overflow() {
         assert_eq!(chunks[0].char_offset, 0);
         assert_eq!(chunks[0].body, text);
     }
+}
+
+#[test]
+fn restored_book_converges_on_every_device_in_any_order() {
+    let book = |title: &str| BookRecord::new("b1", title, 1);
+    let mut a = Store::open_in_memory_with_device_id("a").unwrap();
+    let mut b = Store::open_in_memory_with_device_id("b").unwrap();
+    a.upsert_book(&book("First")).unwrap();
+    b.merge_sync_ops(&a.export_sync_ops(None).unwrap()).unwrap();
+
+    // A deletion and a later routine update elsewhere: the deletion holds.
+    a.delete_book("b1").unwrap();
+    b.upsert_book(&book("Updated")).unwrap();
+    a.merge_sync_ops(&b.export_sync_ops(None).unwrap()).unwrap();
+    b.merge_sync_ops(&a.export_sync_ops(None).unwrap()).unwrap();
+    assert!(a.get_book("b1").unwrap().is_none());
+    assert!(b.get_book("b1").unwrap().is_none());
+
+    // Adding the book again wins, until it is deleted once more.
+    b.restore_book(&book("Restored")).unwrap();
+    b.upsert_book(&book("Renamed")).unwrap();
+    let restored = b.export_sync_ops(None).unwrap();
+    a.merge_sync_ops(&restored).unwrap();
+    assert_eq!(a.get_book("b1").unwrap().unwrap().title, "Renamed");
+    a.delete_book("b1").unwrap();
+    let all = a.export_sync_ops(None).unwrap();
+
+    for (ops, expected) in [(&restored, Some("Renamed")), (&all, None)] {
+        for rotation in 0..ops.len() {
+            for reversed in [false, true] {
+                let mut order = ops.clone();
+                order.rotate_left(rotation);
+                if reversed {
+                    order.reverse();
+                }
+                let mut fresh = Store::open_in_memory_with_device_id("c").unwrap();
+                for op in &order {
+                    fresh.merge_sync_ops(std::slice::from_ref(op)).unwrap();
+                }
+                let title = fresh.get_book("b1").unwrap().map(|b| b.title);
+                assert_eq!(title.as_deref(), expected, "{rotation} {reversed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn file_paths_stay_on_their_device() {
+    let mut a = Store::open_in_memory_with_device_id("a").unwrap();
+    let mut b = Store::open_in_memory_with_device_id("b").unwrap();
+    let mut book = BookRecord::new("b1", "Book", 1);
+    book.file_path = Some("/home/a/private/book.epub".into());
+    a.upsert_book(&book).unwrap();
+    a.touch_book_opened("b1", 5).unwrap();
+    assert!(a.export_sync_ops(None).unwrap().iter().all(|op| !op.payload.contains("private")));
+
+    book.file_path = Some("/b/book.epub".into());
+    b.upsert_book(&book).unwrap();
+    b.merge_sync_ops(&a.export_sync_ops(None).unwrap()).unwrap();
+    a.merge_sync_ops(&b.export_sync_ops(None).unwrap()).unwrap();
+    let path = |store: &Store| store.get_book("b1").unwrap().unwrap().file_path.unwrap();
+    assert_eq!(path(&a), "/home/a/private/book.epub");
+    assert_eq!(path(&b), "/b/book.epub");
+}
+
+#[test]
+fn restore_that_revives_a_book_is_reported_as_applied() {
+    let mut a = Store::open_in_memory_with_device_id("a").unwrap();
+    let mut b = Store::open_in_memory_with_device_id("b").unwrap();
+    let book = BookRecord::new("b1", "Book", 1);
+    a.upsert_book(&book).unwrap();
+    a.delete_book("b1").unwrap();
+    a.restore_book(&book).unwrap();
+    a.upsert_book(&book).unwrap();
+    let mut ops = a.export_sync_ops(None).unwrap();
+    let restore = ops.remove(2);
+    assert_eq!(restore.op_kind, OpKind::Restore);
+    b.merge_sync_ops(&ops).unwrap();
+    assert!(b.get_book("b1").unwrap().is_none());
+
+    let report = b.merge_sync_ops(&[restore]).unwrap();
+    assert_eq!((report.applied_entities, report.superseded_ops), (1, 0));
+    assert!(b.get_book("b1").unwrap().is_some());
+}
+
+#[test]
+fn library_from_schema_version_1_is_upgraded_in_place() {
+    let path = std::env::temp_dir().join(format!("kruthi-schema-v1-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let progress = ReadingProgress {
+        book_id: "b1".into(),
+        locator: Locator::new(1, 2, None),
+        percentage: 0.5,
+        updated_at: 3,
+        edition: None,
+    };
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.upsert_book(&BookRecord::new("b1", "Book", 1)).unwrap();
+        store.set_reading_progress(&progress).unwrap();
+    }
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "ALTER TABLE books DROP COLUMN opened_edition;
+             ALTER TABLE reading_progress DROP COLUMN edition;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.get_book("b1").unwrap().unwrap().title, "Book");
+    assert_eq!(store.get_reading_progress("b1").unwrap(), Some(progress));
+    assert_eq!(store.opened_edition("b1").unwrap(), None);
+    store.set_opened_edition("b1", Some("hash")).unwrap();
+    // Saving the book again leaves the local column alone.
+    store.upsert_book(&BookRecord::new("b1", "Renamed", 1)).unwrap();
+    assert_eq!(store.opened_edition("b1").unwrap().as_deref(), Some("hash"));
+    drop(store);
+    std::fs::remove_file(&path).unwrap();
 }

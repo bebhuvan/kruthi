@@ -11,8 +11,8 @@ pub enum EpubError {
     #[error("ZIP archive error: {0}")]
     Zip(#[from] zip::result::ZipError),
 
-    #[error("invalid mimetype: expected 'application/epub+zip', got '{0}'")]
-    InvalidMimetype(String),
+    #[error("this book is copy protected (DRM) and can only be read in the app or device it was bought for")]
+    DrmProtected,
 
     #[error("missing required archive entry: {0}")]
     MissingEntry(String),
@@ -28,16 +28,6 @@ pub enum EpubError {
 
     #[error("spine index {index} out of bounds (len {len})")]
     SpineIndexOutOfBounds { index: usize, len: usize },
-
-    #[error("manifest item not found: {0}")]
-    MissingManifestItem(String),
-
-    #[error("invalid UTF-8 in {path}: {source}")]
-    Utf8 {
-        path: String,
-        #[source]
-        source: std::str::Utf8Error,
-    },
 
     #[error("archive entry '{path}' exceeds maximum allowed size ({limit} bytes)")]
     EntryTooLarge { path: String, limit: u64 },

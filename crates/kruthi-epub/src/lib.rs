@@ -5,12 +5,16 @@ pub mod container;
 pub mod css;
 pub mod dom;
 pub mod error;
+pub mod fingerprint;
 pub mod html;
 pub mod ir;
 pub mod opf;
+pub mod protection;
 pub mod source;
 pub mod synth;
+pub mod text;
 pub mod toc;
+pub mod warnings;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -33,9 +37,12 @@ pub use toc::TocEntry;
 
 use crate::container::{parent_dir, resolve_relative_path, EpubContainer};
 use crate::css::{parse_stylesheet, Stylesheet};
+use crate::fingerprint::content_fingerprint;
 use crate::html::html_to_chapter_document;
 use crate::opf::parse_opf;
+use crate::protection::{check_chapters, encrypted_files, is_encrypted};
 use crate::toc::parse_toc;
+use crate::warnings::Warnings;
 
 /// An opened EPUB 2 or EPUB 3 book with lazy on-demand chapter loading and
 /// per-book cached CSS stylesheets.
@@ -43,6 +50,7 @@ pub struct EpubBook<R: Read + Seek> {
     container: EpubContainer<R>,
     opf: OpfPackage,
     toc: Vec<TocEntry>,
+    warnings: Vec<String>,
     /// Lazily populated CSS stylesheet cache (`normalized archive path -> Arc<Stylesheet>`).
     css_cache: Mutex<HashMap<String, Arc<Stylesheet>>>,
 }
@@ -66,19 +74,27 @@ impl<R: Read + Seek> EpubBook<R> {
     /// Open an EPUB from any `Read + Seek` reader.
     ///
     /// Only the ZIP central directory, `mimetype`, `META-INF/container.xml`,
-    /// the OPF package, and the TOC (Nav/NCX) are read on open.
+    /// `META-INF/encryption.xml`, the OPF package, and the TOC (Nav/NCX) are read on open.
     pub fn from_reader(reader: R) -> Result<Self, EpubError> {
         let container = EpubContainer::new(reader)?;
-        container.validate_mimetype()?;
-        let opf_path = container.parse_container_xml()?;
-        let opf_xml = container.read_utf8(&opf_path)?;
-        let opf = parse_opf(&opf_path, &opf_xml)?;
-        let toc = parse_toc(&container, &opf)?;
+        let mut warnings = Warnings::default();
+        container.check_mimetype(&mut warnings);
+        let opf_path = container.parse_container_xml(&mut warnings)?;
+
+        let encrypted = encrypted_files(&container, &mut warnings);
+        if is_encrypted(&container, &encrypted, &opf_path) {
+            return Err(EpubError::DrmProtected);
+        }
+        let opf_xml = container.read_text(&opf_path)?;
+        let opf = parse_opf(&opf_path, &opf_xml, &mut warnings)?;
+        check_chapters(&container, &encrypted, &opf, &mut warnings)?;
+        let toc = parse_toc(&container, &opf, &mut warnings);
 
         Ok(Self {
             container,
             opf,
             toc,
+            warnings: warnings.into_vec(),
             css_cache: Mutex::new(HashMap::new()),
         })
     }
@@ -91,6 +107,17 @@ impl<R: Read + Seek> EpubBook<R> {
     /// Parsed Table of Contents (EPUB 3 Nav -> EPUB 2 NCX -> spine fallback).
     pub fn toc(&self) -> &[TocEntry] {
         &self.toc
+    }
+
+    /// Defects found while opening the book that were worked around.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Hash of the book's contents that stays the same when the file is moved,
+    /// renamed, or given new metadata. Computed on each call.
+    pub fn content_fingerprint(&self) -> String {
+        content_fingerprint(&self.container, &self.opf)
     }
 
     /// Reading-order spine items.
@@ -159,7 +186,7 @@ impl<R: Read + Seek> EpubBook<R> {
                 len,
             })?;
 
-        let html_text = self.container.read_utf8_lossy(&spine_item.href)?;
+        let html_text = self.container.read_text(&spine_item.href)?;
         let chapter_dir = parent_dir(&spine_item.href);
 
         let mut doc = html_to_chapter_document(
@@ -186,7 +213,7 @@ impl<R: Read + Seek> EpubBook<R> {
             }
         }
 
-        let css_text = self.container.read_utf8_lossy(&norm_path).ok()?;
+        let css_text = self.container.read_text(&norm_path).ok()?;
         let parsed = Arc::new(parse_stylesheet(&css_text));
 
         if let Ok(mut cache) = self.css_cache.lock() {
@@ -215,6 +242,14 @@ impl<R: Read + Seek + Send> BookSource for EpubBook<R> {
 
     fn toc(&self) -> &[TocEntry] {
         EpubBook::toc(self)
+    }
+
+    fn content_fingerprint(&self) -> Option<String> {
+        Some(EpubBook::content_fingerprint(self))
+    }
+
+    fn warnings(&self) -> &[String] {
+        EpubBook::warnings(self)
     }
 
     fn chapter_count(&self) -> usize {

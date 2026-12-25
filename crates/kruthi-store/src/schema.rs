@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::error::{Result, StoreError};
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 const PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -168,6 +168,16 @@ CREATE INDEX IF NOT EXISTS idx_sync_ops_book
     ON sync_ops (book_id, hlc_ts ASC, op_id ASC);
 "#;
 
+/// Text positions only make sense in the edition they were taken from. A device can
+/// hold a different edition from the one synced in `books.file_hash`.
+const MIGRATION_V2_SQL: &str = r#"
+-- Fingerprint of the file last opened on this device, which the search index
+-- belongs to. Never synced.
+ALTER TABLE books ADD COLUMN opened_edition TEXT;
+-- Fingerprint of the file that the position refers to.
+ALTER TABLE reading_progress ADD COLUMN edition TEXT;
+"#;
+
 /// Apply connection-level SQLite pragmas outside any transaction.
 pub(crate) fn apply_pragmas(conn: &Connection) -> Result<()> {
     conn.execute_batch(PRAGMAS_SQL)?;
@@ -199,8 +209,11 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<i32> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if version < 1 {
         tx.execute_batch(MIGRATION_V1_SQL)?;
-        tx.pragma_update(None, "user_version", 1)?;
     }
+    if version < 2 {
+        tx.execute_batch(MIGRATION_V2_SQL)?;
+    }
+    tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(CURRENT_SCHEMA_VERSION)
 }

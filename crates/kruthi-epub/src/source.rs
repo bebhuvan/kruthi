@@ -28,6 +28,14 @@ pub struct CoverImage {
 pub trait BookSource: Send {
     fn metadata(&self) -> &Metadata;
     fn toc(&self) -> &[TocEntry];
+    /// Hash of the contents, used to recognise the same book in another file.
+    fn content_fingerprint(&self) -> Option<String> {
+        None
+    }
+    /// Defects found while opening the book that were worked around.
+    fn warnings(&self) -> &[String] {
+        &[]
+    }
     fn chapter_count(&self) -> usize;
     fn chapter_href(&self, spine_index: usize) -> Option<&str>;
     fn load_chapter(

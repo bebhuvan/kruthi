@@ -58,6 +58,18 @@ pub struct BookSummary {
     pub metadata: BookMetadataDto,
     pub toc: Vec<TocEntryDto>,
     pub chapter_count: u32,
+    /// The book had been deleted, and adding it again brought back its highlights.
+    #[serde(default)]
+    pub restored: bool,
+    /// This device had another edition. Its highlights carry over.
+    #[serde(default)]
+    pub edition_changed: bool,
+    /// The book can be searched. If not, it needs [`crate::KruthiEngine::index_book`].
+    #[serde(default)]
+    pub indexed: bool,
+    /// Defects in the file that were worked around, for display or diagnostics.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Canonical, format-agnostic reading position using fixed-width `u32` offsets.
@@ -246,6 +258,9 @@ pub struct ResolvedHighlightDto {
 pub struct IndexStatsDto {
     pub book_id: String,
     pub chapters_indexed: u32,
+    /// Chapters that could not be read and are therefore missing from search.
+    #[serde(default)]
+    pub skipped_chapters: Vec<u32>,
     pub chunks_indexed: u32,
     pub word_count: u64,
 }

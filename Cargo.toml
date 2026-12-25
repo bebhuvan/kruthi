@@ -28,6 +28,7 @@ zip = { version = "9.10", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
 html5ever = "0.40"
 cssparser = "0.38"
+encoding_rs = "0.8"
 
 # Shared across crates
 serde = { version = "1.0", features = ["derive"] }
@@ -36,7 +37,7 @@ thiserror = "2.0"
 
 # M3: kruthi-store
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
-uuid = { version = "1.30", features = ["v7"] }
+uuid = "1.30"
 
 # M4: kruthi-ai
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }

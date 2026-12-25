@@ -8,6 +8,8 @@ use crate::container::{parent_dir, resolve_relative_path, split_href, EpubContai
 use crate::dom::{parse_html, DomArena, NodeId, NodeKind};
 use crate::error::EpubError;
 use crate::opf::OpfPackage;
+use crate::text::{with_xml, Parsed};
+use crate::warnings::Warnings;
 
 /// Maximum allowed nesting depth when parsing EPUB 3 Nav or EPUB 2 NCX TOC trees.
 const MAX_TOC_DEPTH: usize = 64;
@@ -27,34 +29,48 @@ pub struct TocEntry {
 /// 1. EPUB 3 Navigation Document (`<nav epub:type="toc">`)
 /// 2. EPUB 2 NCX (`<navMap>`)
 /// 3. Spine fallback
+///
+/// A damaged table of contents never prevents a book from opening: it is reported
+/// in `warnings` and the next source is used.
 pub fn parse_toc<R: Read + Seek>(
     container: &EpubContainer<R>,
     opf: &OpfPackage,
-) -> Result<Vec<TocEntry>, EpubError> {
+    warnings: &mut Warnings,
+) -> Vec<TocEntry> {
     // 1. EPUB 3 Nav
     if let Some(ref nav_path) = opf.nav_href {
-        if let Ok(nav_text) = container.read_utf8_lossy(nav_path) {
+        if let Ok(nav_text) = container.read_text(nav_path) {
             let entries = parse_epub3_nav(nav_path, &nav_text, opf);
             if !entries.is_empty() {
-                return Ok(entries);
+                return entries;
             }
         }
+        warnings.push("the EPUB 3 table of contents could not be used");
     }
 
     // 2. EPUB 2 NCX
     if let Some(ref ncx_id) = opf.ncx_id {
         if let Some(ncx_item) = opf.manifest.get(ncx_id) {
-            if let Ok(ncx_text) = container.read_utf8_lossy(&ncx_item.href) {
-                let entries = parse_ncx(&ncx_item.href, &ncx_text, opf)?;
-                if !entries.is_empty() {
-                    return Ok(entries);
+            let parsed = container
+                .read_text(&ncx_item.href)
+                .and_then(|text| parse_ncx(&ncx_item.href, &text, opf));
+            match parsed {
+                Ok(ncx) => {
+                    if !ncx.value.is_empty() {
+                        if ncx.repaired {
+                            warnings.push("the table of contents was damaged and repaired");
+                        }
+                        return ncx.value;
+                    }
+                    warnings.push("the table of contents is empty");
                 }
+                Err(err) => warnings.push(&format!("could not read the table of contents: {err}")),
             }
         }
     }
 
     // 3. Spine fallback
-    Ok(spine_fallback_toc(opf))
+    spine_fallback_toc(opf)
 }
 
 /// Parse an EPUB 3 Nav document (`roxmltree` fast-path with `html5ever` fallback).
@@ -307,21 +323,15 @@ pub fn parse_ncx(
     ncx_path: &str,
     ncx_xml: &str,
     opf: &OpfPackage,
-) -> Result<Vec<TocEntry>, EpubError> {
-    let doc = roxmltree::Document::parse(ncx_xml).map_err(|e| EpubError::XmlParse {
-        path: ncx_path.to_string(),
-        message: e.to_string(),
-    })?;
-
+) -> Result<Parsed<Vec<TocEntry>>, EpubError> {
     let ncx_dir = parent_dir(ncx_path);
-    let Some(nav_map) = doc
-        .descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == "navMap")
-    else {
-        return Ok(Vec::new());
-    };
-
-    Ok(parse_nav_points(nav_map, ncx_dir, opf, 0))
+    with_xml(ncx_path, ncx_xml, |doc| {
+        Ok(doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "navMap")
+            .map(|nav_map| parse_nav_points(nav_map, ncx_dir, opf, 0))
+            .unwrap_or_default())
+    })
 }
 
 fn parse_nav_points(

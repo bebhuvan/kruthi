@@ -51,6 +51,7 @@ pub fn run_inspect(args: &InspectArgs) -> Result<CmdOutcome, String> {
             "spine_count": summary.chapter_count,
             "toc_count": toc_count,
             "toc": summary.toc,
+            "warnings": summary.warnings,
         });
         println!(
             "{}",
@@ -75,6 +76,9 @@ pub fn run_inspect(args: &InspectArgs) -> Result<CmdOutcome, String> {
         println!("TOC Items:  {toc_count}");
         println!("Cover:      {}", if meta.has_cover { "yes" } else { "no" });
         println!("Open Time:  {open_ms:.3} ms");
+        for warning in &summary.warnings {
+            println!("Warning:    {warning}");
+        }
         if !summary.toc.is_empty() {
             println!("\nTable of Contents:");
             print_toc(&summary.toc, 0);
@@ -243,15 +247,7 @@ pub fn run_search(args: &SearchArgs) -> Result<CmdOutcome, String> {
         .map_err(|e| e.to_string())?;
     let book_id = summary.book_id.clone();
 
-    // If using a persistent DB and the book already has indexed words, skip re-indexing.
-    let already_indexed = args.db.is_some()
-        && engine
-            .get_book_record(&book_id)
-            .map_err(|e| e.to_string())?
-            .map(|r| r.word_count > 0)
-            .unwrap_or(false);
-
-    let (indexed, index_ms) = if already_indexed {
+    let (indexed, index_ms) = if summary.indexed {
         (false, 0.0)
     } else {
         let start = Instant::now();

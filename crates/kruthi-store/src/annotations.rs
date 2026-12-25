@@ -50,7 +50,7 @@ impl Store {
     /// Retrieve current reading progress for a book.
     pub fn get_reading_progress(&self, book_id: &str) -> Result<Option<ReadingProgress>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT book_id, chapter_index, char_offset, cfi, percentage, updated_at
+            "SELECT book_id, chapter_index, char_offset, cfi, percentage, updated_at, edition
              FROM reading_progress
              WHERE book_id = ?1",
         )?;
@@ -485,14 +485,15 @@ pub(crate) fn upsert_reading_progress_row(
 ) -> Result<()> {
     let mut stmt = tx.prepare_cached(
         "INSERT INTO reading_progress (
-            book_id, chapter_index, char_offset, cfi, percentage, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            book_id, chapter_index, char_offset, cfi, percentage, updated_at, edition
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
         ON CONFLICT(book_id) DO UPDATE SET
             chapter_index = excluded.chapter_index,
             char_offset = excluded.char_offset,
             cfi = excluded.cfi,
             percentage = excluded.percentage,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            edition = excluded.edition",
     )?;
     stmt.execute(params![
         progress.book_id,
@@ -501,6 +502,7 @@ pub(crate) fn upsert_reading_progress_row(
         progress.locator.cfi,
         progress.percentage,
         progress.updated_at,
+        progress.edition,
     ])?;
     Ok(())
 }
@@ -603,6 +605,7 @@ fn row_to_reading_progress(row: &Row<'_>) -> rusqlite::Result<ReadingProgress> {
         },
         percentage: row.get(4)?,
         updated_at: row.get(5)?,
+        edition: row.get(6)?,
     })
 }
 

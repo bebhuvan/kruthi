@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use zip::ZipArchive;
 
 use crate::error::EpubError;
+use crate::text::{decode_text, with_xml};
+use crate::warnings::Warnings;
 
 /// Cap pre-allocation from untrusted ZIP central directory size headers (16 MiB).
 const MAX_PREALLOC_BYTES: u64 = 16 * 1024 * 1024;
@@ -86,67 +88,39 @@ impl<R: Read + Seek> EpubContainer<R> {
         self.resolve_entry_index(path).is_ok()
     }
 
-    /// Validate the `mimetype` entry if present.
+    /// Report a problem with the `mimetype` entry, if there is one.
     ///
-    /// If `mimetype` exists, it must equal `"application/epub+zip"` (after UTF-8 BOM
-    /// stripping and ASCII whitespace trimming). If absent, it is tolerated so long as
-    /// `META-INF/container.xml` exists.
-    pub fn validate_mimetype(&self) -> Result<(), EpubError> {
-        let bytes = match self.read_bytes("mimetype") {
-            Ok(bytes) => bytes,
-            Err(EpubError::MissingEntry(_)) => return Ok(()),
-            Err(e) => return Err(e),
+    /// The entry only labels the file, and many readable books have it wrong, so it
+    /// never prevents opening. `META-INF/container.xml` decides whether this is an EPUB.
+    pub fn check_mimetype(&self, warnings: &mut Warnings) {
+        let found = match self.read_text("mimetype") {
+            Ok(text) => text,
+            Err(EpubError::MissingEntry(_)) => {
+                return warnings.push("the mimetype file is missing");
+            }
+            Err(err) => {
+                return warnings.push(&format!("the mimetype file is unreadable: {err}"));
+            }
         };
-        let stripped = strip_utf8_bom(&bytes);
-        let text = std::str::from_utf8(stripped).map_err(|source| EpubError::Utf8 {
-            path: "mimetype".to_string(),
-            source,
-        })?;
-        let trimmed = text.trim();
-        if trimmed != "application/epub+zip" {
-            return Err(EpubError::InvalidMimetype(trimmed.to_string()));
+        let found = found.trim();
+        if found != "application/epub+zip" {
+            warnings.push(&format!("expected mimetype 'application/epub+zip', found '{found}'"));
         }
-        Ok(())
     }
 
     /// Parse `META-INF/container.xml` and return the normalized path to the OPF package file.
-    pub fn parse_container_xml(&self) -> Result<String, EpubError> {
-        let xml = self.read_utf8("META-INF/container.xml")?;
-        let doc = roxmltree::Document::parse(&xml).map_err(|e| EpubError::XmlParse {
-            path: "META-INF/container.xml".to_string(),
-            message: e.to_string(),
-        })?;
-
-        let mut preferred: Option<&str> = None;
-        let mut fallback: Option<&str> = None;
-
-        for node in doc.descendants() {
-            if node.is_element() && node.tag_name().name() == "rootfile" {
-                let full_path = match node.attribute("full-path") {
-                    Some(p) if !p.trim().is_empty() => p.trim(),
-                    _ => continue,
-                };
-                if fallback.is_none() {
-                    fallback = Some(full_path);
-                }
-                let media_type = node.attribute("media-type");
-                let is_opf = media_type.is_none()
-                    || media_type.is_some_and(|m| m.eq_ignore_ascii_case("application/oebps-package+xml"));
-                if is_opf && preferred.is_none() {
-                    preferred = Some(full_path);
-                }
-            }
+    pub fn parse_container_xml(&self, warnings: &mut Warnings) -> Result<String, EpubError> {
+        const PATH: &str = "META-INF/container.xml";
+        let xml = self.read_text(PATH)?;
+        let parsed = with_xml(PATH, &xml, find_package_path)?;
+        if parsed.repaired {
+            warnings.push("the container file was damaged and repaired");
         }
-
-        let opf_raw = preferred
-            .or(fallback)
-            .ok_or_else(|| EpubError::InvalidOpf("no <rootfile> found in META-INF/container.xml".to_string()))?;
-
-        resolve_relative_path("", opf_raw)
+        resolve_relative_path("", &parsed.value)
     }
 
     /// Resolve a path to a ZIP entry index with exact -> case-insensitive -> percent-decoded fallback.
-    fn resolve_entry_index(&self, path: &str) -> Result<usize, EpubError> {
+    pub fn resolve_entry_index(&self, path: &str) -> Result<usize, EpubError> {
         let norm = normalize_archive_path(path)?;
         let decoded_norm = if path.contains('%') {
             let decoded = percent_decode(&norm)?;
@@ -175,6 +149,14 @@ impl<R: Read + Seek> EpubContainer<R> {
         Err(EpubError::MissingEntry(norm))
     }
 
+    /// Checksum and size of an entry from the ZIP directory, without decompressing it.
+    pub fn checksum(&self, path: &str) -> Option<(u32, u64)> {
+        let idx = self.resolve_entry_index(path).ok()?;
+        let mut archive = self.archive.lock().ok()?;
+        let entry = archive.by_index_raw(idx).ok()?;
+        Some((entry.crc32(), entry.size()))
+    }
+
     /// Decompress and return the raw bytes of an archive entry, bounded by [`MAX_ENTRY_BYTES`].
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, EpubError> {
         let idx = self.resolve_entry_index(path)?;
@@ -193,37 +175,33 @@ impl<R: Read + Seek> EpubContainer<R> {
         Ok(buf)
     }
 
-    /// Read an entry as strict UTF-8 after stripping any leading UTF-8 BOM.
-    pub fn read_utf8(&self, path: &str) -> Result<String, EpubError> {
-        let bytes = self.read_bytes(path)?;
-        let stripped = strip_utf8_bom(&bytes);
-        std::str::from_utf8(stripped)
-            .map(str::to_owned)
-            .map_err(|source| EpubError::Utf8 {
-                path: path.to_string(),
-                source,
-            })
-    }
-
-    /// Read an entry as UTF-8 (lossy fallback for stray non-UTF-8 bytes in HTML/CSS)
-    /// after stripping any leading UTF-8 BOM.
-    pub fn read_utf8_lossy(&self, path: &str) -> Result<String, EpubError> {
-        let bytes = self.read_bytes(path)?;
-        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            Ok(String::from_utf8_lossy(&bytes[3..]).into_owned())
-        } else {
-            match String::from_utf8(bytes) {
-                Ok(s) => Ok(s),
-                Err(e) => Ok(String::from_utf8_lossy(e.as_bytes()).into_owned()),
-            }
-        }
+    /// Read an entry as text in whatever encoding it uses. See [`decode_text`].
+    pub fn read_text(&self, path: &str) -> Result<String, EpubError> {
+        self.read_bytes(path).map(decode_text)
     }
 }
 
-/// Strip a leading UTF-8 BOM (`0xEF 0xBB 0xBF`) if present.
-#[inline]
-pub fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
-    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+fn find_package_path(doc: &roxmltree::Document<'_>) -> Result<String, EpubError> {
+    let mut fallback: Option<&str> = None;
+    for node in doc.descendants() {
+        if !node.is_element() || node.tag_name().name() != "rootfile" {
+            continue;
+        }
+        let full_path = match node.attribute("full-path") {
+            Some(p) if !p.trim().is_empty() => p.trim(),
+            _ => continue,
+        };
+        let is_opf = node
+            .attribute("media-type")
+            .is_none_or(|m| m.eq_ignore_ascii_case("application/oebps-package+xml"));
+        if is_opf {
+            return Ok(full_path.to_string());
+        }
+        fallback = fallback.or(Some(full_path));
+    }
+    fallback.map(str::to_string).ok_or_else(|| {
+        EpubError::InvalidOpf("no <rootfile> found in META-INF/container.xml".to_string())
+    })
 }
 
 /// Split an href into `(path_without_query, Option<fragment>)`.
