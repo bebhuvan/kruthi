@@ -1,9 +1,14 @@
-# Tests the desktop app on Windows and on a Mac, and builds the betas to download.
+# Tests the desktop app on each system, and builds the betas to download.
+#
+# Moving the tag `beta` to a commit also puts its betas on the public page:
+#   git tag -f beta && git push -f origin beta
 name: Desktop betas
 
 on:
   pull_request:
     paths: ["crates/**", "packaging/**", "Cargo.*", ".github/workflows/beta.yml"]
+  push:
+    tags: [beta]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +30,9 @@ jobs:
           - system: mac
             runner: macos-latest
             file: kruthi-beta-mac.dmg
+          - system: linux
+            runner: ubuntu-latest
+            file: kruthi-linux-x86_64.tar.gz
     name: ${{ matrix.system }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -38,6 +46,14 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable
+      - name: Get what the Linux build needs
+        if: matrix.system == 'linux'
+        run: |
+          pipx install cargo-zigbuild
+          pipx inject cargo-zigbuild ziglang
+          rustup target add x86_64-unknown-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-x11-0 imagemagick
       - name: Test
         run: cargo test --locked -p kruthi-app -p kruthi-core -p kruthi-store -p kruthi-epub -p kruthi-layout
       - name: Build
@@ -54,3 +70,27 @@ jobs:
         with:
           name: picture-${{ matrix.system }}
           path: target/window.png
+
+  publish:
+    if: github.ref == 'refs/tags/beta'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Put the betas on the public page
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'kruthi-beta-*' --dir betas
+          about=(--title "Kruthi beta" --notes-file packaging/beta.md --prerelease)
+          if gh release view beta >/dev/null 2>&1; then
+              gh release upload beta betas/*/* --clobber
+              gh release edit beta "${about[@]}"
+          else
+              gh release create beta betas/*/* --verify-tag --latest=false "${about[@]}"
+          fi

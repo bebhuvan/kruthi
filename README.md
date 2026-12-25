@@ -54,7 +54,7 @@ Drag over a passage, or press a word twice, to colour it, write a note beside it
 
 On a Mac, use Command in place of Ctrl.
 
-The Windows and Mac apps are betas: they are built and tested by `.github/workflows/beta.yml`, and are not signed by a known developer yet, so both systems warn before they open them the first time.
+The [betas](https://github.com/bebhuvan/vellum/releases/tag/beta) for Windows, Mac and Linux are built and tested by `.github/workflows/beta.yml`. Those for Windows and Mac are not signed by a known developer yet, so both systems warn before they open them the first time.
 
 To look at the screens without a window, see `crates/kruthi-app/examples/screens.rs`.
 
