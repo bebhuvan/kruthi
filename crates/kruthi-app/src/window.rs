@@ -83,7 +83,6 @@ pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
         failure: None,
     };
     events.run_app(&mut desk)?;
-    desk.app.finish();
     desk.failure.map_or(Ok(()), Err)
 }
 
@@ -98,17 +97,34 @@ fn can_drop<T>(_: &EventLoop<T>) -> bool {
     true
 }
 
-fn icon() -> Option<Icon> {
-    let picture = crate::covers::decode(include_bytes!("../assets/icon-256.png"))?.to_rgba8();
+fn icon(file: &[u8]) -> Option<Icon> {
+    let picture = crate::covers::decode(file)?.to_rgba8();
     let (width, height) = picture.dimensions();
     Icon::from_rgba(picture.into_raw(), width, height).ok()
+}
+
+/// Windows shrinks a large icon badly, so give it the ones drawn for the sizes it shows.
+#[cfg(windows)]
+fn set_icons(window: &Window) {
+    use winit::platform::windows::WindowExtWindows;
+    let nearest = |points: f64| -> &[u8] {
+        match (points * window.scale_factor()) as u32 {
+            ..24 => include_bytes!("../assets/icon-16.png"),
+            24..32 => include_bytes!("../assets/icon-24.png"),
+            32..48 => include_bytes!("../assets/icon-32.png"),
+            48..64 => include_bytes!("../assets/icon-48.png"),
+            _ => include_bytes!("../assets/icon-64.png"),
+        }
+    };
+    window.set_window_icon(icon(nearest(16.0)));
+    window.set_taskbar_icon(icon(nearest(32.0)));
 }
 
 impl Desk {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, Error> {
         let attributes = Window::default_attributes()
             .with_title("Kruthi")
-            .with_window_icon(icon())
+            .with_window_icon(icon(include_bytes!("../assets/icon-256.png")))
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(720.0, 560.0));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -118,6 +134,8 @@ impl Desk {
             attributes.with_name("kruthi", "kruthi")
         };
         let window = Rc::new(events.create_window(attributes)?);
+        #[cfg(windows)]
+        set_icons(&window);
         window.set_ime_allowed(true);
         let surface = Surface::new(&self.context, Rc::clone(&window))?;
         Ok(Shown { window, surface })
@@ -418,6 +436,11 @@ impl ApplicationHandler<Message> for Desk {
             WindowEvent::DroppedFile(path) => self.input(Input::Drop(path), events),
             _ => {}
         }
+    }
+
+    /// Also when Quit is chosen from the menu on a Mac, after which `run` never returns.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.app.finish();
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {

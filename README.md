@@ -32,9 +32,11 @@ Strict one-way DAG (`{kruthi-app, kruthi-cli} -> kruthi-core -> {kruthi-epub, kr
 cargo run --release -p kruthi-app                 # open the library
 cargo run --release -p kruthi-app -- book.epub    # and add a book to it
 packaging/linux/package.sh                        # make a folder to install from
+packaging/mac/package.sh                          # on a Mac, make a disk image
+packaging/windows/package.sh                      # on Windows, in Git Bash, make a zip file
 ```
 
-Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux (or `KRUTHI_HOME`), so a download can be deleted once it is added.
+Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux, `%LOCALAPPDATA%\Kruthi` on Windows and `~/Library/Application Support/Kruthi` on a Mac (or `KRUTHI_HOME`), so a download can be deleted once it is added.
 
 | Keys | |
 | :--- | :--- |
@@ -49,6 +51,10 @@ Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux (or 
 | Any letter in the library | Find a book |
 
 Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Notes in the library lists every mark from every book, and saves them as a text file.
+
+On a Mac, use Command in place of Ctrl.
+
+The Windows and Mac apps are betas: they are built and tested by `.github/workflows/beta.yml`, and are not signed by a known developer yet, so both systems warn before they open them the first time.
 
 To look at the screens without a window, see `crates/kruthi-app/examples/screens.rs`.
 
