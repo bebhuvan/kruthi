@@ -37,6 +37,7 @@ pub struct PaginateArgs {
     pub line_height: f32,
     pub margin: f32,
     pub page: Option<u32>,
+    pub fonts: Vec<String>,
     pub json: bool,
 }
 
@@ -207,6 +208,7 @@ fn parse_paginate(args: &[String], mut json: bool) -> Result<Command, ArgError> 
     let mut line_height = 1.5f32;
     let mut margin = 40.0f32;
     let mut page: Option<u32> = None;
+    let mut fonts = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -258,6 +260,7 @@ fn parse_paginate(args: &[String], mut json: bool) -> Result<Command, ArgError> 
                     let v = next_value(flag, inline, args, &mut i)?;
                     page = Some(parse_u32_flag(flag, v)?);
                 }
+                "--font" => fonts.push(next_value(flag, inline, args, &mut i)?.to_string()),
                 other => return Err(ArgError(format!("unknown flag for paginate: '{other}'"))),
             }
         } else {
@@ -307,6 +310,7 @@ fn parse_paginate(args: &[String], mut json: bool) -> Result<Command, ArgError> 
         line_height,
         margin,
         page,
+        fonts,
         json,
     }))
 }
@@ -550,6 +554,8 @@ pub fn help_text(topic: Option<&str>) -> &'static str {
                --font-size <f32>     Base font size in px (default: 16)\n\
                --line-height <f32>   Line-height multiplier (default: 1.5)\n\
                --margin <f32>        Uniform page margin in px (default: 40)\n\
+               --font <path>         Font to set the text with. Repeat it for more fonts, which\n\
+                                     are used for letters the ones before them lack\n\
                --page <u32>          Inspect full display list for 0-based page index\n\
                --json                Emit valid JSON to stdout\n"
         }
@@ -585,7 +591,7 @@ pub fn help_text(topic: Option<&str>) -> &'static str {
              Commands:\n\
                inspect   <epub-path> [--json]\n\
                paginate  <epub-path> [--chapter N] [--width W] [--height H] [--font-size S]\n\
-                                     [--line-height L] [--margin M] [--page P] [--json]\n\
+                                     [--line-height L] [--margin M] [--font PATH] [--page P] [--json]\n\
                links     <epub-path> [--chapter N] [--limit N] [--json]\n\
                search    <epub-path> <query> [--db PATH] [--limit N] [--json]\n\
                bench     [--chapters N] [--words-per-chapter N] [--epub PATH] [--db PATH]\n\
@@ -651,6 +657,7 @@ mod tests {
                 line_height: 1.5,
                 margin: 40.0,
                 page: None,
+                fonts: vec![],
                 json: false,
             })
         );
@@ -668,6 +675,9 @@ mod tests {
             "--margin",
             "30",
             "--page=1",
+            "--font",
+            "a.ttf",
+            "--font=b.ttf",
             "--json",
         ])
         .unwrap();
@@ -682,6 +692,7 @@ mod tests {
                 line_height: 1.6,
                 margin: 30.0,
                 page: Some(1),
+                fonts: vec!["a.ttf".to_string(), "b.ttf".to_string()],
                 json: true,
             })
         );

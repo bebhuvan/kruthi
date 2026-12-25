@@ -1,0 +1,435 @@
+//! Text set with real fonts: Tiro Kannada, and EB Garamond cut down to Latin.
+
+use kruthi_epub::{
+    Block, BlockKind, ChapterDocument, ComputedBlockStyle, ComputedInlineStyle, FontFamily,
+    FontStyle, FontWeight, Inline, TextAlign, WhiteSpace,
+};
+use kruthi_layout::{
+    layout_chapter, ChapterLayout, DisplayItem, FontError, FontId, FontSet, FontSpec,
+    PageDisplayList, ProportionalMeasurer, TextMeasurer, Viewport,
+};
+
+const TIRO: &[u8] = include_bytes!("fonts/TiroKannada-Regular.ttf");
+const GARAMOND: &[u8] = include_bytes!("fonts/EBGaramond-Latin.ttf");
+
+/// From the novel ಮಾಲತಿ (1913).
+const PROSE: &str = "ಸೊಗಸಾಗಿ ಅಲಂಕರಿಸಲ್ಪಟ್ಟಿದ್ದ ಕೊಠಡಿಯಲ್ಲಿ ವಿಧವಿಧವಾದ ದೀಪಗಳು ಉರಿಯುತ್ತ ಬೆಳಕಾಗಿದೆ. \
+ಶೋಭನೆಯು ಕಲ್ಲಿನ ಮೇಜಿನ ಬಳಿ ಇದ್ದ ಒಂದು ಸೋಫಾದಮೇಲೆ ಕುಳಿತುಕೊಂಡು ಜಪಾನ ದೇಶದ ಪಾನದಾನದಿಂದ ಚಿಗರು \
+ವೀಳ್ಯದೆಲೆಯನ್ನು ತೆಗೆದು ಗಂಡನಿಗೋಸ್ಕರ ಮಡಿಸಿಡುತ್ತಾಳೆ. ಪಾರ್ಶ್ವದಲ್ಲಿ ಮತ್ತೊಂದು ಸೋಫಾದಮೇಲೆ ರಮೇಶನು \
+ಅರ್ಧ ಶಾಯಿತನಾಗಿ ಒರಗಿಕೊಂಡು ಸಂಸ್ಕೃತದ ರತ್ನಾವಳಿ ನಾಟಕವನ್ನು ಓದುತ್ತ ಹೆಂಡತಿಗೆ ಅದರ ಅರ್ಥವನ್ನು ಹೇಳುತ್ತಾನೆ. \
+ರಮೇಶನು ವಿಲಾಯತಿಯಿಂದ ಹಿಂದಿರಿಗಿ ಬಂದವನಾದರೂ ಸಂಸ್ಕೃತಾಭ್ಯಾಸವನ್ನು ಬಿಟ್ಟಿರಲಿಲ್ಲ.";
+
+fn fonts() -> FontSet {
+    let mut fonts = FontSet::new();
+    fonts.add(GARAMOND.to_vec(), 0, FontFamily::Serif).unwrap();
+    fonts.add(TIRO.to_vec(), 0, FontFamily::Serif).unwrap();
+    fonts
+}
+
+fn spec(size: f32) -> FontSpec {
+    FontSpec::new(FontFamily::Serif, size, FontWeight::Normal, FontStyle::Normal)
+}
+
+/// A chapter of one paragraph for each list of inline texts.
+fn chapter(paragraphs: &[&[(&str, ComputedInlineStyle)]], style: ComputedBlockStyle) -> ChapterDocument {
+    let mut plain = String::new();
+    let mut blocks = Vec::new();
+    for parts in paragraphs {
+        let (char_offset, byte_offset) = (plain.chars().count(), plain.len());
+        let mut inlines = Vec::new();
+        for (text, inline_style) in *parts {
+            inlines.push(Inline::Text {
+                text: (*text).to_string(),
+                style: inline_style.clone(),
+                link: None,
+                char_offset: plain.chars().count(),
+                byte_offset: plain.len(),
+            });
+            plain.push_str(text);
+        }
+        blocks.push(Block {
+            id: None,
+            kind: BlockKind::Paragraph,
+            style: style.clone(),
+            inlines,
+            children: vec![],
+            char_offset,
+            byte_offset,
+            char_len: plain.chars().count() - char_offset,
+        });
+        plain.push('\n');
+    }
+    ChapterDocument {
+        spine_index: 0,
+        href: "c.xhtml".into(),
+        title: None,
+        blocks,
+        total_chars: plain.chars().count(),
+        plain_text: plain,
+    }
+}
+
+fn paragraph(text: &str, text_align: TextAlign) -> ChapterDocument {
+    let style = ComputedBlockStyle { text_align, ..Default::default() };
+    chapter(&[&[(text, ComputedInlineStyle::default())]], style)
+}
+
+fn viewport(width: f32) -> Viewport {
+    Viewport { width, height: 900.0, ..Viewport::default() }
+}
+
+struct Run<'a> {
+    x: f32,
+    y: f32,
+    width: f32,
+    text: &'a str,
+    start: usize,
+    end: usize,
+}
+
+fn runs(page: &PageDisplayList) -> Vec<Run<'_>> {
+    page.items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::TextRun { x, y, width, text, char_offset_start, char_offset_end, .. } => {
+                Some(Run {
+                    x: *x,
+                    y: *y,
+                    width: *width,
+                    text,
+                    start: *char_offset_start,
+                    end: *char_offset_end,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Text and right edge of each line.
+fn lines(layout: &ChapterLayout) -> Vec<(String, f32)> {
+    let mut out: Vec<(String, f32)> = Vec::new();
+    for page in &layout.pages {
+        let mut last_y = f32::NEG_INFINITY;
+        for run in runs(page) {
+            if run.y != last_y {
+                out.push((String::new(), 0.0));
+                last_y = run.y;
+            }
+            let line = out.last_mut().unwrap();
+            line.0.push_str(run.text);
+            line.1 = run.x + run.width;
+        }
+    }
+    out
+}
+
+/// The runs hold exactly the chapter's text, apart from spaces, which may be between runs.
+fn assert_text_kept(layout: &ChapterLayout, doc: &ChapterDocument) {
+    let chars: Vec<char> = doc.plain_text.chars().collect();
+    let mut at = 0;
+    for page in &layout.pages {
+        for run in runs(page) {
+            assert!(chars[at..run.start].iter().all(|c| c.is_whitespace() || *c == '\u{AD}'));
+            if run.end > run.start {
+                let source: String = chars[run.start..run.end].iter().collect();
+                assert_eq!(source, run.text);
+                at = run.end;
+            }
+        }
+    }
+    assert!(chars[at..].iter().all(|c| c.is_whitespace()));
+}
+
+#[test]
+fn kannada_letters_join() {
+    let fonts = fonts();
+    let glyphs = |text: &str| fonts.shape_word(text, &spec(16.0)).unwrap().glyphs.len();
+    // ಕ್ಷ is three characters and one glyph. ಸ್ತ್ರೀ is six characters and three.
+    assert_eq!(glyphs("ಕ್ಷ"), 1);
+    assert_eq!(glyphs("ಸ್ತ್ರೀ"), 3);
+    // A zero-width non-joiner keeps the letters apart, and draws nothing itself.
+    assert_eq!(glyphs("ಕ್\u{200C}ಷ"), 2);
+
+    // The reph of ರ್ಕ is written after the letter that follows it.
+    let reph = fonts.shape_word("ರ್ಕ", &spec(16.0)).unwrap();
+    let ka = fonts.shape_word("ಕ", &spec(16.0)).unwrap();
+    assert_eq!(reph.glyphs[0].glyph_id, ka.glyphs[0].glyph_id);
+
+    // Every character of the sample exists in the fonts.
+    for word in PROSE.split(' ') {
+        let shaped = fonts.shape_word(word, &spec(16.0)).unwrap();
+        assert!(shaped.glyphs.iter().all(|g| g.glyph_id != 0), "{word}");
+    }
+}
+
+#[test]
+fn carets_cover_whole_syllables() {
+    let fonts = fonts();
+    let starts = |text: &str| -> Vec<usize> {
+        let word = fonts.shape_word(text, &spec(16.0)).unwrap();
+        let mut at = 0.0;
+        for caret in &word.carets {
+            assert!((caret.x0 - at).abs() < 1e-4, "{text}: gap in {:?}", word.carets);
+            at = caret.x1;
+        }
+        assert!((at - word.width).abs() < 1e-4);
+        word.carets.iter().map(|c| c.byte as usize).collect()
+    };
+    assert_eq!(starts("ಸ್ತ್ರೀ"), [0]);
+    assert_eq!(starts("ಕನ್ನಡ"), [0, 3, 12]);
+    // Kerning and ligatures still leave each Latin letter selectable.
+    assert_eq!(starts("office"), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(starts("a\u{AD}b"), [0, 1, 3]);
+    assert_eq!(starts(""), [0; 0]);
+}
+
+#[test]
+fn each_script_uses_its_font() {
+    let fonts = fonts();
+    let used = |text: &str| -> Vec<FontId> {
+        let mut ids: Vec<_> =
+            fonts.shape_word(text, &spec(16.0)).unwrap().glyphs.iter().map(|g| g.font).collect();
+        ids.dedup();
+        ids
+    };
+    let latin = used("hello")[0];
+    let kannada = used("ಕನ್ನಡ")[0];
+    assert_ne!(latin, kannada);
+    assert_eq!(fonts.face(latin).unwrap().file, 0);
+    assert_eq!(fonts.face(kannada).unwrap().file, 1);
+    assert_eq!(used("helloಕನ್ನಡ"), [latin, kannada]);
+    // Punctuation matches the letters it stands next to.
+    assert_eq!(used("“ಕನ್ನಡ,”"), [kannada]);
+    assert_eq!(used("“hello,”"), [latin]);
+
+    // Bold comes from the variable font's weight axis.
+    let bold = FontSpec { weight: FontWeight::Bold, ..spec(16.0) };
+    let id = fonts.shape_word("hello", &bold).unwrap().glyphs[0].font;
+    assert_eq!(fonts.face(id).unwrap().weight_axis, Some(700.0));
+    assert!(fonts.measure_str("hello", &bold) > fonts.measure_str("hello", &spec(16.0)));
+}
+
+#[test]
+fn fonts_can_be_asked_for_by_name() {
+    let fonts = fonts();
+    let width = |family: &str| {
+        let font = FontSpec { family: FontFamily::Custom(family.into()), ..spec(16.0) };
+        fonts.measure_str("hello", &font)
+    };
+    assert_eq!(width("No Such Font"), fonts.measure_str("hello", &spec(16.0)));
+    assert_ne!(width("tiro kannada"), width("No Such Font"));
+}
+
+#[test]
+fn bad_fonts_are_refused_and_an_empty_set_still_works() {
+    let mut fonts = FontSet::new();
+    for data in [vec![], b"not a font".to_vec(), TIRO[..200].to_vec()] {
+        assert_eq!(fonts.add(data, 0, FontFamily::Serif), Err(FontError::NotAFont));
+    }
+    assert_eq!(fonts.add(TIRO.to_vec(), 7, FontFamily::Serif), Err(FontError::NotAFont));
+    let doc = paragraph(PROSE, TextAlign::Left);
+    let empty = layout_chapter(&doc, &viewport(400.0), &fonts);
+    assert_eq!(empty, layout_chapter(&doc, &viewport(400.0), &ProportionalMeasurer));
+    assert!(empty.pages[0].glyph_runs(&fonts).is_empty());
+}
+
+#[test]
+fn kannada_prose_fits_and_divides_between_syllables() {
+    let fonts = fonts();
+    let mut divided = 0;
+    for width in [200.0, 240.0, 300.0, 360.0, 420.0, 600.0] {
+        for align in [TextAlign::Left, TextAlign::Justify] {
+            let doc = paragraph(PROSE, align);
+            let layout = layout_chapter(&doc, &viewport(width), &fonts);
+            assert_text_kept(&layout, &doc);
+            let lines = lines(&layout);
+            for (i, (text, right)) in lines.iter().enumerate() {
+                assert!(*right <= width - 40.0 + 0.05, "{width}: {text} ends at {right}");
+                if align == TextAlign::Justify && i + 1 < lines.len() && text.contains(' ') {
+                    assert!(*right > width - 40.05, "{width}: {text} ends at {right}");
+                }
+                // No line starts with a sign that belongs to the letter before it.
+                let first = text.chars().next().unwrap() as u32;
+                assert!((0x0C85..=0x0CB9).contains(&first), "{text}");
+                divided += usize::from(text.ends_with('-'));
+            }
+        }
+    }
+    assert!(divided > 10, "only {divided} words divided");
+}
+
+#[test]
+fn justified_lines_reach_the_margin_without_fonts_too() {
+    let text = "The unquestionably straightforward characterization of extraordinary \
+        circumstances notwithstanding, it nevertheless remained uncomfortable throughout.";
+    let doc = paragraph(text, TextAlign::Justify);
+    for width in [220.0, 260.0, 300.0] {
+        let layout = layout_chapter(&doc, &viewport(width), &ProportionalMeasurer);
+        let page = &layout.pages[0];
+        let mut by_line: Vec<Vec<Run>> = Vec::new();
+        for run in runs(page) {
+            match by_line.last_mut() {
+                Some(line) if line[0].y == run.y => line.push(run),
+                _ => by_line.push(vec![run]),
+            }
+        }
+        by_line.pop();
+        for line in by_line.iter().filter(|l| l.len() > 1) {
+            let last = line.last().unwrap();
+            assert!((last.x + last.width - (width - 40.0)).abs() < 0.05, "{width}: {}", last.text);
+        }
+    }
+}
+
+#[test]
+fn publisher_hyphens_win_and_headings_are_not_divided() {
+    let fonts = fonts();
+    let word = "ಸಂಸ್ಕೃತಾಭ್ಯಾಸವನ್ನು";
+    let hyphenated = word.replace("ವನ್ನು", "\u{AD}ವನ್ನು");
+    let widest = fonts.measure_str("ಸಂಸ್ಕೃತಾಭ್ಯಾಸ-", &spec(16.0)) + 82.0;
+    let doc = paragraph(&hyphenated, TextAlign::Left);
+    let layout = layout_chapter(&doc, &viewport(widest), &fonts);
+    let texts: Vec<String> = lines(&layout).into_iter().map(|l| l.0).collect();
+    assert_eq!(texts, ["ಸಂಸ್ಕೃತಾಭ್ಯಾಸ-", "ವನ್ನು"]);
+
+    // On one line, the unused hyphen does not split the word or show.
+    let layout = layout_chapter(&doc, &viewport(600.0), &fonts);
+    let whole = runs(&layout.pages[0]);
+    assert_eq!(whole.len(), 1);
+    assert!((whole[0].width - fonts.measure_str(word, &spec(16.0))).abs() < 0.01);
+
+    let mut doc = paragraph(&format!("{word} {word}"), TextAlign::Left);
+    doc.blocks[0].kind = BlockKind::Heading { level: 1 };
+    let layout = layout_chapter(&doc, &viewport(250.0), &fonts);
+    assert_eq!(lines(&layout).iter().map(|l| l.0.trim_end()).collect::<Vec<_>>(), [word, word]);
+}
+
+#[test]
+fn taps_find_the_syllable_that_is_drawn_there() {
+    let fonts = fonts();
+    for align in [TextAlign::Left, TextAlign::Justify] {
+        let doc = paragraph(PROSE, align);
+        let layout = layout_chapter(&doc, &viewport(330.0), &fonts);
+        let page = &layout.pages[0];
+        let chars: Vec<char> = doc.plain_text.chars().collect();
+        let mut tapped = 0;
+        for offset in 0..chars.len() - 1 {
+            for rect in page.selection_rects(offset, offset + 1, &fonts) {
+                let (x, y) = (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+                let hit = page.hit_test(x, y, &fonts).unwrap();
+                // The tap gives the start of the syllable, whose highlight is the same.
+                assert!(hit.char_offset <= offset);
+                assert_eq!(page.selection_rects(hit.char_offset, offset + 1, &fonts), [rect]);
+                assert!(!chars[hit.char_offset..offset].contains(&' '));
+                let byte: usize = chars[..hit.char_offset].iter().map(|c| c.len_utf8()).sum();
+                assert_eq!(hit.byte_offset, byte);
+                tapped += 1;
+            }
+        }
+        assert!(tapped > 300, "{tapped}");
+    }
+}
+
+#[test]
+fn glyphs_are_drawn_where_the_text_is() {
+    let fonts = fonts();
+    for align in [TextAlign::Left, TextAlign::Justify] {
+        let doc = paragraph(PROSE, align);
+        let layout = layout_chapter(&doc, &viewport(330.0), &fonts);
+        let page = &layout.pages[0];
+        let glyph_runs = page.glyph_runs(&fonts);
+        let mut drawn = vec![false; page.items.len()];
+        for run in &glyph_runs {
+            drawn[run.item_index as usize] = true;
+            let DisplayItem::TextRun { x, y, baseline, width, height, .. } =
+                &page.items[run.item_index as usize]
+            else {
+                panic!("glyphs for something that is not text");
+            };
+            for glyph in &run.glyphs {
+                assert!(glyph.x >= *x - 8.0 && glyph.x <= x + width + 0.1);
+                assert!((glyph.y - baseline).abs() < 16.0);
+                assert!(glyph.y > *y && glyph.y < y + height);
+            }
+        }
+        assert!(drawn.iter().all(|&d| d));
+    }
+}
+
+#[test]
+fn a_word_in_two_styles_keeps_its_place() {
+    let fonts = fonts();
+    let plain = ComputedInlineStyle::default();
+    let underlined = ComputedInlineStyle { underline: true, ..plain.clone() };
+    let doc = chapter(
+        &[&[("ಅಂತ", plain.clone()), ("ರ್ಧಾನ", underlined), ("ವಾಗಿ ಹೋಯಿತು", plain)]],
+        ComputedBlockStyle::default(),
+    );
+    let layout = layout_chapter(&doc, &viewport(600.0), &fonts);
+    assert_text_kept(&layout, &doc);
+    let runs = runs(&layout.pages[0]);
+    assert_eq!(runs.len(), 3);
+    for pair in runs.windows(2) {
+        assert!((pair[0].x + pair[0].width - pair[1].x).abs() < 0.01);
+    }
+}
+
+#[test]
+fn kannada_lines_are_as_tall_as_the_font_asks() {
+    let fonts = fonts();
+    let height = |text: &str, line_height: f32| {
+        let doc = paragraph(text, TextAlign::Left);
+        let view = Viewport { line_height, ..viewport(300.0) };
+        let layout = layout_chapter(&doc, &view, &fonts);
+        let runs = runs(&layout.pages[0]);
+        runs.iter().map(|r| r.y).find(|y| *y > runs[0].y).unwrap() - runs[0].y
+    };
+    let latin = "An ordinary sentence in English that is long enough for two lines or more.";
+    assert!((height(latin, 1.45) - 16.0 * 1.45).abs() < 0.01);
+    // Tiro Kannada recommends 1.794.
+    assert!((height(PROSE, 1.45) - 16.0 * 1.794).abs() < 0.01);
+    // The reader's setting still counts.
+    assert!(height(PROSE, 1.2) < height(PROSE, 1.45));
+    assert!(height(PROSE, 1.8) > height(PROSE, 1.45));
+}
+
+#[test]
+fn hostile_text_is_handled() {
+    let fonts = fonts();
+    let long = "ಕ್".repeat(3_000);
+    let marks = format!("ಕ{}", "\u{0CBF}".repeat(3_000));
+    let texts = [
+        long.as_str(),
+        marks.as_str(),
+        "\u{0CCD}\u{0CCD}\u{200D}\u{200C}",
+        "\u{AD}\u{AD} \u{AD}",
+        "-\u{301}-\u{301}-",
+        "か\u{3099}か\u{3099}か\u{3099}",
+        "שלום עולם ಕನ್ನಡשלום",
+        "\u{E000}\u{10FFFF}😀👩‍👩‍👧",
+        "a\u{A0}b\u{200B}c\u{2028}d",
+    ];
+    let whitespaces = [WhiteSpace::Normal, WhiteSpace::Pre, WhiteSpace::PreWrap, WhiteSpace::NoWrap];
+    for text in texts {
+        for white_space in whitespaces {
+            for width in [81.0, 120.0, 400.0] {
+                let style = ComputedBlockStyle {
+                    white_space,
+                    text_align: TextAlign::Justify,
+                    ..Default::default()
+                };
+                let doc = chapter(&[&[(text, ComputedInlineStyle::default())]], style);
+                let layout = layout_chapter(&doc, &viewport(width), &fonts);
+                for page in &layout.pages {
+                    page.glyph_runs(&fonts);
+                    page.selection_rects(1, 3, &fonts);
+                    for run in runs(page) {
+                        assert!(run.x.is_finite() && run.width.is_finite());
+                        page.hit_test(run.x + run.width * 0.7, run.y + 1.0, &fonts);
+                    }
+                }
+            }
+        }
+    }
+}

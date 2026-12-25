@@ -6,7 +6,9 @@
 
 use kruthi_epub::{ComputedBlockStyle, Inline, TextAlign, WhiteSpace};
 
+use crate::akshara::aksharas;
 use crate::metrics::{is_wide_char, FontMetrics, FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
+use crate::shaped_tokens::ShapedTokenizer;
 
 /// Infinite penalty constant (TeX `\infty = 10000`).
 pub const INF_PENALTY: f32 = 10_000.0;
@@ -35,6 +37,9 @@ pub struct KnuthPlassConfig {
     pub soft_hyphen_penalty: f32,
     /// Penalty for breaking after an explicit hyphen `-`, en-dash `–`, or em-dash `—` (default `50.0`).
     pub explicit_hyphen_penalty: f32,
+    /// Divide long Kannada words between syllables (default `true`). Needs a measurer with
+    /// real fonts. A divided word counts as broken at a soft hyphen.
+    pub hyphenate: bool,
 }
 
 impl Default for KnuthPlassConfig {
@@ -47,6 +52,7 @@ impl Default for KnuthPlassConfig {
             fitness_demerits: 3000.0,
             soft_hyphen_penalty: 50.0,
             explicit_hyphen_penalty: 50.0,
+            hyphenate: true,
         }
     }
 }
@@ -392,6 +398,27 @@ fn tokenize_inlines_inner(
                 };
                 // Ragged lines are drawn with ordinary spaces, so they must fit without shrinking.
                 let space_shrink = if ragged { 0.0 } else { space_w / 3.0 };
+
+                if measurer.shapes() {
+                    ShapedTokenizer {
+                        text,
+                        inline_idx,
+                        font,
+                        font_metrics: fm,
+                        space_stretch,
+                        space_shrink,
+                        white_space,
+                        max_box_width,
+                        measurer,
+                        config,
+                        out: &mut *out_items,
+                        unbroken_width: &mut unbroken_width,
+                        space_after: None,
+                    }
+                    .run(*char_offset);
+                    has_any_content = true;
+                    continue;
+                }
 
                 match white_space {
                     WhiteSpace::Pre => {
@@ -1143,7 +1170,7 @@ fn push_measured_box_or_split(
     );
 }
 
-/// Push a text slice as a `KpItem::Box`, splitting at character boundaries via `fit_prefix`
+/// Push a text slice as a `KpItem::Box`, splitting between aksharas via `fit_prefix`
 /// if it exceeds `max_box_width` (or inserting an emergency break if an adjacent run overflows).
 #[allow(clippy::too_many_arguments)]
 fn push_box_or_split(
@@ -1227,7 +1254,13 @@ fn push_box_or_split(
             let ch = rem.chars().next().unwrap();
             (ch.len_utf8(), 1, measurer.measure_char(ch, font))
         } else {
-            (fit_bytes, fit_chars, fit_w)
+            match akshara_cut(rem, fit_bytes) {
+                Some(cut) => {
+                    let part = &rem[..cut];
+                    (cut, part.chars().count(), measurer.measure_str(part, font))
+                }
+                None => (fit_bytes, fit_chars, fit_w),
+            }
         };
         out_items.push(KpItem::Box {
             width: step_w,
@@ -1244,6 +1277,15 @@ fn push_box_or_split(
         cur_char += step_chars;
         *unbroken_width = step_w;
     }
+}
+
+/// If cutting `text` at `fit` bytes would divide an akshara, the start of that akshara.
+fn akshara_cut(text: &str, fit: usize) -> Option<usize> {
+    if fit >= text.len() || text.is_ascii() {
+        return None;
+    }
+    let before = aksharas(text).map(|(b, _)| b).take_while(|&b| b <= fit).last();
+    before.filter(|&b| b > 0 && b < fit)
 }
 
 /// Break a pre-tokenized [`KpItem`] slice using tiered Knuth-Plass DP:

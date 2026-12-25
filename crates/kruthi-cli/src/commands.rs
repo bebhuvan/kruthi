@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use serde_json::json;
 use kruthi_core::{
-    write_stress_epub, DisplayItemDto, EpubVersion, PageProgressionDirection, StressConfig,
+    write_stress_epub, DisplayItemDto, EpubVersion, FontFamily, FontSet, PageProgressionDirection,
+    StressConfig,
     LinkTargetDto, TocEntryDto, KruthiEngine, Viewport, STRESS_SENTINELS,
 };
 
@@ -91,6 +92,16 @@ pub fn run_inspect(args: &InspectArgs) -> Result<CmdOutcome, String> {
 
 pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
     let mut engine = KruthiEngine::open_in_memory().map_err(|e| e.to_string())?;
+    if !args.fonts.is_empty() {
+        let mut fonts = FontSet::new();
+        for path in &args.fonts {
+            let data = std::fs::read(path).map_err(|e| format!("cannot read font {path}: {e}"))?;
+            fonts
+                .add(data, 0, FontFamily::Serif)
+                .map_err(|e| format!("cannot use font {path}: {e}"))?;
+        }
+        engine = engine.with_fonts(fonts);
+    }
     let summary = engine
         .open_book(&args.epub_path)
         .map_err(|e| e.to_string())?;
@@ -136,6 +147,15 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
         None
     };
 
+    let glyph_runs = match args.page {
+        Some(page) if !args.fonts.is_empty() => Some(
+            engine
+                .page_glyphs(&summary.book_id, args.chapter, page, viewport)
+                .map_err(|e| e.to_string())?,
+        ),
+        _ => None,
+    };
+
     if args.json {
         let pages_json: Vec<serde_json::Value> = layout
             .pages
@@ -151,7 +171,7 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
                 })
             })
             .collect();
-        let out = json!({
+        let mut out = json!({
             "path": args.epub_path,
             "chapter": layout.chapter_index,
             "chapter_title": layout.chapter_title,
@@ -166,6 +186,9 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
             "pages": pages_json,
             "selected_page": selected_page,
         });
+        if let Some(runs) = glyph_runs {
+            out["glyph_runs"] = json!(runs);
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?

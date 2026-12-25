@@ -19,7 +19,7 @@ Strict one-way DAG (`kruthi-cli -> kruthi-core -> {kruthi-epub, kruthi-layout, k
 | Crate | Role |
 | :--- | :--- |
 | `kruthi-epub` | Lazy EPUB 2 & 3 reader (`META-INF/container.xml`, OPF, NCX/Nav TOC), HTML5 `ArenaSink` -> Document IR, book CSS cascade, synthetic stress-EPUB generator |
-| `kruthi-layout` | Pluggable `TextMeasurer`, Knuth-Plass optimal line breaking, widow/orphan & heading `keep-with-next` pagination, renderer-agnostic Display List + hit-testing, resilient 4-tier `Locator` / `HighlightAnchor` |
+| `kruthi-layout` | Text shaping with real fonts (`FontSet`), Kannada syllables and hyphenation, Knuth-Plass optimal line breaking, widow/orphan & heading `keep-with-next` pagination, renderer-agnostic Display List + hit-testing, resilient 4-tier `Locator` / `HighlightAnchor` |
 | `kruthi-store` | SQLite + external-content FTS5 (~750-word chunks, BM25 snippets), library catalog, reading progress, highlights/notes CRUD, append-only HLC sync op-log |
 | `kruthi-ai` | Multi-provider streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic `/models` discovery + arbitrary custom model IDs, fail-closed spoiler-free context builder |
 | `kruthi-core` | Unified `Send`, FFI-ready `KruthiEngine` facade with bounded chapter display-list LRU cache (`1..=6` chapters) and streaming chapter-by-chapter FTS5 indexing |
@@ -50,6 +50,9 @@ cargo build --release -p kruthi-cli
 # List the links in a chapter, where they lead, and the text of footnotes
 ./target/release/kruthi-cli links book.epub --chapter 0 --json
 
+# Set the text with real fonts, tried in order for each letter. `--page` then also lists the glyphs
+./target/release/kruthi-cli paginate book.epub --font EBGaramond.ttf --font TiroKannada-Regular.ttf --page 0 --json
+
 # Index & search an EPUB (optionally reusing a persistent SQLite database)
 ./target/release/kruthi-cli search book.epub "search query" --db library.sqlite --limit 20 --json
 
@@ -70,6 +73,8 @@ Measured via `./target/release/kruthi-cli bench --chapters 100 --words-per-chapt
 | Full-text search across 1M-word book | `< 5.0 ms` | **0.376 ms** | PASS |
 | Cached page turn / display-list lookup | `< 1.0 ms` | **0.015 ms** | PASS |
 | Steady-state core memory (Linux `VmRSS`) | `< 40.0 MB` | **16.863 MB** | PASS |
+
+These use estimated letter widths. With real fonts, laying out 10,000 words took about 6 ms in English and 40 ms in Kannada the first time, and 3 ms and 10 ms once the words are known.
 
 ## Documentation
 
