@@ -642,11 +642,15 @@ impl KruthiEngine {
         viewport: &Viewport,
     ) -> Result<PlaceDto, KruthiError> {
         let chapter_index = usize_to_u32(place.spine_index);
-        let cached = self.get_or_layout_chapter(book_id, chapter_index, viewport)?;
-        let page_index = match place.content {
-            PlaceContent::ChapterStart => Some(0),
-            PlaceContent::Text => cached.layout.page_for_char_offset(place.char_offset),
-            PlaceContent::Image(index) => cached.layout.page_for_image(place.char_offset, index),
+        let page_index = if place.content == PlaceContent::ChapterStart {
+            // The chapter need not be laid out before the reader goes there.
+            Some(0)
+        } else {
+            let cached = self.get_or_layout_chapter(book_id, chapter_index, viewport)?;
+            match place.content {
+                PlaceContent::Image(skip) => cached.layout.page_for_image(place.char_offset, skip),
+                _ => cached.layout.page_for_char_offset(place.char_offset),
+            }
         };
         Ok(PlaceDto {
             chapter_index,

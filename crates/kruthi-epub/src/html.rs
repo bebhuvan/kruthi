@@ -61,8 +61,8 @@ enum Wanted {
 pub(crate) struct Tracker {
     wanted: Wanted,
     found: Option<Content>,
-    /// Images since the last text.
-    images: usize,
+    /// Where the last image was, and how many there have been at that offset.
+    images: (usize, usize),
 }
 
 /// A piece of a chapter's visible content.
@@ -83,6 +83,10 @@ impl Tracker {
             reached |= node == target;
             is_wanted[node] = reached;
         }
+        // A drawing is visited as a whole.
+        for node in arena.ancestors(target) {
+            is_wanted[node] |= arena.element(node).is_some_and(|el| el.tag() == "svg");
+        }
         Self {
             wanted: Wanted::ContentOf(is_wanted),
             ..Self::default()
@@ -101,18 +105,19 @@ impl Tracker {
     }
 
     /// Note that a node added these characters, or an image if there are none.
-    fn visit(&mut self, node: NodeId, chars: Range<usize>, has_leading_space: bool) {
+    fn visit(&mut self, node: NodeId, chars: Range<usize>, starts_with_space: bool) {
         if self.found.is_some() {
             return;
         }
         let kind = if chars.is_empty() {
-            self.images += 1;
-            PlaceContent::Image(self.images - 1)
+            let (offset, count) = self.images;
+            let earlier = if offset == chars.start { count } else { 0 };
+            self.images = (chars.start, earlier + 1);
+            PlaceContent::Image(earlier)
         } else {
-            self.images = 0;
             PlaceContent::Text
         };
-        let content_start = chars.start + usize::from(has_leading_space);
+        let content_start = chars.start + usize::from(starts_with_space);
         let is_match = match &self.wanted {
             Wanted::Nothing => false,
             Wanted::ContentOf(is_wanted) => {
@@ -1199,7 +1204,8 @@ impl<'a> ExtractCtx<'a> {
                         state.pending_space = false;
                         state.at_block_start = true;
                         let (char_offset, byte_offset) = self.builder.push_str("\n");
-                        self.tracker.visit(node_id, char_offset..char_offset + 1, false);
+                        // A place named just before a break is on the next line.
+                        self.tracker.visit(node_id, char_offset..char_offset + 1, true);
                         out_inlines.push(Inline::LineBreak {
                             char_offset,
                             byte_offset,

@@ -70,7 +70,7 @@ pub trait BookSource: Send {
     ) -> Result<Place, EpubError> {
         Ok(Place {
             spine_index,
-            is_exact: fragment.is_none(),
+            is_exact: fragment.is_none_or(str::is_empty),
             ..Place::default()
         })
     }

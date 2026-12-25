@@ -68,6 +68,18 @@ fn cli_inspect_paginate_search_and_bench_json_roundtrip() {
     assert_eq!(target["note"]["label"], "1");
     assert_eq!(target["note"]["text"], "Footnote text for reference one.");
 
+    let out = Command::new(cli_bin())
+        .args(["links", epub_str])
+        .output()
+        .expect("run links");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("note 1: Footnote text for reference one."), "{text}");
+    let out = Command::new(cli_bin())
+        .args(["links", epub_str, "--limit", "0"])
+        .output()
+        .expect("run links");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No links"));
+
     // 1. inspect --json (must be byte-for-byte deterministic)
     let out = Command::new(cli_bin())
         .args(["inspect", epub_str, "--json"])
