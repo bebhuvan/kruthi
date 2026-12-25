@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/vellum-epub",
-    "crates/vellum-layout",
-    "crates/vellum-store",
-    "crates/vellum-ai",
-    "crates/vellum-core",
-    "crates/vellum-cli",
+    "crates/kruthi-epub",
+    "crates/kruthi-layout",
+    "crates/kruthi-store",
+    "crates/kruthi-ai",
+    "crates/kruthi-core",
+    "crates/kruthi-cli",
 ]
 
 [workspace.package]
@@ -17,13 +17,13 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Internal workspace crates
-vellum-epub = { path = "crates/vellum-epub" }
-vellum-layout = { path = "crates/vellum-layout" }
-vellum-store = { path = "crates/vellum-store" }
-vellum-ai = { path = "crates/vellum-ai" }
-vellum-core = { path = "crates/vellum-core" }
+kruthi-epub = { path = "crates/kruthi-epub" }
+kruthi-layout = { path = "crates/kruthi-layout" }
+kruthi-store = { path = "crates/kruthi-store" }
+kruthi-ai = { path = "crates/kruthi-ai" }
+kruthi-core = { path = "crates/kruthi-core" }
 
-# M1: vellum-epub
+# M1: kruthi-epub
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
 html5ever = "0.40"
@@ -34,11 +34,11 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 
-# M3: vellum-store
+# M3: kruthi-store
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 uuid = { version = "1.30", features = ["v7"] }
 
-# M4: vellum-ai
+# M4: kruthi-ai
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }
 
 [profile.release]

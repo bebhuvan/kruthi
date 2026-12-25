@@ -1,0 +1,15 @@
+[package]
+name = "kruthi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kruthi-epub.workspace = true
+kruthi-layout.workspace = true
+kruthi-store.workspace = true
+kruthi-ai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

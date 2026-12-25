@@ -1,7 +1,7 @@
-"""Zero-binary self-test suite for the Vellum E2E harness and fixture generators.
+"""Zero-binary self-test suite for the Kruthi E2E harness and fixture generators.
 
 Invoked via `python3 e2e/run_e2e.py --self-test [--json]`. Runs completely
-offline without requiring `vellum-cli` or `cargo`.
+offline without requiring `kruthi-cli` or `cargo`.
 """
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def _validate_valid_epub(spec: FixtureSpec) -> None:
 
 
 def _st_valid_fixtures() -> None:
-    with tempfile.TemporaryDirectory(prefix="vellum_selftest_valid_") as td:
+    with tempfile.TemporaryDirectory(prefix="kruthi_selftest_valid_") as td:
         root = Path(td)
         generators = [
             make_valid_epub2,
@@ -165,7 +165,7 @@ def _st_valid_fixtures() -> None:
 
 
 def _st_fixture_determinism() -> None:
-    with tempfile.TemporaryDirectory(prefix="vellum_selftest_det_") as td:
+    with tempfile.TemporaryDirectory(prefix="kruthi_selftest_det_") as td:
         d1 = Path(td) / "run1"
         d2 = Path(td) / "run2"
         d1.mkdir()
@@ -177,7 +177,7 @@ def _st_fixture_determinism() -> None:
 
 
 def _st_malformed_and_edge_fixtures() -> None:
-    with tempfile.TemporaryDirectory(prefix="vellum_selftest_bad_") as td:
+    with tempfile.TemporaryDirectory(prefix="kruthi_selftest_bad_") as td:
         root = Path(td)
 
         # corrupt_truncated must fail zipfile
@@ -267,7 +267,7 @@ def _st_temp_dir_isolation_and_cleanup() -> None:
 
 
 def _st_subprocess_codes_encoding_and_timeout() -> None:
-    with tempfile.TemporaryDirectory(prefix="vellum_selftest_proc_") as td:
+    with tempfile.TemporaryDirectory(prefix="kruthi_selftest_proc_") as td:
         cwd = Path(td)
         # Exit codes 0, 1, 2, 3
         for code in (0, 1, 2, 3):
@@ -304,7 +304,7 @@ def _st_subprocess_codes_encoding_and_timeout() -> None:
 
 
 def _st_assertion_helpers() -> None:
-    ok_res = CommandResult(["vellum-cli"], 0, '{"page_count": 7, "pages": [{"runs": ["hi"]}]}', "", 1.0)
+    ok_res = CommandResult(["kruthi-cli"], 0, '{"page_count": 7, "pages": [{"runs": ["hi"]}]}', "", 1.0)
     assert_exit_code(ok_res, 0)
     assert_no_panic(ok_res)
     parsed = parse_json_stdout(ok_res)
@@ -314,7 +314,7 @@ def _st_assertion_helpers() -> None:
 
     # parse_json_stdout must reject non-RFC-8259 constants (NaN, Infinity, -Infinity)
     for bad_json in ('{"open_ms": NaN}', '{"open_ms": Infinity}', '{"open_ms": -Infinity}'):
-        bad_res = CommandResult(["vellum-cli"], 0, bad_json, "", 1.0)
+        bad_res = CommandResult(["kruthi-cli"], 0, bad_json, "", 1.0)
         try:
             parse_json_stdout(bad_res)
             raise AssertionError(f"Expected parse_json_stdout to reject {bad_json}")
@@ -446,7 +446,7 @@ def _st_assertion_helpers() -> None:
         assert "No recognized performance metrics" in str(exc)
 
     # Panic detection
-    panic_res = CommandResult(["vellum-cli"], 101, "", "thread 'main' panicked at foo", 1.0)
+    panic_res = CommandResult(["kruthi-cli"], 101, "", "thread 'main' panicked at foo", 1.0)
     try:
         assert_no_panic(panic_res)
         raise AssertionError("Expected assert_no_panic to catch exit code 101")

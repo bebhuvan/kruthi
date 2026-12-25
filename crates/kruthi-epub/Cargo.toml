@@ -1,0 +1,17 @@
+[package]
+name = "kruthi-epub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+zip.workspace = true
+roxmltree.workspace = true
+html5ever.workspace = true
+cssparser.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

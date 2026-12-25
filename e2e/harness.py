@@ -140,7 +140,7 @@ class CargoRunner:
         argv = [cargo, "build"]
         if release:
             argv.append("--release")
-        argv.extend(["--bin", "vellum-cli"])
+        argv.extend(["--bin", "kruthi-cli"])
         return run_subprocess(argv, cwd=self.repo_root, timeout=timeout)
 
     def test_workspace(self, *, timeout: float = 300.0) -> CommandResult:
@@ -168,26 +168,26 @@ def discover_binary(
     build: bool = False,
     build_timeout: float = 300.0,
 ) -> tuple[Path, str]:
-    """Discover `vellum-cli` binary and return (path, profile).
+    """Discover `kruthi-cli` binary and return (path, profile).
 
     Precedence:
       1. --bin <path>
-      2. VELLUM_CLI_BIN environment variable
-      3. If --release: target/release/vellum-cli only (optionally built with --build)
-      4. Otherwise: newest of target/release/vellum-cli and target/debug/vellum-cli
+      2. KRUTHI_CLI_BIN environment variable
+      3. If --release: target/release/kruthi-cli only (optionally built with --build)
+      4. Otherwise: newest of target/release/kruthi-cli and target/debug/kruthi-cli
          (optionally built with --build if missing)
     """
     if explicit_bin is not None:
         p = _validate_executable(Path(explicit_bin), "--bin")
         return p, _infer_profile(p)
 
-    env_bin = os.environ.get("VELLUM_CLI_BIN", "").strip()
+    env_bin = os.environ.get("KRUTHI_CLI_BIN", "").strip()
     if env_bin:
-        p = _validate_executable(Path(env_bin), "VELLUM_CLI_BIN")
+        p = _validate_executable(Path(env_bin), "KRUTHI_CLI_BIN")
         return p, _infer_profile(p)
 
-    release_bin = repo_root / "target" / "release" / "vellum-cli"
-    debug_bin = repo_root / "target" / "debug" / "vellum-cli"
+    release_bin = repo_root / "target" / "release" / "kruthi-cli"
+    debug_bin = repo_root / "target" / "debug" / "kruthi-cli"
 
     if release:
         if build or not release_bin.is_file():
@@ -195,24 +195,24 @@ def discover_binary(
                 res = CargoRunner(repo_root).build_cli(release=True, timeout=build_timeout)
                 if res.returncode != 0 or res.timed_out:
                     raise HarnessSetupError(
-                        f"`cargo build --release --bin vellum-cli` failed (rc={res.returncode}):\n"
+                        f"`cargo build --release --bin kruthi-cli` failed (rc={res.returncode}):\n"
                         f"{res.stderr[-1000:]}"
                     )
             else:
                 raise HarnessSetupError(
                     f"Release binary not found at {release_bin}. "
-                    "Run `cargo build --release --bin vellum-cli` or pass `--build` / `--bin <path>`."
+                    "Run `cargo build --release --bin kruthi-cli` or pass `--build` / `--bin <path>`."
                 )
-        return _validate_executable(release_bin, "target/release/vellum-cli"), "release"
+        return _validate_executable(release_bin, "target/release/kruthi-cli"), "release"
 
     if build:
         res = CargoRunner(repo_root).build_cli(release=False, timeout=build_timeout)
         if res.returncode != 0 or res.timed_out:
             raise HarnessSetupError(
-                f"`cargo build --bin vellum-cli` failed (rc={res.returncode}):\n"
+                f"`cargo build --bin kruthi-cli` failed (rc={res.returncode}):\n"
                 f"{res.stderr[-1000:]}"
             )
-        return _validate_executable(debug_bin, "target/debug/vellum-cli"), "debug"
+        return _validate_executable(debug_bin, "target/debug/kruthi-cli"), "debug"
 
     candidates: list[tuple[float, Path, str]] = []
     if release_bin.is_file() and os.access(release_bin, os.X_OK):
@@ -222,8 +222,8 @@ def discover_binary(
 
     if not candidates:
         raise HarnessSetupError(
-            "No `vellum-cli` binary found under target/release/ or target/debug/. "
-            "Run `cargo build --release --bin vellum-cli` or pass `--build` / `--bin <path>`."
+            "No `kruthi-cli` binary found under target/release/ or target/debug/. "
+            "Run `cargo build --release --bin kruthi-cli` or pass `--build` / `--bin <path>`."
         )
 
     candidates.sort(key=lambda item: item[0], reverse=True)
@@ -231,7 +231,7 @@ def discover_binary(
     return chosen_path.resolve(), chosen_profile
 
 
-class VellumCli:
+class KruthiCli:
     """Typed subprocess wrapper matching `PROJECT.md § Interface Contracts`."""
 
     def __init__(
@@ -386,7 +386,7 @@ class TestContext:
         self.details: dict[str, Any] = {}
         self.cargo = CargoRunner(repo_root)
         self._temp_dir: Path | None = None
-        self._cli: VellumCli | None = None
+        self._cli: KruthiCli | None = None
 
     @property
     def work_dir(self) -> Path:
@@ -395,15 +395,15 @@ class TestContext:
         return self._temp_dir
 
     @property
-    def cli(self) -> VellumCli:
+    def cli(self) -> KruthiCli:
         if self._cli is None:
             raise RuntimeError("TestContext must be entered via `with` before use.")
         return self._cli
 
     def __enter__(self) -> "TestContext":
         safe_id = "".join(c if c.isalnum() or c in "._-" else "_" for c in self.test_id)
-        self._temp_dir = Path(tempfile.mkdtemp(prefix=f"vellum_e2e_{safe_id}_"))
-        self._cli = VellumCli(
+        self._temp_dir = Path(tempfile.mkdtemp(prefix=f"kruthi_e2e_{safe_id}_"))
+        self._cli = KruthiCli(
             self.binary_path,
             self._temp_dir,
             default_timeout=self.base_timeout,
@@ -633,7 +633,7 @@ def format_human_report(
 ) -> str:
     """Format a readable multi-line test report."""
     lines: list[str] = [
-        "=== Vellum E2E Test Report ===",
+        "=== Kruthi E2E Test Report ===",
         f"Binary  : {binary_path} ({build_profile})",
         f"Tests   : {len(results)}",
         "",
