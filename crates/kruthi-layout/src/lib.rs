@@ -9,6 +9,7 @@ pub mod paginate;
 mod shaped_tokens;
 pub mod shaping;
 
+pub use akshara::letters;
 pub use display_list::{
     ChapterLayout, DisplayItem, GlyphRun, HitTestResult, PageDisplayList, PositionedGlyph, Rect,
 };

@@ -20,6 +20,8 @@ const TOP: f32 = 76.0;
 const GUTTER: f32 = 96.0;
 /// Below this width one page is shown.
 const TWO_PAGES: f32 = 1080.0;
+/// How far one notch of a mouse wheel moves things.
+const NOTCH: f32 = 120.0;
 const T20: Type = Type::size(20.0);
 /// Places kept for going back after following links.
 const MAX_HISTORY: usize = 50;
@@ -76,6 +78,8 @@ struct Sheet {
     is_double: bool,
     /// Left edges of the text of both pages.
     x: [f32; 2],
+    /// Top of the text.
+    top: f32,
     width: f32,
     /// From one line to the next.
     leading: f32,
@@ -108,7 +112,8 @@ impl App {
             (width, [(w - width) * 0.5; 2])
         };
         let (width, x) = (width.floor(), x.map(f32::round));
-        let lines = ((h - TOP - 88.0) / leading).floor().max(4.0);
+        let top = TOP;
+        let lines = ((h - top - 88.0) / leading).floor().max(4.0);
         let size = size * self.settings.face.scale();
         let viewport = Viewport {
             width,
@@ -128,7 +133,7 @@ impl App {
             ..ReaderStyle::default()
         };
         let key = format!("{width}/{lines}/{:?}/{:?}", self.settings.size, self.settings.face);
-        Sheet { is_double, x, width, leading, viewport, style, key }
+        Sheet { is_double, x, top, width, leading, viewport, style, key }
     }
 
     fn count_job(&self, index: usize, sheet: &Sheet, place: Option<(u32, u32)>) -> CountJob {
@@ -457,12 +462,22 @@ impl App {
         let Some(reader) = &mut self.reader else { return };
         let is_new = reader.last_wheel.elapsed().as_millis() > 160;
         reader.last_wheel = Instant::now();
-        if is_new {
+        let is_turned_round = !is_smooth && reader.wheel * delta < 0.0;
+        if is_new && is_smooth || is_turned_round {
             reader.wheel = 0.0;
         }
         let before = reader.wheel;
         reader.wheel += delta;
-        let enough = if is_smooth { 40.0 } else { 1.0 };
+        if !is_smooth {
+            // Every notch of a wheel is one page. Some wheels report parts of a notch.
+            if reader.wheel.abs() >= NOTCH {
+                let by = if reader.wheel < 0.0 { 1 } else { -1 };
+                reader.wheel = 0.0;
+                self.turn(by);
+            }
+            return;
+        }
+        let enough = 40.0;
         // The rest of the swipe, and what the touchpad adds after it, does nothing more.
         if before.abs() < enough && reader.wheel.abs() >= enough {
             let by = if reader.wheel < 0.0 { 1 } else { -1 };
@@ -486,7 +501,7 @@ impl App {
         let leaf = if is_right { self.after(left, &sheet)? } else { left };
         let Leaf::Page { chapter, page } = leaf else { return None };
         let x = x - sheet.x[usize::from(is_right)];
-        let hit = self.engine.hit_test(&id, chapter, page, sheet.viewport, x, y - TOP).ok()??;
+        let hit = self.engine.hit_test(&id, chapter, page, sheet.viewport, x, y - sheet.top).ok()??;
         hit.link_href.is_some().then_some((leaf, hit.char_offset))
     }
 
@@ -503,10 +518,10 @@ impl App {
                 self.requests.push(Request::OpenAddress(url));
             }
             Ok(Some(LinkTargetDto::Place { place, note: Some(note) })) => {
-                let line = ((y - TOP) / sheet.leading).floor().max(0.0);
+                let line = ((y - sheet.top) / sheet.leading).floor().max(0.0);
                 let note = MarginNote {
                     leaf,
-                    y: TOP + line * sheet.leading + (sheet.leading - 22.0) * 0.5 + 1.0,
+                    y: sheet.top + line * sheet.leading + (sheet.leading - 22.0) * 0.5 + 1.0,
                     text: note.text,
                     place: (place.chapter_index, place.char_offset),
                 };
@@ -623,14 +638,14 @@ impl App {
                         matches!(item, DisplayItemDto::TextRun { link_href: Some(_), .. });
                     let ink = if is_link { palette.blue } else { palette.ink };
                     while let Some(run) = next.next_if(|r| r.item_index as usize <= i) {
-                        self.cv.glyph_run(run, x, TOP, ink);
+                        self.cv.glyph_run(run, x, sheet.top, ink);
                     }
                     self.draw_item(item, x, sheet);
                 }
             }
             Err(_) => {
                 let words = "This part of the book could not be read.";
-                self.cv.text_in(x, TOP, sheet.leading, words, T20, palette.quiet);
+                self.cv.text_in(x, sheet.top, sheet.leading, words, T20, palette.quiet);
             }
         }
         if let Some(pages) = pages {
@@ -648,25 +663,25 @@ impl App {
         match item {
             DisplayItemDto::TextRun { x, baseline, width, style, font_size_px, link_href, .. } => {
                 if style.underline && link_href.is_none() {
-                    let y = TOP + baseline + font_size_px * 0.14;
+                    let y = sheet.top + baseline + font_size_px * 0.14;
                     self.cv.rule(left + x, y, *width, palette.ink);
                 }
                 if style.strikethrough {
-                    let y = TOP + baseline - font_size_px * 0.24;
+                    let y = sheet.top + baseline - font_size_px * 0.24;
                     self.cv.rule(left + x, y, *width, palette.ink);
                 }
             }
             DisplayItemDto::Rule { x, y, width, .. } => {
-                self.cv.rule(left + x, TOP + y, *width, palette.ink);
+                self.cv.rule(left + x, sheet.top + y, *width, palette.ink);
             }
             // Bars beside quotations are left out: they are set in already.
             DisplayItemDto::Rect { x, y, width, height, .. } if *width > 6.0 => {
-                let r = Rect::new(left + x, TOP + y, *width, *height);
+                let r = Rect::new(left + x, sheet.top + y, *width, *height);
                 self.cv.fill(r, palette.ink.faded(0.06));
             }
             DisplayItemDto::Rect { .. } => {}
             DisplayItemDto::Image { x, y, width, height, src, alt, .. } => {
-                let r = Rect::new(left + x, TOP + y, *width, *height);
+                let r = Rect::new(left + x, sheet.top + y, *width, *height);
                 let file = self.current_index().map(|i| self.lib.books[i].file.clone());
                 let picture = file.and_then(|f| self.picture(f, Some(src.clone()), r));
                 match picture {
@@ -716,7 +731,7 @@ impl App {
         let is_beside = sheet.is_double && margin >= 130.0;
         let width = if is_beside { margin.min(230.0) } else { sheet.width };
         let mut lines = self.cv.setter.wrap(&note.text, t, width);
-        let most = if is_beside { ((h - TOP - 120.0) / leading) as usize } else { 7 };
+        let most = if is_beside { ((h - sheet.top - 120.0) / leading) as usize } else { 7 };
         let is_long = lines.len() > most;
         if is_long {
             lines.truncate(most.saturating_sub(1).max(1));
@@ -727,7 +742,10 @@ impl App {
         let height = (lines.len() + usize::from(is_long)) as f32 * leading;
         let (left, mut y) = if is_beside {
             let left = if is_right { sheet.x[1] + sheet.width + 20.0 } else { sheet.x[0] - 20.0 - width };
-            (left, note.y.min(h - 88.0 - height).max(TOP))
+            let top = note.y.min(h - 88.0 - height).max(sheet.top);
+            // Pressing the note does not turn the page.
+            self.zone(Rect::new(left, top, width, height), Action::Nothing);
+            (left, top)
         } else {
             // No room beside the page: along the foot of the window instead.
             let top = h - height - 48.0;

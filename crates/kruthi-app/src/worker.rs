@@ -10,7 +10,7 @@ use vello_cpu::Pixmap;
 
 use crate::canvas::font_set;
 use crate::covers::{self, PictureKey};
-use crate::library::{epubs_in, Folders};
+use crate::library::{epubs_in, unfinished, Folders};
 
 /// Pages of a book under one page size and type.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,9 +24,14 @@ pub struct CountJob {
     pub place: Option<(u32, u32)>,
 }
 
+/// Larger than any picture that people use as a cover, in bytes.
+const MAX_COVER_FILE: u64 = 200 << 20;
+
 enum BookJob {
     Import(Vec<PathBuf>),
     Count(CountJob),
+    /// Keep a picture as the cover of a book.
+    Cover { book_id: String, from: PathBuf },
 }
 
 /// Why a file was not added.
@@ -50,6 +55,8 @@ pub enum Done {
     /// Pages of each chapter, and the page of [`CountJob::place`] in its chapter.
     Counted { key: String, pages: Vec<u32>, page: Option<u32> },
     Arrived { name: String, result: Result<Arrival, Refusal> },
+    /// Whether a picture could be kept as the cover of a book.
+    CoverKept { book_id: String, is_kept: bool },
     /// All files of one import have been handled.
     AllArrived,
 }
@@ -87,6 +94,10 @@ impl Workers {
 
     pub fn count(&self, job: CountJob) {
         let _ = self.books.send(BookJob::Count(job));
+    }
+
+    pub fn cover(&self, book_id: String, from: PathBuf) {
+        let _ = self.books.send(BookJob::Cover { book_id, from });
     }
 
     pub fn picture(&self, key: PictureKey) {
@@ -136,6 +147,13 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
                 }
                 reply(Done::AllArrived);
             }
+            BookJob::Cover { book_id, from } => {
+                let is_small = std::fs::metadata(&from).is_ok_and(|m| m.len() <= MAX_COVER_FILE);
+                let data = is_small.then(|| std::fs::read(&from).ok()).flatten();
+                let file = folders.chosen_cover_file(&book_id);
+                let is_kept = data.and_then(|data| covers::keep(&data, &file)).is_some();
+                reply(Done::CoverKept { book_id, is_kept });
+            }
             BookJob::Count(job) => {
                 if let Ok((pages, page)) = count(&mut engine, &job) {
                     reply(Done::Counted { key: job.key, pages, page });
@@ -157,7 +175,7 @@ fn import(engine: &mut KruthiEngine, folders: &Folders, path: &Path) -> Result<A
     // Kept with the library, so that the book stays when its download is cleared away.
     let file = folders.book_file(&id);
     if !file.exists() {
-        let unfinished = file.with_extension("part");
+        let unfinished = unfinished(&file);
         std::fs::copy(path, &unfinished).map_err(|_| Refusal::Unreadable)?;
         std::fs::rename(&unfinished, &file).map_err(|_| Refusal::Unreadable)?;
     }

@@ -37,7 +37,7 @@ pub use kruthi_epub::{
     StressConfig, TextAlign, STRESS_SENTINELS,
 };
 pub use kruthi_layout::{
-    set_line, FontError, FontFace, FontId, FontSet, FontSpec, GlyphRun, MonospaceMeasurer,
+    letters, set_line, FontError, FontFace, FontId, FontSet, FontSpec, GlyphRun, MonospaceMeasurer,
     PositionedGlyph, ProportionalMeasurer, Rect, ResolutionTier, SetLine, TextMeasurer, Viewport,
 };
 pub use kruthi_store::{

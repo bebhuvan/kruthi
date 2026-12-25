@@ -84,14 +84,14 @@ impl App {
         let widths: f32 =
             row.books.iter().map(|&i| self.lib.books[i].cover_ratio() * tall + 40.0).sum();
         let total = EDGE * 2.0 + name_width + widths;
-        let at = self.scrolled(ScrollId::Row(row.name.clone()), area, true, total - area.w);
+        let at = self.scrolled(ScrollId::Row(row.kind.clone()), area, true, total - area.w);
 
         self.cv.rule(0.0, line, area.w, palette.ink);
         let mut x = EDGE - at;
         self.cv.text(x, line - lift(&row.name, 84.0), &row.name, name, palette.ink);
-        let screen = match row.kind {
+        let screen = match &row.kind {
             ShelfKind::New => Screen::Arrivals,
-            _ => Screen::Shelf(row.name.clone()),
+            kind => Screen::Shelf(kind.clone()),
         };
         self.zone(Rect::new(x, line - 80.0, name_width, 80.0), Action::Go(screen));
         x += name_width + 40.0;
@@ -133,15 +133,16 @@ impl App {
         self.zones.push(Zone { area, action: Action::OpenBook(book.id), cover: Some(r) });
     }
 
-    pub(crate) fn draw_shelf(&mut self, name: &str) {
+    pub(crate) fn draw_shelf(&mut self, kind: &ShelfKind) {
         let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
-        let Some(row) = self.lib.rows().into_iter().find(|r| r.name == name) else {
+        let Some(row) = self.lib.rows().into_iter().find(|r| r.kind == *kind) else {
             // The last book on it was moved away.
             return self.go_and_draw(Screen::Shelves);
         };
+        let name = row.name.as_str();
         let line = h - 184.0;
-        let tall = (h - 420.0).clamp(160.0, line - NAV);
+        let tall = (h - 420.0).clamp(160.0, (line - NAV).max(160.0));
         let size = (tall * 208.0 / 480.0).min(w * 0.3);
         let t = Type::size(size).tracked(-0.04);
         let name_width = self.text_width(name, t);
@@ -150,7 +151,7 @@ impl App {
         let area = Rect::new(0.0, NAV, w, h - NAV);
         let total = EDGE * 2.0 + name_width + widths;
         // Up and down move along the shelf too, as there is nothing else to move.
-        let id = ScrollId::Shelf(name.to_string());
+        let id = ScrollId::Shelf(kind.clone());
         let at = self.scrolled(id, area, false, total - w);
         self.cv.rule(0.0, line, w, palette.ink);
         let mut x = EDGE - at;
@@ -387,15 +388,15 @@ impl App {
         let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
         let line = h - 184.0;
-        let words = if self.import.is_running { "Reading books" } else { "Put books here" };
+        let words = if self.import.running > 0 { "Reading books" } else { "Put books here" };
         let mut size: f32 = 236.0;
         let whole = self.text_width(words, Type::size(size).tracked(-0.045));
-        size = size.min(size * (w - EDGE * 2.0) / whole);
+        size = size.min(size * (w - EDGE * 2.0) / whole.max(1.0));
         let t = Type::size(size).tracked(-0.045);
         self.cv.text(EDGE - 6.0, line - size * 0.17, words, t, palette.ink);
         self.cv.rule(0.0, line, w, palette.ink);
         let top = line + 20.0;
-        if self.import.is_running {
+        if self.import.running > 0 {
             let read = self.import.new.len() + self.import.known.len();
             if read > 0 {
                 let words = format!("{} so far.", capital(&in_words(read)));
@@ -459,7 +460,7 @@ impl App {
         let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
         let books = self.arrivals();
-        if self.import.placed.is_none() {
+        if self.import.placed.is_none() && self.import.running == 0 {
             // Everything on the shelf is put away together, however long ago it came.
             self.import.new = books.iter().map(|&i| self.lib.books[i].id.clone()).collect();
         }

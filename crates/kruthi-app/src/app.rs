@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kruthi_core::{BookCard, KruthiEngine, KruthiError};
+use kruthi_core::{letters, BookCard, KruthiEngine, KruthiError};
 use vello_cpu::Pixmap;
 
 use crate::canvas::{font_set, Canvas, Face, Ink, Rect, Type};
 use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
-use crate::library::{Folders, Library};
+use crate::library::{Folders, Library, ShelfKind};
 use crate::reader::{Leaf, Panel, Reader};
 use crate::settings::{Palette, Paper, Settings, Size};
 use crate::worker::{CountJob, Done, Refusal, Wake, Workers};
@@ -24,6 +24,10 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// How many plain covers in a row have different colours.
 const NEIGHBOURS: usize = 5;
 /// Turning pages quickly saves the place once, at the end.
+/// How long finished work is taken in before the window is drawn again.
+const TAKE_IN: Duration = Duration::from_millis(12);
+/// Page counts kept. More than this are from sizes that the window no longer has.
+const MAX_COUNTS: usize = 4000;
 const SAVE_AFTER: Duration = Duration::from_millis(1500);
 
 pub enum Input {
@@ -35,6 +39,8 @@ pub enum Input {
     Wheel { dx: f32, dy: f32, is_smooth: bool },
     Key(Key),
     Text(String),
+    /// Text that an input method is still putting together, shown where it will be typed.
+    Compose(String),
     Drop(PathBuf),
 }
 
@@ -73,8 +79,8 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
     Shelves,
-    /// A row of [`Library::rows`], by name.
-    Shelf(String),
+    /// A row of [`Library::rows`].
+    Shelf(ShelfKind),
     Book(String),
     All,
     Add,
@@ -158,11 +164,11 @@ impl Field {
     }
 
     fn before(&self) -> usize {
-        self.text[..self.caret].char_indices().next_back().map_or(0, |(i, _)| i)
+        letters(&self.text[..self.caret]).last().map_or(0, |(i, _)| i)
     }
 
     fn after(&self) -> usize {
-        self.text[self.caret..].chars().next().map_or(self.caret, |c| self.caret + c.len_utf8())
+        letters(&self.text[self.caret..]).next().map_or(self.caret, |(_, l)| self.caret + l.len())
     }
 
     /// Returns `false` for a key that means nothing here.
@@ -173,7 +179,9 @@ impl Field {
             Key::Home => self.caret = 0,
             Key::End => self.caret = self.text.len(),
             Key::Backspace => {
-                let from = self.before();
+                // One sign at a time, so that a vowel sign can be corrected.
+                let last = self.text[..self.caret].char_indices().next_back();
+                let from = last.map_or(0, |(i, _)| i);
                 self.text.replace_range(from..self.caret, "");
                 self.caret = from;
             }
@@ -192,12 +200,15 @@ impl Field {
 pub(crate) struct Scroll {
     pub at: f32,
     pub target: f32,
+    /// The furthest it goes, when it was last drawn.
+    limit: f32,
 }
 
 impl Scroll {
     /// Move towards the target, no further than `limit`. Returns whether it still moves.
     fn step(&mut self, limit: f32, seconds: f32) -> bool {
-        self.target = self.target.clamp(0.0, limit.max(0.0));
+        self.limit = limit.max(0.0);
+        self.target = self.target.clamp(0.0, self.limit);
         self.at += (self.target - self.at) * (1.0 - (-seconds * 18.0).exp());
         if (self.target - self.at).abs() < 0.4 {
             self.at = self.target;
@@ -209,19 +220,26 @@ impl Scroll {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ScrollId {
     Shelves,
-    Row(String),
-    Shelf(String),
+    Row(ShelfKind),
+    Shelf(ShelfKind),
     All,
     Arrivals,
     Choices,
     Contents,
 }
 
+impl ScrollId {
+    /// What moves is a row of books or words, even if a wheel moves it by turning down.
+    fn is_row(&self) -> bool {
+        matches!(self, Self::Row(_) | Self::Shelf(_) | Self::Arrivals | Self::Choices)
+    }
+}
+
 /// What the last import brought.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Import {
-    /// Files are still being read.
-    pub is_running: bool,
+    /// How many times files were added that are still being read.
+    pub running: usize,
     pub new: Vec<String>,
     pub known: Vec<String>,
     pub protected: usize,
@@ -256,10 +274,14 @@ pub struct App {
     pub(crate) zones: Vec<Zone>,
     pub(crate) mouse: Option<(f32, f32)>,
     pressed: Option<Action>,
-    /// The button chosen with the Tab key.
-    chosen: Option<Action>,
+    /// The button chosen with the Tab key, and which one it is of those that do the same.
+    pub(crate) chosen: Option<(Action, usize)>,
     pub(crate) field: Option<FieldId>,
     pub(crate) fields: HashMap<FieldId, Field>,
+    /// See [`Input::Compose`].
+    pub(crate) composing: String,
+    /// Where the caret is, for the window of an input method.
+    pub(crate) caret_area: Option<Rect>,
     scrolls: HashMap<ScrollId, Scroll>,
     /// Scrolling areas on screen, and whether they move sideways.
     scroll_areas: Vec<(Rect, ScrollId, bool)>,
@@ -308,6 +330,8 @@ impl App {
             chosen: None,
             field: None,
             fields: HashMap::new(),
+            composing: String::new(),
+            caret_area: None,
             scrolls: HashMap::new(),
             scroll_areas: Vec::new(),
             growth: None,
@@ -332,10 +356,11 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        if !self.import.is_running {
+        if self.import.running == 0 {
             let colours = self.lib.recent_colours(NEIGHBOURS);
-            self.import = Import { is_running: true, colours, ..Import::default() };
+            self.import = Import { colours, ..Import::default() };
         }
+        self.import.running += 1;
         self.workers.import(paths);
     }
 
@@ -356,13 +381,14 @@ impl App {
         self.zones.clear();
         self.scroll_areas.clear();
         self.counts_wanted.clear();
+        self.caret_area = None;
         self.cv.begin(size.0, size.1, scale);
         let whole = self.cv.clip();
         let palette = self.palette();
         self.cv.fill(whole, palette.page);
         match self.screen.clone() {
             Screen::Shelves => self.draw_shelves(),
-            Screen::Shelf(name) => self.draw_shelf(&name),
+            Screen::Shelf(kind) => self.draw_shelf(&kind),
             Screen::Book(id) => self.draw_book(&id),
             Screen::All => self.draw_all(),
             Screen::Add => self.draw_add(),
@@ -396,7 +422,10 @@ impl App {
     /// Take in finished work. Returns whether the window needs to be drawn again.
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
-        while let Some(done) = self.workers.next() {
+        let started = Instant::now();
+        // The worker says that something is ready each time, so the rest is not forgotten.
+        while started.elapsed() < TAKE_IN {
+            let Some(done) = self.workers.next() else { break };
             self.take_in(done);
             changed = true;
         }
@@ -419,7 +448,18 @@ impl App {
     fn take_in(&mut self, done: Done) {
         match done {
             Done::Picture(key, picture) => self.pictures.put(key, picture),
+            Done::CoverKept { book_id, is_kept: true } => {
+                self.pictures.forget(&self.folders.chosen_cover_file(&book_id));
+                self.do_action(Action::SetCover(book_id, "chosen".into()), None);
+            }
+            Done::CoverKept { is_kept: false, .. } => {
+                self.notice = Some("That picture could not be read.".into());
+            }
             Done::Counted { key, pages, page } => {
+                if self.counts.len() >= MAX_COUNTS {
+                    self.counts.clear();
+                    self.counts_asked.clear();
+                }
                 self.counts.insert(key, (pages, page));
             }
             Done::Arrived { name, result: Err(refusal) } => match refusal {
@@ -428,10 +468,22 @@ impl App {
             },
             Done::Arrived { name, result: Ok(arrival) } => {
                 let known = |lib: &Library, id: &str| lib.index(id).is_some();
+                let open = self.reader.as_ref().map(|r| r.book_id.clone());
+                if open.as_ref() == Some(&arrival.id) {
+                    // It is being read, so it is not opened again and closed.
+                    self.import.known.push(arrival.id);
+                    return;
+                }
                 match self.engine.open_book(&arrival.file.to_string_lossy()) {
                     Ok(summary) => {
                         let id = summary.book_id;
-                        self.engine.close_book(&id);
+                        if open.as_ref() != Some(&id) {
+                            self.engine.close_book(&id);
+                        }
+                        self.pictures.forget(&self.folders.cover_file(&id));
+                        // Another edition can have other pages.
+                        self.counts.retain(|key, _| !key.starts_with(id.as_str()));
+                        self.counts_asked.retain(|key| !key.starts_with(id.as_str()));
                         if id != arrival.id {
                             // A new edition of a book that is known by another name.
                             let from = self.folders.cover_file(&arrival.id);
@@ -452,7 +504,8 @@ impl App {
                         });
                         self.change_card(&id, |card| {
                             card.opening = arrival.opening;
-                            card.cover = colour;
+                            // One that was removed before keeps the cover it had.
+                            card.cover = card.cover.take().or(colour);
                         });
                         self.import.new.push(id);
                     }
@@ -460,9 +513,9 @@ impl App {
                 }
             }
             Done::AllArrived => {
-                self.import.is_running = false;
+                self.import.running = self.import.running.saturating_sub(1);
                 self.reload();
-                if self.screen != Screen::Reading {
+                if self.import.running == 0 && self.screen != Screen::Reading {
                     self.go(Screen::Arrivals);
                 }
             }
@@ -586,7 +639,7 @@ impl App {
 
     /// Start a scrolling area at `at` without moving there.
     pub(crate) fn scroll_from(&mut self, id: ScrollId, at: f32) {
-        self.scrolls.insert(id, Scroll { at, target: at });
+        self.scrolls.insert(id, Scroll { at, target: at, limit: f32::MAX });
     }
 
     pub(crate) fn field_text(&self, id: FieldId) -> &str {
@@ -596,9 +649,14 @@ impl App {
     /// A line that can be typed in, without a box around it.
     pub(crate) fn draw_field(&mut self, id: FieldId, area: Rect, t: Type, hint: &str) {
         let Palette { ink, quiet, .. } = self.palette();
-        let field = self.fields.entry(id).or_default().clone();
+        let mut field = self.fields.entry(id).or_default().clone();
         let baseline = area.y + self.cv.setter.baseline(t, area.h);
         let is_active = self.field == Some(id);
+        let composed_from = field.caret;
+        if is_active {
+            field.text.insert_str(field.caret, &self.composing);
+            field.caret += self.composing.len();
+        }
         let to_caret = self.text_width(&field.text[..field.caret], t);
         // Keep the caret in sight in text that is wider than the field.
         let shift = (to_caret + 4.0 - area.w).max(0.0);
@@ -615,6 +673,12 @@ impl App {
                 t.size * 0.86,
             );
             self.cv.fill(caret, ink);
+            self.caret_area = Some(caret);
+            if !self.composing.is_empty() {
+                let from = self.text_width(&field.text[..composed_from], t);
+                let x = area.x - shift + from;
+                self.cv.rule(x, baseline + t.size * 0.2, to_caret - from, ink);
+            }
         }
         self.zone(area, Action::Focus(id));
         self.cv.pop_clip();
@@ -654,16 +718,17 @@ impl App {
         inside: Option<String>,
         r: Rect,
     ) -> Option<Arc<Pixmap>> {
-        let s = self.cv.scale();
-        let pixels = |from: f32, length: f32| ((from + length) * s).round() - (from * s).round();
-        let (width, height) = (pixels(r.x, r.w).max(1.0) as u32, pixels(r.y, r.h).max(1.0) as u32);
-        self.pictures.get(PictureKey { file, inside, width, height })
+        // The same wherever it is, so that it is prepared once while it moves.
+        let pixels = |length: f32| (length * self.cv.scale()).round().max(1.0) as u32;
+        let (width, height) = (pixels(r.w), pixels(r.h));
+        let version = self.pictures.version(&file);
+        self.pictures.get(PictureKey { file, inside, width, height, version })
     }
 
     /// A line around the button chosen with the Tab key.
     fn draw_chosen(&mut self, ink: Ink) {
-        let Some(action) = &self.chosen else { return };
-        match self.zones.iter().find(|z| z.action == *action) {
+        let Some(chosen) = &self.chosen else { return };
+        match self.chosen_zone(chosen) {
             Some(zone) => {
                 let a = zone.area;
                 let around = Rect::new(a.x - 3.0, a.y - 1.0, a.w + 6.0, a.h + 2.0);
@@ -674,6 +739,10 @@ impl App {
     }
 
     // ── Input ────────────────────────────────────────────────────────────────
+
+    fn chosen_zone(&self, (action, nth): &(Action, usize)) -> Option<&Zone> {
+        self.zones.iter().filter(|z| z.action == *action).nth(*nth)
+    }
 
     fn zone_at(&self, x: f32, y: f32) -> Option<&Zone> {
         self.zones.iter().rev().find(|z| z.area.has(x, y))
@@ -711,6 +780,13 @@ impl App {
                 self.chosen = None;
                 let zone = self.mouse.and_then(|(x, y)| self.zone_at(x, y)).cloned();
                 self.pressed = zone.map(|z| z.action);
+                // Pressing anything else ends the naming of a shelf for this book.
+                if self.field == Some(FieldId::ShelfName)
+                    && matches!(self.screen, Screen::Edit(_))
+                    && !matches!(self.pressed, Some(Action::KeepShelf | Action::Focus(_)))
+                {
+                    self.field = None;
+                }
                 if !matches!(self.pressed, Some(Action::Focus(_)))
                     && !matches!(self.screen, Screen::All | Screen::Arrivals)
                 {
@@ -730,7 +806,17 @@ impl App {
             }
             Input::Wheel { dx, dy, is_smooth } => self.wheel(dx, dy, is_smooth),
             Input::Key(key) => self.key(key),
-            Input::Text(text) => self.type_text(&text),
+            Input::Text(text) => {
+                self.composing.clear();
+                self.type_text(&text);
+            }
+            Input::Compose(text) => {
+                // The first letters of a search in the library, as in `type_text`.
+                if !text.is_empty() && self.field.is_none() && self.is_ready_to_search() {
+                    self.go(Screen::All);
+                }
+                self.composing = if self.field.is_some() { text } else { String::new() };
+            }
             Input::Drop(path) => self.add(vec![path]),
         }
     }
@@ -744,20 +830,26 @@ impl App {
         let found = areas
             .iter()
             .find(|(_, sideways)| *sideways == sideways_only)
-            .or_else(|| areas.first().filter(|_| !sideways_only));
+            .or_else(|| areas.first().filter(|(id, _)| !sideways_only || id.is_row()));
         if let Some((id, _)) = found {
             let scroll = self.scrolls.entry(id.clone()).or_default();
             scroll.target -= if sideways_only { dx } else { dy };
             if is_smooth {
                 // A touchpad already moves smoothly.
-                scroll.at = scroll.target.max(0.0);
+                scroll.target = scroll.target.clamp(0.0, scroll.limit);
+                scroll.at = scroll.target;
             }
         } else if self.screen == Screen::Reading {
             self.wheel_pages(if sideways_only { dx } else { dy }, is_smooth);
         }
     }
 
+    fn is_ready_to_search(&self) -> bool {
+        matches!(self.screen, Screen::Shelves | Screen::Shelf(_) | Screen::Book(_))
+    }
+
     fn type_text(&mut self, text: &str) {
+        self.chosen = None;
         if let Some(id) = self.field {
             self.fields.entry(id).or_default().insert(text);
             self.field_changed(id);
@@ -768,8 +860,10 @@ impl App {
             (Screen::Reading, "t" | "T") => self.do_action(Action::Panel(Panel::Type), None),
             (Screen::Reading, "c" | "C") => self.do_action(Action::Panel(Panel::Contents), None),
             // Typing anywhere in the library looks for a book.
-            (Screen::Shelves | Screen::Shelf(_) | Screen::Book(_), text)
-                if text.chars().all(char::is_alphanumeric) =>
+            (_, text)
+                if self.is_ready_to_search()
+                    && !text.trim().is_empty()
+                    && !text.chars().any(char::is_control) =>
             {
                 self.go(Screen::All);
                 self.type_text(text);
@@ -785,9 +879,7 @@ impl App {
                 let found = self.lib.find(self.field_text(FieldId::Find));
                 let is_found = |id: &String| found.iter().any(|&i| self.lib.books[i].id == *id);
                 if !self.current.as_ref().is_some_and(is_found) {
-                    if let Some(&first) = found.first() {
-                        self.current = Some(self.lib.books[first].id.clone());
-                    }
+                    self.current = found.first().map(|&i| self.lib.books[i].id.clone());
                 }
             }
             FieldId::Title | FieldId::Author => {
@@ -803,7 +895,9 @@ impl App {
     }
 
     fn leave_field(&mut self) {
-        let Some(id @ (FieldId::Title | FieldId::Author)) = self.field.take() else { return };
+        let Some(id @ (FieldId::Title | FieldId::Author)) = self.field else { return };
+        self.field = None;
+        self.composing.clear();
         let Screen::Edit(book_id) = self.screen.clone() else { return };
         let text = self.field_text(id).trim().to_string();
         self.change_card(&book_id, |card| {
@@ -828,12 +922,13 @@ impl App {
             Key::Command('f') if self.screen != Screen::Reading => return self.go(Screen::All),
             Key::Tab | Key::BackTab => return self.choose_next(key == Key::Tab),
             Key::Enter => {
-                if let Some(action) = self.chosen.clone() {
-                    let zone = self.zones.iter().find(|z| z.action == action).cloned();
-                    return zone.into_iter().for_each(|z| self.press(z));
+                // In a field it means that the text is finished.
+                let chosen = self.chosen.as_ref().filter(|(a, _)| !matches!(a, Action::Focus(_)));
+                if let Some(zone) = chosen.and_then(|c| self.chosen_zone(c)).cloned() {
+                    return self.press(zone);
                 }
             }
-            _ => {}
+            _ => self.chosen = None,
         }
         if let Some(id) = self.field {
             if let Some(field) = self.fields.get_mut(&id) {
@@ -889,9 +984,9 @@ impl App {
                 };
                 self.scrolls.entry(ScrollId::Shelves).or_default().target += step;
             }
-            (Screen::Shelf(name), Key::Left | Key::Right) => {
+            (Screen::Shelf(kind), Key::Left | Key::Right) => {
                 let step = if key == Key::Left { -400.0 } else { 400.0 };
-                self.scrolls.entry(ScrollId::Shelf(name)).or_default().target += step;
+                self.scrolls.entry(ScrollId::Shelf(kind)).or_default().target += step;
             }
             _ => {}
         }
@@ -899,28 +994,40 @@ impl App {
 
     fn choose_next(&mut self, forward: bool) {
         let is_button = |z: &&Zone| z.action != Action::Nothing && z.area.w > 0.0 && z.area.h > 0.0;
-        let mut zones: Vec<&Zone> = self.zones.iter().filter(is_button).collect();
+        // With how many before it do the same.
+        let mut seen: Vec<&Action> = Vec::new();
+        let mut zones: Vec<(&Zone, usize)> = Vec::new();
+        for zone in &self.zones {
+            let nth = seen.iter().filter(|a| **a == &zone.action).count();
+            seen.push(&zone.action);
+            if is_button(&zone) {
+                zones.push((zone, nth));
+            }
+        }
         // In reading order. Zones are in the order in which they were drawn.
-        zones.sort_by(|a, b| {
+        zones.sort_by(|(a, _), (b, _)| {
             let row = |z: &Zone| (z.area.y / 40.0) as i32;
             row(a).cmp(&row(b)).then(a.area.x.total_cmp(&b.area.x))
         });
         if zones.is_empty() {
             return;
         }
-        let at = self.chosen.as_ref().and_then(|c| zones.iter().position(|z| z.action == *c));
+        let is_chosen = |(z, nth): &(&Zone, usize)| {
+            self.chosen.as_ref().is_some_and(|c| (&c.0, c.1) == (&z.action, *nth))
+        };
+        let at = zones.iter().position(is_chosen);
         let next = match (at, forward) {
             (None, true) => 0,
             (None, false) => zones.len() - 1,
             (Some(at), true) => (at + 1) % zones.len(),
             (Some(at), false) => (at + zones.len() - 1) % zones.len(),
         };
-        let action = zones[next].action.clone();
+        let chosen = (zones[next].0.action.clone(), zones[next].1);
         self.leave_field();
-        if let Action::Focus(id) = action {
+        if let Action::Focus(id) = chosen.0 {
             self.field = Some(id);
         }
-        self.chosen = Some(action);
+        self.chosen = Some(chosen);
     }
 
     fn look_further(&mut self, by: i32) {
@@ -941,11 +1048,18 @@ impl App {
     /// Show another screen.
     pub(crate) fn go(&mut self, screen: Screen) {
         self.leave_field();
+        self.field = None;
+        self.composing.clear();
         self.growth = None;
         self.notice = None;
         self.chosen = None;
         if self.screen == Screen::Arrivals && screen != Screen::Arrivals {
             self.fields.remove(&FieldId::ShelfName);
+        }
+        // Once the person has moved on, "New" is about whatever is on no shelf.
+        let is_elsewhere = matches!(screen, Screen::Shelves | Screen::Shelf(_) | Screen::All);
+        if is_elsewhere && self.import.running == 0 {
+            self.import = Import::default();
         }
         match &screen {
             Screen::All => {
@@ -1052,11 +1166,11 @@ impl App {
                 self.go(Screen::Shelves);
             }
             Action::Remove(id) => {
-                self.field = None;
-                self.go(Screen::Removed(id.clone()));
-                // The file stays until the book is added again, so this can be undone.
-                if let Err(err) = self.engine.delete_book(&id) {
-                    self.notice = Some(format!("The book could not be removed ({err})."));
+                self.leave_field();
+                // The file and the card stay, so this can be undone.
+                match self.engine.delete_book(&id) {
+                    Ok(_) => self.go(Screen::Removed(id)),
+                    Err(err) => self.notice = Some(format!("The book could not be removed ({err}).")),
                 }
             }
             Action::Restore(id) => {
@@ -1112,14 +1226,7 @@ impl App {
 
     /// Use a picture from a file as the cover of a book.
     pub fn choose_cover(&mut self, book_id: &str, path: &std::path::Path) {
-        let file = self.folders.chosen_cover_file(book_id);
-        let kept = std::fs::read(path).ok().and_then(|data| covers::keep(&data, &file));
-        if kept.is_none() {
-            self.notice = Some("That picture could not be read.".into());
-            return;
-        }
-        self.pictures.forget(&file);
-        self.do_action(Action::SetCover(book_id.to_string(), "chosen".into()), None);
+        self.workers.cover(book_id.to_string(), path.to_path_buf());
     }
 
     /// Save what is not saved yet, before the window closes.

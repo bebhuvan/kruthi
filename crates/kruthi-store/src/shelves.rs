@@ -2,7 +2,7 @@
 //!
 //! None of this is synced yet.
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -45,8 +45,9 @@ impl Store {
     /// Add a shelf after the others. If one has this name already, that one is returned.
     pub fn create_shelf(&mut self, name: &str) -> Result<Shelf> {
         let name = shelf_name(name)?;
-        let same = self
-            .conn
+        // Two windows can be open on one library.
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let same = tx
             .query_row("SELECT id, name FROM shelves WHERE name = ?1", [name], |row| {
                 Ok(Shelf { id: row.get(0)?, name: row.get(1)? })
             })
@@ -55,20 +56,31 @@ impl Store {
             return Ok(shelf);
         }
         let shelf = Shelf { id: Uuid::now_v7().to_string(), name: name.to_string() };
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO shelves (id, name, position)
              VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM shelves))",
             params![shelf.id, shelf.name],
         )?;
+        tx.commit()?;
         Ok(shelf)
     }
 
-    /// Rename a shelf. Returns `false` if there is no such shelf.
+    /// Rename a shelf. Returns `false` if there is no such shelf, and fails if another one
+    /// has the name.
     pub fn rename_shelf(&mut self, shelf_id: &str, name: &str) -> Result<bool> {
         let name = shelf_name(name)?;
-        let changed = self
-            .conn
-            .execute("UPDATE shelves SET name = ?2 WHERE id = ?1", params![shelf_id, name])?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let is_taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM shelves WHERE name = ?2 AND id <> ?1)",
+            params![shelf_id, name],
+            |row| row.get(0),
+        )?;
+        if is_taken {
+            return Err(StoreError::InvalidInput(format!("there is a shelf named {name} already")));
+        }
+        let changed =
+            tx.execute("UPDATE shelves SET name = ?2 WHERE id = ?1", params![shelf_id, name])?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -156,6 +168,7 @@ mod tests {
         store.upsert_book(&BookRecord::new("b", "emma.epub", 2)).unwrap();
         assert_eq!(store.book_card("b").unwrap(), card);
 
+        assert!(store.rename_shelf(&fields.id, "ಕನ್ನಡ").is_err());
         assert!(store.rename_shelf(&fields.id, "Meadows").unwrap());
         assert!(store.delete_shelf(&fields.id).unwrap());
         assert_eq!(store.book_card("b").unwrap().shelf_id, None);

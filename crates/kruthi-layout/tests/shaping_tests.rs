@@ -5,7 +5,7 @@ use kruthi_epub::{
     FontStyle, FontWeight, Inline, TextAlign, WhiteSpace,
 };
 use kruthi_layout::{
-    layout_chapter, ChapterLayout, DisplayItem, FontError, FontId, FontSet, FontSpec,
+    layout_chapter, set_line, ChapterLayout, DisplayItem, FontError, FontId, FontSet, FontSpec,
     PageDisplayList, ProportionalMeasurer, TextMeasurer, Viewport,
 };
 
@@ -632,4 +632,17 @@ fn words_never_overlap() {
             }
         }
     }
+}
+
+#[test]
+fn letters_are_spaced_out_only_between_each_other() {
+    let fonts = fonts();
+    let width = |text: &str, tracking| set_line(text, &spec(20.0), &fonts, tracking).width;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // Two spaces between three letters, and none after the last.
+    assert!(near(width("sea", 0.1), width("sea", 0.0) + 2.0 * 2.0));
+    assert!(near(width("a sea", 0.1), width("a sea", 0.0) + 4.0 * 2.0));
+    // An accent stays on its letter.
+    assert!(near(width("e\u{301}a", 0.1), width("e\u{301}a", 0.0) + 2.0));
+    assert!(near(width("ಕಡಲು", 0.1), width("ಕಡಲು", 0.0)));
 }
