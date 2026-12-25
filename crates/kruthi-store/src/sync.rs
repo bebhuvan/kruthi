@@ -626,11 +626,16 @@ fn materialize_book_tx(
         return Ok(outcome_for_winner(&deleted.op_id, inserted_op_ids));
     };
     let deleted_at = deleted.as_ref().map(extract_deleted_at).transpose()?;
+    let was_deleted = tx
+        .prepare_cached("SELECT deleted_at IS NOT NULL FROM books WHERE id = ?1")?
+        .query_row([book_id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false);
     apply_upsert_payload_tx(tx, EntityType::Book, &details.payload, deleted_at)?;
     if deleted.is_some() {
         clear_book_chunks_tx(tx, book_id)?;
     }
-    if deleted.is_none() && delete.is_some() {
+    if deleted.is_none() && was_deleted {
         // A restore that just arrived counts even if a later update has the details.
         if let (Some(restore), Some(inserted)) = (&restore, inserted_op_ids) {
             if inserted.contains(&restore.op_id) {

@@ -2,13 +2,26 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use html5ever::interface::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::interface::ElemName;
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{parse_document, Attribute, LocalName, Namespace, ParseOpts, QualName};
 
+use crate::error::EpubError;
+use crate::limits::{check_attributes, MAX_DOM_BYTES, MAX_DOM_WORK};
 use crate::text::expand_self_closing_tags;
+
+/// Bytes given to the parser at a time. The limits are checked in between, and a few
+/// tags can create thousands of elements, so this is small.
+const FEED_BYTES: usize = 128;
+
+/// Approximate memory for one class name.
+const CLASS_BYTES: usize = 40;
+
+/// Work to compare two elements or attributes, relative to looking at a tag name.
+const COMPARE_WORK: usize = 16;
 
 /// Index into [`DomArena::nodes`].
 pub type NodeId = usize;
@@ -119,10 +132,66 @@ impl ElemName for ArenaElemName {
     }
 }
 
+/// The different names in a `class` attribute.
+fn split_classes(value: &str) -> Vec<String> {
+    let mut classes: Vec<&str> = value.split_ascii_whitespace().collect();
+    if classes.len() > 1 {
+        classes.sort_unstable();
+        classes.dedup();
+    }
+    classes.into_iter().map(str::to_owned).collect()
+}
+
+/// Whether the parser reopens this element when it is not closed properly.
+fn is_formatting_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "a" | "b" | "big" | "code" | "em" | "font" | "i" | "nobr" | "s" | "small" | "strike"
+            | "strong" | "tt" | "u"
+    )
+}
+
 /// Custom `html5ever` `TreeSink` writing directly into a flat `Vec<DomNode>`.
 pub struct ArenaSink {
     nodes: RefCell<Vec<DomNode>>,
+    /// How deep each node was when it was added.
+    depths: RefCell<Vec<u32>>,
     quirks_mode: Cell<QuirksMode>,
+    usage: Rc<Usage>,
+}
+
+/// What parsing has used so far, shared with the loop that feeds the parser because
+/// the parser itself offers no way to stop.
+#[derive(Debug, Default)]
+struct Usage {
+    bytes: Cell<usize>,
+    work: Cell<usize>,
+}
+
+impl Usage {
+    fn add_bytes(&self, bytes: usize) {
+        self.bytes.set(self.bytes.get().saturating_add(bytes));
+    }
+
+    fn add_work(&self, steps: usize) {
+        self.work.set(self.work.get().saturating_add(steps));
+    }
+
+    /// Count the copies made of one attribute.
+    fn add_attribute(&self, attr: &Attribute) {
+        let name = &attr.name.local;
+        let classes = if (**name).eq_ignore_ascii_case("class") {
+            attr.value.split_ascii_whitespace().count()
+        } else {
+            0
+        };
+        let text = name.len() + 2 * attr.value.len();
+        self.add_bytes(size_of::<(String, String)>() + text + classes * CLASS_BYTES);
+    }
+
+    fn is_exceeded(&self) -> bool {
+        self.bytes.get() > MAX_DOM_BYTES || self.work.get() > MAX_DOM_WORK
+    }
 }
 
 impl ArenaSink {
@@ -135,13 +204,17 @@ impl ArenaSink {
         });
         Self {
             nodes: RefCell::new(nodes),
+            depths: RefCell::new(vec![0]),
+            usage: Rc::default(),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
         }
     }
 
     fn alloc(&self, kind: NodeKind) -> NodeId {
+        self.usage.add_bytes(size_of::<DomNode>());
         let mut nodes = self.nodes.borrow_mut();
         let id = nodes.len();
+        self.depths.borrow_mut().push(0);
         nodes.push(DomNode {
             parent: None,
             children: Vec::new(),
@@ -173,6 +246,8 @@ impl TreeSink for ArenaSink {
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
+        // The parser asks for names while it walks its stack of open elements.
+        self.usage.add_work(1);
         let nodes = self.nodes.borrow();
         match &nodes[*target].kind {
             NodeKind::Element(el) => ArenaElemName(el.qual_name.clone()),
@@ -199,15 +274,25 @@ impl TreeSink for ArenaSink {
 
         let mut id_attr: Option<String> = None;
         let mut classes: Vec<String> = Vec::new();
-        let mut attr_vec = Vec::with_capacity(attrs.len());
+        let mut attr_vec = Vec::new();
 
+        // The parser can repeat an element many times over, so past the limit only its
+        // name is kept.
+        for attr in &attrs {
+            self.usage.add_attribute(attr);
+        }
+        let attrs = if self.usage.is_exceeded() {
+            Vec::new()
+        } else {
+            attrs
+        };
         for attr in attrs {
             let local = attr.name.local.to_string();
             let val = attr.value.to_string();
             if local.eq_ignore_ascii_case("id") && !val.is_empty() {
                 id_attr = Some(val.clone());
             } else if local.eq_ignore_ascii_case("class") {
-                classes.extend(val.split_ascii_whitespace().map(str::to_owned));
+                classes = split_classes(&val);
             }
             attr_vec.push((local, val));
         }
@@ -239,17 +324,25 @@ impl TreeSink for ArenaSink {
                         return;
                     }
                 }
-                let new_id = nodes.len();
-                nodes.push(DomNode {
-                    parent: Some(*parent),
-                    children: Vec::new(),
-                    kind: NodeKind::Text(text.to_string()),
-                });
+                drop(nodes);
+                let new_id = self.alloc(NodeKind::Text(text.to_string()));
+                let mut nodes = self.nodes.borrow_mut();
+                nodes[new_id].parent = Some(*parent);
                 nodes[*parent].children.push(new_id);
             }
             NodeOrText::AppendNode(id) => {
                 self.remove_from_parent(&id);
                 let mut nodes = self.nodes.borrow_mut();
+                let depth = self.depths.borrow()[*parent].saturating_add(1);
+                self.depths.borrow_mut()[id] = depth;
+                if let NodeKind::Element(el) = &nodes[id].kind {
+                    // The parser compares it, attributes included, with the other open
+                    // formatting elements.
+                    if is_formatting_tag(el.tag()) {
+                        let steps = COMPARE_WORK * (1 + el.attrs.len());
+                        self.usage.add_work((depth as usize).saturating_mul(steps));
+                    }
+                }
                 nodes[id].parent = Some(*parent);
                 nodes[*parent].children.push(id);
             }
@@ -304,10 +397,11 @@ impl TreeSink for ArenaSink {
         let Some(parent) = nodes[*sibling].parent else {
             return;
         };
+        // Searched from the end, where the parser is working.
         let pos = nodes[parent]
             .children
             .iter()
-            .position(|&c| c == *sibling);
+            .rposition(|&c| c == *sibling);
 
         match new_node {
             NodeOrText::AppendText(text) => {
@@ -319,22 +413,13 @@ impl TreeSink for ArenaSink {
                             return;
                         }
                     }
-                    let new_id = nodes.len();
-                    nodes.push(DomNode {
-                        parent: Some(parent),
-                        children: Vec::new(),
-                        kind: NodeKind::Text(text.to_string()),
-                    });
-                    nodes[parent].children.insert(p, new_id);
-                } else {
-                    let new_id = nodes.len();
-                    nodes.push(DomNode {
-                        parent: Some(parent),
-                        children: Vec::new(),
-                        kind: NodeKind::Text(text.to_string()),
-                    });
-                    nodes[parent].children.push(new_id);
                 }
+                drop(nodes);
+                let new_id = self.alloc(NodeKind::Text(text.to_string()));
+                let mut nodes = self.nodes.borrow_mut();
+                nodes[new_id].parent = Some(parent);
+                let end = nodes[parent].children.len();
+                nodes[parent].children.insert(pos.unwrap_or(end), new_id);
             }
             NodeOrText::AppendNode(id) => {
                 nodes[id].parent = Some(parent);
@@ -351,14 +436,18 @@ impl TreeSink for ArenaSink {
         let mut nodes = self.nodes.borrow_mut();
         if let NodeKind::Element(ref mut el) = nodes[*target].kind {
             for attr in attrs {
+                self.usage.add_work(el.attrs.len());
+                self.usage.add_attribute(&attr);
+                if self.usage.is_exceeded() {
+                    return;
+                }
                 let local = attr.name.local.to_string();
                 if !el.attrs.iter().any(|(k, _)| k == &local) {
                     let val = attr.value.to_string();
                     if local.eq_ignore_ascii_case("id") && el.id.is_none() && !val.is_empty() {
                         el.id = Some(val.clone());
                     } else if local.eq_ignore_ascii_case("class") && el.classes.is_empty() {
-                        el.classes
-                            .extend(val.split_ascii_whitespace().map(str::to_owned));
+                        el.classes = split_classes(&val);
                     }
                     el.attrs.push((local, val));
                 }
@@ -369,7 +458,10 @@ impl TreeSink for ArenaSink {
     fn remove_from_parent(&self, target: &Self::Handle) {
         let mut nodes = self.nodes.borrow_mut();
         if let Some(parent) = nodes[*target].parent.take() {
-            nodes[parent].children.retain(|&c| c != *target);
+            let children = &mut nodes[parent].children;
+            if let Some(at) = children.iter().rposition(|&c| c == *target) {
+                children.remove(at);
+            }
         }
     }
 
@@ -386,9 +478,28 @@ impl TreeSink for ArenaSink {
 /// Parse an HTML5 / XHTML document string into a flat [`DomArena`].
 ///
 /// Self-closed elements such as `<title/>` are read as empty, as XHTML requires.
-pub fn parse_html(html: &str) -> DomArena {
+///
+/// Fails if the tree would need unreasonable memory or time.
+pub fn parse_html(html: &str) -> Result<DomArena, EpubError> {
     let html = html.strip_prefix('\u{FEFF}').unwrap_or(html);
+    check_attributes(html)?;
     let html = expand_self_closing_tags(html);
     let cap = (html.len() / 64).saturating_add(16);
-    parse_document(ArenaSink::with_capacity(cap), ParseOpts::default()).one(&*html)
+    let sink = ArenaSink::with_capacity(cap);
+    let usage = Rc::clone(&sink.usage);
+    let mut parser = parse_document(sink, ParseOpts::default());
+    let mut rest = &*html;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(FEED_BYTES);
+        while !rest.is_char_boundary(end) {
+            end += 1;
+        }
+        let (piece, after) = rest.split_at(end);
+        parser.process(StrTendril::from_slice(piece));
+        rest = after;
+        if usage.is_exceeded() {
+            return Err(EpubError::LimitExceeded("the chapter has too many elements"));
+        }
+    }
+    Ok(parser.finish())
 }

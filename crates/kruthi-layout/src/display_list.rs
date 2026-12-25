@@ -1,6 +1,8 @@
 //! Renderer-agnostic display list, O(log P) offset-to-page lookup, hit-testing,
 //! and highlight/selection rectangle computation.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use kruthi_epub::{Color, ComputedInlineStyle};
 
@@ -68,7 +70,7 @@ pub enum DisplayItem {
         char_offset_end: usize,
         byte_offset_start: usize,
         byte_offset_end: usize,
-        link_href: Option<String>,
+        link_href: Option<Arc<str>>,
     },
     Rule {
         x: f32,
@@ -105,7 +107,7 @@ pub enum DisplayItem {
 pub struct HitTestResult {
     pub char_offset: usize,
     pub byte_offset: usize,
-    pub link_href: Option<String>,
+    pub link_href: Option<Arc<str>>,
     pub item_index: usize,
 }
 
@@ -394,7 +396,7 @@ mod tests {
                 char_offset_end: 100 + char_len,
                 byte_offset_start: 120,
                 byte_offset_end: 120 + text.len(),
-                link_href: Some("#sec1".to_string()),
+                link_href: Some("#sec1".into()),
             }],
             char_offset_start: 100,
             char_offset_end: 100 + char_len,

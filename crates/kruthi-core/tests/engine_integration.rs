@@ -774,3 +774,62 @@ fn copy_protection_has_its_own_error_code() {
     let error = kruthi_core::KruthiError::from(kruthi_epub::EpubError::DrmProtected);
     assert_eq!(error.code(), "DRM_PROTECTED");
 }
+
+/// A book whose reading order is `spine`, with chapter files `c1` and `c2`.
+fn book_bytes(spine: &str, c1: &str) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opf = format!(
+        r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine>{spine}</spine></package>"#
+    );
+    for (name, data) in [
+        ("mimetype", "application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#,
+        ),
+        ("content.opf", &opf),
+        ("c1.xhtml", c1),
+        ("c2.xhtml", "<html><body><p>zebra</p></body></html>"),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn an_oversized_chapter_is_reported_and_the_rest_is_searchable() {
+    let huge = format!("<html><body>{}</body></html>", "word ".repeat(810_000));
+    let spine = r#"<itemref idref="c1"/><itemref idref="c2"/>"#;
+    let bytes = book_bytes(spine, &huge);
+    let mut engine = KruthiEngine::open_in_memory().unwrap();
+    let book = engine.open_book_bytes("b", bytes).unwrap().book_id;
+
+    let error = engine.get_page(&book, 0, 0, Viewport::default()).unwrap_err();
+    assert_eq!(error.code(), "TOO_LARGE");
+    let stats = engine.index_book(&book).unwrap();
+    assert_eq!(stats.skipped_chapters, [0]);
+    assert_eq!(engine.search_book(&book, "zebra", None, 10).unwrap().len(), 1);
+    let options = AskBookOptions {
+        allow_spoilers: true,
+        ..Default::default()
+    };
+    let context = engine.build_spoiler_free_context(&book, &options).unwrap();
+    assert!(context.context_text.contains("zebra"));
+}
+
+#[test]
+fn a_chapter_listed_many_times_is_indexed_once() {
+    let spine = r#"<itemref idref="c1"/><itemref idref="c2"/>"#.repeat(50);
+    let bytes = book_bytes(&spine, "<html><body><p>walrus</p></body></html>");
+    let mut engine = KruthiEngine::open_in_memory().unwrap();
+    let book = engine.open_book_bytes("b", bytes).unwrap().book_id;
+
+    let stats = engine.index_book(&book).unwrap();
+    assert_eq!(stats.chapters_indexed, 2);
+    assert!(stats.skipped_chapters.is_empty());
+    let hits = engine.search_book(&book, "walrus", None, 100).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].chapter_index, 0);
+}

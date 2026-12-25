@@ -5,10 +5,18 @@ use std::sync::Arc;
 use crate::container::{parent_dir, resolve_relative_path, split_href};
 use crate::css::{parse_stylesheet, root_block_style, CascadeIndex, Display, Stylesheet};
 use crate::dom::{parse_html, DomArena, ElementData, NodeId, NodeKind};
+use crate::error::EpubError;
 use crate::ir::{
     Block, BlockKind, BreakBehavior, ChapterDocument, ComputedBlockStyle, ComputedInlineStyle,
     Inline, ReaderStyle, WhiteSpace,
 };
+use crate::limits::{
+    MAX_CHAPTER_CHARS, MAX_LINE_BREAKS, MAX_LINKED_STYLESHEETS, MAX_LINK_BYTES, MAX_LINK_LEN,
+    MAX_PARAGRAPH_COST, MAX_STYLE_COST, WIDE_CHAR_COST,
+};
+
+/// First of the East Asian characters that a line can break after.
+const FIRST_WIDE_CHAR: char = '\u{2E80}';
 
 /// Maximum DOM nesting depth traversed during HTML5-to-IR extraction.
 const MAX_DOM_DEPTH: usize = 256;
@@ -18,43 +26,35 @@ const MAX_DOM_DEPTH: usize = 256;
 /// `resolve_stylesheet` is called for each `<link rel="stylesheet" href="...">`
 /// with the raw `href` attribute so the caller (`EpubBook`) can resolve and cache
 /// parsed [`Stylesheet`]s across chapters.
+///
+/// Fails only if the chapter exceeds one of the [`crate::limits`].
 pub fn html_to_chapter_document<F>(
     spine_index: usize,
     chapter_href: &str,
     html: &str,
     reader_style: &ReaderStyle,
     mut resolve_stylesheet: F,
-) -> ChapterDocument
+) -> Result<ChapterDocument, EpubError>
 where
     F: FnMut(&str) -> Option<Arc<Stylesheet>>,
 {
-    let arena = parse_html(html);
+    let arena = parse_html(html)?;
     let chapter_dir = parent_dir(chapter_href);
 
     // 1. Collect <title>, <link rel="stylesheet">, and <style> elements in document order.
     let mut head_title: Option<String> = None;
-    let mut linked_sheets: Vec<Arc<Stylesheet>> = Vec::new();
-    let mut inline_sheets: Vec<Stylesheet> = Vec::new();
-    let mut sheet_order: Vec<SheetRef> = Vec::new();
+    let mut sheets = ChapterSheets::default();
 
     collect_head_assets(
         &arena,
         arena.document,
         0,
         &mut head_title,
-        &mut linked_sheets,
-        &mut inline_sheets,
-        &mut sheet_order,
+        &mut sheets,
         &mut resolve_stylesheet,
     );
 
-    let sheet_refs: Vec<&Stylesheet> = sheet_order
-        .iter()
-        .map(|sr| match *sr {
-            SheetRef::Linked(i) => linked_sheets[i].as_ref(),
-            SheetRef::Inline(i) => &inline_sheets[i],
-        })
-        .collect();
+    let sheet_refs: Vec<&Stylesheet> = sheets.sheets.iter().map(|sheet| &**sheet).collect();
     let cascade = CascadeIndex::from_stylesheets(&sheet_refs);
 
     // 2. Find <body> (or fall back to document root).
@@ -88,14 +88,14 @@ where
             ctx.scratch,
         );
         if disp == Display::None {
-            return ChapterDocument {
+            return Ok(ChapterDocument {
                 spine_index,
                 href: chapter_href.to_string(),
                 title: head_title,
                 blocks: Vec::new(),
                 plain_text: String::new(),
                 total_chars: 0,
-            };
+            });
         }
         (blk, inl)
     } else {
@@ -109,33 +109,57 @@ where
         .filter(|t| !t.is_empty())
         .or(first_heading);
 
+    if let Some(reason) = builder.exceeded {
+        return Err(EpubError::LimitExceeded(reason));
+    }
     let total_chars = builder.char_count;
     let plain_text = builder.buf;
 
-    ChapterDocument {
+    Ok(ChapterDocument {
         spine_index,
         href: chapter_href.to_string(),
         title,
         blocks,
         plain_text,
         total_chars,
+    })
+}
+
+/// The book styles of one chapter, in document order.
+#[derive(Default)]
+struct ChapterSheets {
+    sheets: Vec<Arc<Stylesheet>>,
+    links: usize,
+    /// Sum of [`Stylesheet::cost`].
+    cost: usize,
+}
+
+impl ChapterSheets {
+    fn is_full(&self) -> bool {
+        self.cost > MAX_STYLE_COST
+    }
+
+    /// Count one more link, and tell whether to follow it.
+    fn accepts_link(&mut self) -> bool {
+        self.links += 1;
+        self.links <= MAX_LINKED_STYLESHEETS && !self.is_full()
+    }
+
+    /// Add a sheet, unless that passes the limit. Everything after it is left out too.
+    fn push(&mut self, sheet: Arc<Stylesheet>) {
+        self.cost += sheet.cost();
+        if !self.is_full() {
+            self.sheets.push(sheet);
+        }
     }
 }
 
-enum SheetRef {
-    Linked(usize),
-    Inline(usize),
-}
-
-#[allow(clippy::too_many_arguments)]
 fn collect_head_assets<F>(
     arena: &DomArena,
     node_id: NodeId,
     depth: usize,
     head_title: &mut Option<String>,
-    linked: &mut Vec<Arc<Stylesheet>>,
-    inline: &mut Vec<Stylesheet>,
-    order: &mut Vec<SheetRef>,
+    sheets: &mut ChapterSheets,
     resolve_stylesheet: &mut F,
 ) where
     F: FnMut(&str) -> Option<Arc<Stylesheet>>,
@@ -159,13 +183,9 @@ fn collect_head_assets<F>(
                     r.split_whitespace()
                         .any(|tok| tok.eq_ignore_ascii_case("stylesheet"))
                 });
-                if is_css {
-                    if let Some(href) = el.attr("href") {
-                        if let Some(sheet) = resolve_stylesheet(href) {
-                            let idx = linked.len();
-                            linked.push(sheet);
-                            order.push(SheetRef::Linked(idx));
-                        }
+                if is_css && sheets.accepts_link() {
+                    if let Some(sheet) = el.attr("href").and_then(resolve_stylesheet) {
+                        sheets.push(sheet);
                     }
                 }
                 return;
@@ -173,10 +193,8 @@ fn collect_head_assets<F>(
             "style" => {
                 let mut css_text = String::new();
                 arena.collect_text(node_id, &mut css_text);
-                if !css_text.trim().is_empty() {
-                    let idx = inline.len();
-                    inline.push(parse_stylesheet(&css_text));
-                    order.push(SheetRef::Inline(idx));
+                if !css_text.trim().is_empty() && !sheets.is_full() {
+                    sheets.push(Arc::new(parse_stylesheet(&css_text)));
                 }
                 return;
             }
@@ -191,9 +209,7 @@ fn collect_head_assets<F>(
             child,
             depth + 1,
             head_title,
-            linked,
-            inline,
-            order,
+            sheets,
             resolve_stylesheet,
         );
     }
@@ -218,6 +234,12 @@ fn find_body(arena: &DomArena, root: NodeId) -> Option<NodeId> {
 struct PlainTextBuilder {
     buf: String,
     char_count: usize,
+    line_breaks: usize,
+    /// Size of the current paragraph, see [`MAX_PARAGRAPH_COST`].
+    paragraph_cost: usize,
+    link_bytes: usize,
+    /// The limit that was passed, if any. Nothing is added after that.
+    exceeded: Option<&'static str>,
 }
 
 impl PlainTextBuilder {
@@ -225,13 +247,19 @@ impl PlainTextBuilder {
         Self {
             buf: String::with_capacity(cap),
             char_count: 0,
+            line_breaks: 0,
+            paragraph_cost: 0,
+            link_bytes: 0,
+            exceeded: None,
         }
     }
 
     fn ensure_block_separator(&mut self) {
+        self.paragraph_cost = 0;
         if !self.buf.is_empty() && !self.buf.ends_with('\n') {
             self.buf.push('\n');
             self.char_count += 1;
+            self.check_limits();
         }
     }
 
@@ -240,12 +268,41 @@ impl PlainTextBuilder {
         let byte_offset = self.buf.len();
         let char_offset = self.char_count;
         self.buf.push_str(s);
-        self.char_count += if s.is_ascii() {
-            s.len()
+        let (chars, wide) = if s.is_ascii() {
+            (s.len(), 0)
         } else {
-            s.chars().count()
+            let wide = s.chars().filter(|&c| c >= FIRST_WIDE_CHAR).count();
+            (s.chars().count(), wide)
         };
+        self.char_count += chars;
+        self.paragraph_cost += chars + wide * (WIDE_CHAR_COST - 1);
+        self.line_breaks += s.bytes().filter(|&b| b == b'\n').count();
+        self.check_limits();
         (char_offset, byte_offset)
+    }
+
+    fn check_limits(&mut self) {
+        if self.exceeded.is_some() {
+            return;
+        }
+        self.exceeded = if self.char_count > MAX_CHAPTER_CHARS {
+            Some("the chapter has too much text")
+        } else if self.paragraph_cost > MAX_PARAGRAPH_COST {
+            Some("a paragraph has too much text")
+        } else if self.line_breaks > MAX_LINE_BREAKS {
+            Some("the chapter has too many line breaks")
+        } else {
+            None
+        };
+    }
+
+    /// Keep a link target, unless it is too long or they add up to too much.
+    fn keep_link(&mut self, link: String) -> Option<Arc<str>> {
+        if link.len() > MAX_LINK_LEN {
+            return None;
+        }
+        self.link_bytes += link.len();
+        (self.link_bytes <= MAX_LINK_BYTES).then(|| link.into())
     }
 }
 
@@ -428,6 +485,9 @@ impl<'a> ExtractCtx<'a> {
         depth: usize,
     ) {
         if depth >= MAX_DOM_DEPTH {
+            return;
+        }
+        if self.builder.exceeded.is_some() {
             return;
         }
         let NodeKind::Element(ref el) = self.arena.nodes[node_id].kind else {
@@ -757,6 +817,9 @@ impl<'a> ExtractCtx<'a> {
             return;
         }
         for &child_id in &self.arena.nodes[node_id].children {
+            if self.builder.exceeded.is_some() {
+                return;
+            }
             let NodeKind::Element(ref el) = self.arena.nodes[child_id].kind else {
                 continue;
             };
@@ -987,12 +1050,12 @@ impl<'a> ExtractCtx<'a> {
         node_id: NodeId,
         block_style: &ComputedBlockStyle,
         parent_inline: &ComputedInlineStyle,
-        current_link: Option<&str>,
+        current_link: Option<&Arc<str>>,
         state: &mut InlineState,
         out_inlines: &mut Vec<Inline>,
         depth: usize,
     ) {
-        if depth >= MAX_DOM_DEPTH {
+        if depth >= MAX_DOM_DEPTH || self.builder.exceeded.is_some() {
             return;
         }
         match &self.arena.nodes[node_id].kind {
@@ -1073,11 +1136,13 @@ impl<'a> ExtractCtx<'a> {
                     }
                     _ => {
                         let resolved_link = if el.tag() == "a" {
-                            el.attr("href").map(|h| resolve_link_href(self.chapter_dir, h))
+                            el.attr("href")
+                                .map(|h| resolve_link_href(self.chapter_dir, h))
+                                .and_then(|link| self.builder.keep_link(link))
                         } else {
                             None
                         };
-                        let link_ref = resolved_link.as_deref().or(current_link);
+                        let link_ref = resolved_link.as_ref().or(current_link);
                         let prev_ws = state.white_space;
                         state.white_space = child_block.white_space;
                         for &c in &self.arena.nodes[node_id].children {
@@ -1103,7 +1168,7 @@ impl<'a> ExtractCtx<'a> {
         &mut self,
         raw: &str,
         style: &ComputedInlineStyle,
-        link: Option<&str>,
+        link: Option<&Arc<str>>,
         state: &mut InlineState,
         out_inlines: &mut Vec<Inline>,
     ) {
@@ -1148,7 +1213,7 @@ impl<'a> ExtractCtx<'a> {
         out_inlines.push(Inline::Text {
             text: normalized,
             style: style.clone(),
-            link: link.map(str::to_owned),
+            link: link.cloned(),
             char_offset,
             byte_offset,
         });

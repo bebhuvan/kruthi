@@ -1,11 +1,12 @@
 //! EPUB 2 & 3 OPF package parser (metadata, manifest, spine, 3-step cover resolution).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::container::{parent_dir, resolve_relative_path};
 use crate::error::EpubError;
+use crate::limits::{MAX_MANIFEST_ITEMS, MAX_SPINE_ITEMS};
 use crate::text::with_xml;
 use crate::warnings::Warnings;
 
@@ -96,6 +97,9 @@ impl OpfPackage {
     }
 }
 
+/// Longest media type kept. Real ones are far shorter, and every chapter has a copy.
+const MAX_MEDIA_TYPE_BYTES: usize = 256;
+
 /// Parse an OPF XML document into an [`OpfPackage`].
 ///
 /// Damaged XML is repaired where possible, and unusable manifest or spine entries
@@ -147,8 +151,8 @@ fn read_package(
         .children()
         .find(|n| n.is_element() && n.tag_name().name() == "metadata")
     {
-        // First pass: collect EPUB 3 `refines` and `<meta>` tags.
-        let mut refines: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        // First pass: `<meta>` tags, including which titles are marked as the main one.
+        let mut main_title_ids: HashSet<&str> = HashSet::new();
         for child in meta_node.children().filter(|n| n.is_element()) {
             if child.tag_name().name() == "meta" {
                 // EPUB 2: <meta name="..." content="..."/>
@@ -172,11 +176,8 @@ fn read_package(
                     let val = child.text().unwrap_or("").trim();
                     if let Some(refines_attr) = child.attribute("refines") {
                         let target = refines_attr.trim().trim_start_matches('#');
-                        if !target.is_empty() && !val.is_empty() {
-                            refines
-                                .entry(target.to_string())
-                                .or_default()
-                                .push((prop_t.to_string(), val.to_string()));
+                        if prop_t == "title-type" && val.eq_ignore_ascii_case("main") {
+                            main_title_ids.insert(target);
                         }
                     } else if prop_t == "dcterms:modified" && !val.is_empty() {
                         metadata.modified = Some(val.to_string());
@@ -231,15 +232,10 @@ fn read_package(
         }
 
         // Pick main title if refined with `title-type == "main"`, else first.
-        if let Some((_, main_title)) = titles.iter().find(|(id_opt, _)| {
-            id_opt.as_ref().is_some_and(|id| {
-                refines.get(id).is_some_and(|props| {
-                    props
-                        .iter()
-                        .any(|(k, v)| k == "title-type" && v.eq_ignore_ascii_case("main"))
-                })
-            })
-        }) {
+        if let Some((_, main_title)) = titles
+            .iter()
+            .find(|(id, _)| id.as_deref().is_some_and(|id| main_title_ids.contains(id)))
+        {
             metadata.title = main_title.clone();
         } else if let Some((_, first_title)) = titles.into_iter().next() {
             metadata.title = first_title;
@@ -275,6 +271,10 @@ fn read_package(
         if child.tag_name().name() != "item" {
             continue;
         }
+        if manifest.len() >= MAX_MANIFEST_ITEMS {
+            warnings.push("the package lists too many files; the rest were skipped");
+            break;
+        }
         let id = match child.attribute("id") {
             Some(v) if !v.trim().is_empty() => v.trim().to_string(),
             _ => continue,
@@ -285,8 +285,9 @@ fn read_package(
         };
         let media_type = child
             .attribute("media-type")
+            .map(str::trim)
+            .filter(|m| m.len() <= MAX_MEDIA_TYPE_BYTES)
             .unwrap_or("")
-            .trim()
             .to_string();
         let properties: Vec<String> = child
             .attribute("properties")
@@ -346,6 +347,10 @@ fn read_package(
     for child in spine_node.children().filter(|n| n.is_element()) {
         if child.tag_name().name() != "itemref" {
             continue;
+        }
+        if spine.len() >= MAX_SPINE_ITEMS {
+            warnings.push("the book lists too many chapters; the rest were skipped");
+            break;
         }
         let idref = match child.attribute("idref") {
             Some(v) if !v.trim().is_empty() => v.trim(),

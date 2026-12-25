@@ -8,6 +8,7 @@ pub mod error;
 pub mod fingerprint;
 pub mod html;
 pub mod ir;
+pub mod limits;
 pub mod opf;
 pub mod protection;
 pub mod source;
@@ -52,7 +53,15 @@ pub struct EpubBook<R: Read + Seek> {
     toc: Vec<TocEntry>,
     warnings: Vec<String>,
     /// Lazily populated CSS stylesheet cache (`normalized archive path -> Arc<Stylesheet>`).
-    css_cache: Mutex<HashMap<String, Arc<Stylesheet>>>,
+    css_cache: Mutex<CssCache>,
+}
+
+/// Parsed stylesheets, or `None` for those that could not be read.
+#[derive(Default)]
+struct CssCache {
+    sheets: HashMap<String, Option<Arc<Stylesheet>>>,
+    /// Sum of [`Stylesheet::cost`] and the size of the paths.
+    cost: usize,
 }
 
 impl EpubBook<File> {
@@ -95,7 +104,7 @@ impl<R: Read + Seek> EpubBook<R> {
             opf,
             toc,
             warnings: warnings.into_vec(),
-            css_cache: Mutex::new(HashMap::new()),
+            css_cache: Mutex::default(),
         })
     }
 
@@ -195,10 +204,16 @@ impl<R: Read + Seek> EpubBook<R> {
             &html_text,
             reader_style,
             |rel_href| self.load_cached_stylesheet(chapter_dir, rel_href),
-        );
+        )?;
 
         if doc.title.is_none() {
             doc.title = find_toc_title_for_spine(&self.toc, spine_index);
+        }
+        if let Some(title) = &mut doc.title {
+            if let Some((end, _)) = title.char_indices().nth(limits::MAX_TITLE_CHARS) {
+                title.truncate(end);
+            }
+            title.shrink_to_fit();
         }
 
         Ok(doc)
@@ -208,18 +223,25 @@ impl<R: Read + Seek> EpubBook<R> {
         let norm_path = resolve_relative_path(chapter_dir, rel_href).ok()?;
 
         if let Ok(cache) = self.css_cache.lock() {
-            if let Some(sheet) = cache.get(&norm_path) {
-                return Some(Arc::clone(sheet));
+            if let Some(sheet) = cache.sheets.get(&norm_path) {
+                return sheet.clone();
             }
         }
 
-        let css_text = self.container.read_text(&norm_path).ok()?;
-        let parsed = Arc::new(parse_stylesheet(&css_text));
+        let css_text = self.container.read_text(&norm_path).ok();
+        let parsed = css_text.map(|css| Arc::new(parse_stylesheet(&css)));
 
         if let Ok(mut cache) = self.css_cache.lock() {
-            cache.insert(norm_path, Arc::clone(&parsed));
+            // Every entry costs something, including missing and empty sheets.
+            let cost = 1 + norm_path.len() / 32 + parsed.as_ref().map_or(0, |sheet| sheet.cost());
+            if cache.cost + cost > 2 * limits::MAX_STYLE_COST {
+                *cache = CssCache::default();
+            }
+            if cache.sheets.insert(norm_path, parsed.clone()).is_none() {
+                cache.cost += cost;
+            }
         }
-        Some(parsed)
+        parsed
     }
 }
 
@@ -258,6 +280,18 @@ impl<R: Read + Seek + Send> BookSource for EpubBook<R> {
 
     fn chapter_href(&self, spine_index: usize) -> Option<&str> {
         EpubBook::chapter_href(self, spine_index)
+    }
+
+    fn is_repeated_chapter(&self, spine_index: usize) -> bool {
+        EpubBook::chapter_href(self, spine_index)
+            .and_then(|href| self.opf.href_to_spine.get(href))
+            .is_some_and(|&first| first != spine_index)
+    }
+
+    fn chapter_file_size(&self, spine_index: usize) -> u64 {
+        EpubBook::chapter_href(self, spine_index)
+            .and_then(|href| self.container.checksum(href))
+            .map_or(0, |(_, size)| size)
     }
 
     fn load_chapter(

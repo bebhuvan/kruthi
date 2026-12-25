@@ -9,6 +9,7 @@ use encoding_rs::{Encoding, REPLACEMENT, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252
 use html5ever::data::NAMED_ENTITIES;
 
 use crate::error::EpubError;
+use crate::limits::{check_attributes, check_namespaces};
 
 /// Longest character reference considered, excluding the leading `&`.
 const MAX_REFERENCE_LEN: usize = 34;
@@ -120,6 +121,8 @@ pub fn with_xml<T>(
     xml: &str,
     read: impl Fn(&roxmltree::Document<'_>) -> Result<T, EpubError>,
 ) -> Result<Parsed<T>, EpubError> {
+    check_attributes(xml)?;
+    check_namespaces(xml)?;
     let without_doctype;
     let strict = match roxmltree::Document::parse(xml) {
         Err(roxmltree::Error::DtdDetected) => {
@@ -139,6 +142,8 @@ pub fn with_xml<T>(
     };
 
     let fixed = repair_xml(xml);
+    // The repair can read tags differently, and find attributes the check did not see.
+    check_attributes(&fixed)?;
     if let Ok(doc) = roxmltree::Document::parse(&fixed) {
         if let Ok(value) = read(&doc) {
             return Ok(Parsed {

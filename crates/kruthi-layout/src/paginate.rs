@@ -127,8 +127,10 @@ pub fn layout_chapter_with_config(
 ) -> ChapterLayout {
     let mut scratch = KpScratch::new();
     let mut arena = Stage1Arena::with_capacity(
-        doc.blocks.len().saturating_mul(6),
-        (doc.plain_text.len() / 6).max(doc.blocks.len().saturating_mul(16)),
+        doc.blocks.len().saturating_mul(6).min(MAX_INITIAL_CAPACITY),
+        (doc.plain_text.len() / 6)
+            .max(doc.blocks.len().saturating_mul(16))
+            .min(MAX_INITIAL_CAPACITY),
     );
     let root_ctx = BoxContext {
         x: viewport.safe_margin_left(),
@@ -138,7 +140,7 @@ pub fn layout_chapter_with_config(
         depth: 0,
     };
 
-    let mut flow = Vec::with_capacity(doc.blocks.len() * 2);
+    let mut flow = Vec::with_capacity((doc.blocks.len() * 2).min(MAX_INITIAL_CAPACITY));
     lower_blocks(
         &doc.blocks,
         root_ctx,
@@ -243,6 +245,8 @@ enum FlowContent {
     },
     Group {
         children: Vec<FlowItem>,
+        /// Total height, kept because nested groups would be measured many times over.
+        height: f32,
     },
     PageBreak,
 }
@@ -280,7 +284,7 @@ impl FlowItem {
             FlowContent::Rule { thickness, .. } => *thickness,
             FlowContent::Image { height, .. } => *height,
             FlowContent::TableRow { height, .. } => *height,
-            FlowContent::Group { children } => group_total_height(children, arena),
+            FlowContent::Group { height, .. } => *height,
             FlowContent::PageBreak => 0.0,
         }
     }
@@ -311,9 +315,9 @@ impl FlowItem {
                 let pad_top = decoration.map(|d| d.pad_top).unwrap_or(0.0);
                 h + pad_top
             }
-            FlowContent::Group { children } => {
+            FlowContent::Group { children, height } => {
                 if self.break_inside_avoid {
-                    group_total_height(children, arena)
+                    *height
                 } else {
                     children.first().map_or(0.0, |c| c.min_initial_height(arena))
                 }
@@ -1009,6 +1013,7 @@ fn lower_container_children(
             char_offset_start: block.char_offset,
             char_offset_end: block.char_offset + block.char_len,
             content: FlowContent::Group {
+                height: group_total_height(&children_flow, arena),
                 children: children_flow,
             },
         });
@@ -1059,7 +1064,7 @@ fn attach_list_marker(
                 let marker_x = (item_x - marker_w - 0.4 * font_px).max(viewport.safe_margin_left());
                 let baseline_offset =
                     ((first_line.height - (fm.ascent + fm.descent)) * 0.5 + fm.ascent)
-                        .clamp(fm.ascent, first_line.height);
+                        .clamp(fm.ascent.min(first_line.height), first_line.height);
                 // Zero-length char/byte span so hit_test & offset invariants stay pristine.
                 *list_marker = Some(Box::new(DisplayItem::TextRun {
                     x: marker_x,
@@ -1078,7 +1083,7 @@ fn attach_list_marker(
                 }));
             }
         }
-        FlowContent::Group { children } => {
+        FlowContent::Group { children, .. } => {
             if let Some(first_child) = children.first_mut() {
                 attach_list_marker(
                     first_child,
@@ -1384,7 +1389,7 @@ fn emit_flow_item_unpaginated(
             }
             *cursor_y = start_y + height;
         }
-        FlowContent::Group { children } => {
+        FlowContent::Group { children, .. } => {
             let mut y = start_y;
             let mut prev_mb = 0.0_f32;
             for (idx, child) in children.into_iter().enumerate() {
@@ -1550,7 +1555,8 @@ fn build_typeset_line(
     let indent = if line_idx == 0 { first_line_indent } else { 0.0 };
     let line_avail = (available_width - indent).max(1.0);
     let justify = block_style.text_align == TextAlign::Justify
-        && !line.is_forced_or_last
+        // The last line is not stretched, but may have to be shrunk to fit.
+        && (!line.is_forced_or_last || line.adjustment_ratio < 0.0)
         && line.adjustment_ratio.abs() > 1e-4;
 
     // First pass: determine max line height & baseline metrics across fragments on this line.
@@ -1876,6 +1882,12 @@ fn collapse_margins(a: f32, b: f32) -> f32 {
 
 const PAGE_ITEMS_INIT_CAP: usize = 320;
 
+/// Longest run of headings kept together with the text below them.
+const MAX_KEEP_WITH_NEXT: usize = 64;
+
+/// Most entries to reserve in advance. Longer chapters grow as they need.
+const MAX_INITIAL_CAPACITY: usize = 65_536;
+
 struct PaginatorState {
     viewport: Viewport,
     content_height: f32,
@@ -1968,10 +1980,10 @@ impl PaginatorState {
         };
 
         let page_index = self.pages.len();
-        let items = std::mem::replace(
-            &mut self.current_items,
-            Vec::with_capacity(PAGE_ITEMS_INIT_CAP),
-        );
+        // An exact-size copy: the spare room for a busy page would otherwise dominate
+        // the memory used by finished pages.
+        let mut items = Vec::with_capacity(self.current_items.len());
+        items.append(&mut self.current_items);
         self.pages.push(PageDisplayList {
             page_index,
             width: sanitize_pos(self.viewport.width, 600.0),
@@ -2019,8 +2031,11 @@ impl PaginatorState {
 
             // Heading keep-with-next (including chained headings like h1 + h2 + p).
             if item.keep_with_next && self.page_has_content {
-                let needed = compute_keep_with_next_height(&item, iter.as_slice(), self, arena);
-                if self.cursor_y + needed > self.content_height {
+                let limit = self.content_height;
+                let needed = keep_with_next_height(&item, iter.as_slice(), limit, arena);
+                let end = self.cursor_y + self.top_margin_for(item.margin_top) + needed;
+                // A chain taller than a page has to be split somewhere anyway.
+                if needed <= limit && end > limit {
                     self.flush_page();
                 }
             }
@@ -2051,7 +2066,7 @@ impl PaginatorState {
             }
             // Item is taller than content_height or already on an empty page.
             match item.content {
-                FlowContent::Group { children } => {
+                FlowContent::Group { children, .. } => {
                     self.paginate_slice(children, arena);
                     return;
                 }
@@ -2070,7 +2085,7 @@ impl PaginatorState {
         }
 
         match item.content {
-            FlowContent::Group { children } => {
+            FlowContent::Group { children, .. } => {
                 self.paginate_slice(children, arena);
             }
             FlowContent::Lines {
@@ -2346,16 +2361,21 @@ impl PaginatorState {
     }
 }
 
-fn compute_keep_with_next_height(
+/// Height of an item and those it must stay with, without the margin above. Stops
+/// counting once that exceeds `limit`.
+fn keep_with_next_height(
     first: &FlowItem,
     rest: &[FlowItem],
-    state: &PaginatorState,
+    limit: f32,
     arena: &Stage1Arena,
 ) -> f32 {
-    let mut needed = state.top_margin_for(first.margin_top) + first.total_height(arena);
+    let mut needed = first.total_height(arena);
     let mut prev_mb = first.margin_bottom;
 
-    for next in rest {
+    for next in rest.iter().take(MAX_KEEP_WITH_NEXT) {
+        if needed > limit {
+            break;
+        }
         if next.break_before == BreakBehavior::Always || matches!(next.content, FlowContent::PageBreak)
         {
             break;

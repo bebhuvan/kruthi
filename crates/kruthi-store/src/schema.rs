@@ -1,4 +1,6 @@
-use rusqlite::{Connection, TransactionBehavior};
+use std::time::Duration;
+
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 use crate::error::{Result, StoreError};
 
@@ -180,8 +182,21 @@ ALTER TABLE reading_progress ADD COLUMN edition TEXT;
 
 /// Apply connection-level SQLite pragmas outside any transaction.
 pub(crate) fn apply_pragmas(conn: &Connection) -> Result<()> {
-    conn.execute_batch(PRAGMAS_SQL)?;
-    Ok(())
+    // SQLite does not wait for `busy_timeout` when several connections turn on WAL mode in
+    // a new database at once, so wait here.
+    let mut tries_left = 100;
+    loop {
+        match conn.execute_batch(PRAGMAS_SQL) {
+            Err(err)
+                if tries_left > 0
+                    && err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) =>
+            {
+                tries_left -= 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return Ok(result?),
+        }
+    }
 }
 
 /// Query current `PRAGMA user_version`.
@@ -207,6 +222,12 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<i32> {
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another process may have migrated while this one waited for the lock.
+    let version = read_schema_version(&tx)?;
+    if version >= CURRENT_SCHEMA_VERSION {
+        drop(tx);
+        return migrate(conn);
+    }
     if version < 1 {
         tx.execute_batch(MIGRATION_V1_SQL)?;
     }

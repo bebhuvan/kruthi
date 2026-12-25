@@ -38,6 +38,14 @@ pub trait BookSource: Send {
     }
     fn chapter_count(&self) -> usize;
     fn chapter_href(&self, spine_index: usize) -> Option<&str>;
+    /// Whether this chapter is the same file as an earlier one in the reading order.
+    fn is_repeated_chapter(&self, _spine_index: usize) -> bool {
+        false
+    }
+    /// Size of the chapter's file, or 0 if it is not known.
+    fn chapter_file_size(&self, _spine_index: usize) -> u64 {
+        0
+    }
     fn load_chapter(
         &self,
         spine_index: usize,

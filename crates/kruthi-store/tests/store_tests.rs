@@ -1547,3 +1547,55 @@ fn library_from_schema_version_1_is_upgraded_in_place() {
     drop(store);
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn new_library_can_be_opened_by_several_processes_at_once() {
+    for round in 0..30 {
+        let name = format!("kruthi-race-{}-{round}.sqlite", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    Store::open(&path).unwrap();
+                });
+            }
+        });
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
+fn old_restore_that_changes_nothing_is_reported_as_superseded() {
+    let mut a = Store::open_in_memory_with_device_id("a").unwrap();
+    let mut b = Store::open_in_memory_with_device_id("b").unwrap();
+    let book = BookRecord::new("b1", "Book", 1);
+    a.upsert_book(&book).unwrap();
+    a.delete_book("b1").unwrap();
+    a.restore_book(&book).unwrap();
+    a.upsert_book(&book).unwrap();
+    let ops = a.export_sync_ops(None).unwrap();
+    b.merge_sync_ops(&[ops[0].clone(), ops[3].clone()]).unwrap();
+
+    let report = b.merge_sync_ops(&ops[1..3]).unwrap();
+    assert_eq!(report.applied_entities, 0);
+    assert!(b.get_book("b1").unwrap().is_some());
+}
+
+#[test]
+fn unnamed_books_are_not_matched_by_a_shared_identifier() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut old = BookRecord::new("unknown", "unknown", 1);
+    old.identifier = Some("unknown".into());
+    store.upsert_book(&old).unwrap();
+    let identity = kruthi_store::BookIdentity {
+        fingerprint: "other",
+        identifier: Some("unknown"),
+        title: "",
+        authors: &[],
+        legacy_path_id: None,
+    };
+    assert!(store.find_same_book(&identity).unwrap().is_none());
+}

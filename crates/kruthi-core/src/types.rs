@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use kruthi_ai::{ReadingPosition, DEFAULT_MAX_CONTEXT_CHARS};
@@ -177,7 +178,7 @@ pub enum DisplayItemDto {
         char_offset_end: u32,
         byte_offset_start: u32,
         byte_offset_end: u32,
-        link_href: Option<String>,
+        link_href: Option<Arc<str>>,
     },
     Rule {
         x: f32,
@@ -225,7 +226,7 @@ pub struct PageDto {
 pub struct HitTestResultDto {
     pub char_offset: u32,
     pub byte_offset: u32,
-    pub link_href: Option<String>,
+    pub link_href: Option<Arc<str>>,
     pub item_index: u32,
 }
 
@@ -257,6 +258,7 @@ pub struct ResolvedHighlightDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexStatsDto {
     pub book_id: String,
+    /// Chapter files indexed. A file listed several times in the reading order counts once.
     pub chapters_indexed: u32,
     /// Chapters that could not be read and are therefore missing from search.
     #[serde(default)]

@@ -69,7 +69,9 @@ impl Store {
             ))?;
             for book in stmt.query_map(params![identifier], row_to_book)? {
                 let book = book?;
-                if same_work(&book) {
+                // With neither a title nor an author, a shared identifier proves nothing.
+                let is_named = !normalize(identity.title).is_empty() || !book.authors.is_empty();
+                if is_named && same_work(&book) {
                     return Ok(Some(book));
                 }
             }

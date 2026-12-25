@@ -39,6 +39,10 @@ pub enum KruthiError {
     #[error("CFI error: {0}")]
     Cfi(String),
 
+    /// A chapter or the whole book exceeds a safety limit.
+    #[error("{0}")]
+    TooLarge(String),
+
     #[error("storage error: {0}")]
     Store(String),
 
@@ -60,6 +64,7 @@ impl KruthiError {
             Self::InvalidArgument(_) => "INVALID_ARGUMENT",
             Self::Epub(_) => "EPUB_ERROR",
             Self::DrmProtected => "DRM_PROTECTED",
+            Self::TooLarge(_) => "TOO_LARGE",
             Self::Cfi(_) => "CFI_ERROR",
             Self::Store(_) => "STORE_ERROR",
             Self::Ai(_) => "AI_ERROR",
@@ -76,6 +81,9 @@ impl From<EpubError> for KruthiError {
                 chapter_count: u32::try_from(len).unwrap_or(u32::MAX),
             },
             EpubError::DrmProtected => Self::DrmProtected,
+            EpubError::EntryTooLarge { .. } | EpubError::LimitExceeded(_) => {
+                Self::TooLarge(err.to_string())
+            }
             EpubError::Io(io_err) => Self::Io(io_err.to_string()),
             other => Self::Epub(other.to_string()),
         }

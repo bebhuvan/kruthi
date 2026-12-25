@@ -14,6 +14,10 @@ pub const INF_PENALTY: f32 = 10_000.0;
 /// Infinite stretch constant for finishing glue before forced breaks and paragraph end.
 pub const INF_STRETCH: f32 = 1_000_000.0;
 
+/// Average number of possible line starts to consider for each place to break. Ordinary
+/// text needs far fewer. Beyond this, lines are filled one after the other.
+const MAX_STEPS_PER_ITEM: usize = 256;
+
 /// Tuning parameters for the Knuth-Plass optimal line breaker (TeX defaults).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KnuthPlassConfig {
@@ -386,7 +390,8 @@ fn tokenize_inlines_inner(
                 } else {
                     space_w * 0.5
                 };
-                let space_shrink = space_w / 3.0;
+                // Ragged lines are drawn with ordinary spaces, so they must fit without shrinking.
+                let space_shrink = if ragged { 0.0 } else { space_w / 3.0 };
 
                 match white_space {
                     WhiteSpace::Pre => {
@@ -1392,6 +1397,11 @@ fn build_prefix_sums(items: &[KpItem], prefix: &mut Vec<[f32; 3]>) {
                 y += stretch;
                 z += shrink;
             }
+            // No line crosses a forced break. Starting again keeps the sums small, or the
+            // huge stretch before each break would drown out that of ordinary spaces.
+            KpItem::Penalty { penalty, .. } if penalty <= -INF_PENALTY => {
+                (w, y, z) = (0.0, 0.0, 0.0);
+            }
             KpItem::Penalty { .. } => {}
         }
         prefix.push([w, y, z]);
@@ -1474,6 +1484,7 @@ fn run_kp_dp(
     let line_pen_sq = line_pen * line_pen;
 
     let n = items.len();
+    let mut steps_left = n.saturating_mul(MAX_STEPS_PER_ITEM).saturating_add(200_000);
     for j in 0..n {
         if active.is_empty() {
             return false;
@@ -1520,6 +1531,11 @@ fn run_kp_dp(
 
         let mut write_idx = 0_usize;
         let active_len = active.len();
+        // Text made of countless places to break could take quadratic time.
+        let Some(left) = steps_left.checked_sub(active_len) else {
+            return false;
+        };
+        steps_left = left;
         let j_u32 = j as u32;
         for read_idx in 0..active_len {
             let a = active[read_idx];
@@ -1705,7 +1721,7 @@ fn run_kp_dp(
         };
         let target_w = target_width_for_line(line_num as u32, available_width, first_line_indent);
         let adj_r = if is_forced_or_last {
-            0.0
+            node.adjustment_ratio.min(0.0)
         } else {
             node.adjustment_ratio
         };
@@ -2025,7 +2041,7 @@ mod tests {
                     font_size_em: 0.75,
                     ..Default::default()
                 },
-                link: Some("#fn1".to_string()),
+                link: Some("#fn1".into()),
                 char_offset: 13,
                 byte_offset: 13,
             },

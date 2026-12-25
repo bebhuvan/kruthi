@@ -55,10 +55,10 @@ pub fn content_fingerprint<R: Read + Seek>(
     if !found {
         // Books with no readable content must not all look alike.
         let meta = &opf.metadata;
-        let names = [&meta.title]
+        let identifier = meta.identifier.as_deref().unwrap_or("");
+        let names = [meta.title.as_str(), identifier]
             .into_iter()
-            .chain(&meta.identifier)
-            .chain(&meta.authors);
+            .chain(meta.authors.iter().map(String::as_str));
         for name in names {
             input.extend_from_slice(name.as_bytes());
             input.push(0);
