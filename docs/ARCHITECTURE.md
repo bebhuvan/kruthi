@@ -9,7 +9,7 @@
 1. **No WebView / No Browser Shells:** No Electron, no Tauri, no Capacitor. Books do not need a full web browser—they need world-class typesetting, deterministic pagination, low memory usage, and instant search.
 2. **Shared Rust Core (`libkruthi`) + Native Frontends:**
    - The entire engine (EPUB parsing, CSS cascade, Knuth-Plass typesetting, pagination, full-text search, highlights/notes, local-first sync, and AI) lives in a platform-independent Rust workspace.
-   - Frontends (Linux GTK4 / Windows WinUI / macOS & iOS SwiftUI / Android Jetpack Compose / Web WASM+Canvas, or a pure Rust GPU UI) consume `kruthi-core` via FFI (UniFFI / C ABI / WASM).
+   - The desktop app (`kruthi-app`) is Rust as well and draws every screen itself, so it looks the same on Linux, Windows and macOS. Mobile and web frontends can use `kruthi-core` the same way or through FFI (UniFFI / C ABI / WASM).
 3. **EPUB First, Format-Agnostic Boundaries:**
    - v1 solves reflowable **EPUB 2 & EPUB 3** to perfection.
    - Core traits (`BookSource`, `Locator`, `HighlightAnchor`, `SearchDocument`) are format-agnostic so a separate PDF engine (e.g., PDFium/MuPDF) can be added in v2 without rewriting storage, sync, search, or AI.
@@ -32,7 +32,7 @@ Every milestone is verified against a generated stress-test EPUB (100 chapters, 
 
 ## 3. Lean Workspace Architecture
 
-Keep the workspace minimal—6 focused crates with strict one-way dependencies and zero circular coupling:
+Keep the workspace minimal—7 focused crates with strict one-way dependencies and zero circular coupling:
 
 ```text
 kruthi/
@@ -46,13 +46,15 @@ kruthi/
     ├── kruthi-store/     # SQLite + FTS5 full-text search, library, highlights, notes, sync op-log
     ├── kruthi-ai/        # Multi-provider BYOK/local AI, dynamic model IDs, spoiler-free context
     ├── kruthi-core/      # Unified engine facade (FFI / UniFFI / WASM ready)
+    ├── kruthi-app/       # Desktop reader: shelves, covers and pages, drawn in Rust
     └── kruthi-cli/       # CLI inspector, stress-EPUB generator, and microsecond benchmark suite
 ```
 
 ### Dependency Graph
 
 ```text
-kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
+kruthi-app ──┐
+kruthi-cli ──┴▶ kruthi-core ─┬──▶ kruthi-epub
                              ├──▶ kruthi-layout ──▶ kruthi-epub (IR types)
                              ├──▶ kruthi-store
                              └──▶ kruthi-ai
@@ -72,6 +74,7 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
 - **Storage & Search:** `rusqlite` (`bundled` + `cache`) with ~750-word `chapter_chunks`, external-content `FTS5` triggers, BM25 snippets, and `PRAGMA cache_size = -8000`
 - **Serialization & IDs:** `serde`, `serde_json`, `thiserror`, `uuid` (v7 time-ordered IDs for HLC sync ops)
 - **HTTP / Streaming (AI):** `ureq` (`rustls` + `gzip`, behind optional `http-ureq` feature — no `tokio`, no `reqwest`)
+- **Desktop app:** `winit` (windows and input), `softbuffer` (putting a picture in a window), `vello_cpu` (drawing glyphs, pictures and shapes on the processor), `image` (reading covers and pictures) and `rfd` (the system's file dialogs)
 - **CLI:** Hand-rolled `std::env::args()` parser + `serde_json` (no `clap`, no `anyhow`, no `tempfile`)
 
 ### What We Build & Maintain Ourselves (Core IP)
@@ -87,6 +90,7 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
    - Outputs a renderer-agnostic **Page Display List** (positioned text runs, rules, images, hit-testable character spans) so any native frontend (Metal, Vulkan, Direct2D, Skia, Vello, Canvas) can render at 120fps.
    - **Resilient Locators & Highlight Anchoring:** Byte/char offsets + chapter index + EPUB CFI string + text-quote context (`prefix`, `exact`, `suffix`) with 4-tier fallback resolution (`ExactOffset` -> `Cfi` -> `TextQuote` -> `Fuzzy`) so highlights never break on reflow or font-size changes.
 3. **Local-First Store & Sync Op-Log (`kruthi-store`):**
+   - Shelves (`shelves`) and what the person changed about a book, such as its shelf, title and cover (`book_cards`). These are not in the sync op-log yet.
    - SQLite schema for `books`, `chapter_chunks`, `chapters_fts` (external-content FTS5 virtual table with BM25 ranking & snippet extraction, reading `search_text`, a view that leaves out soft hyphens and joiners), `reading_progress`, `highlights`, `notes`, and `sync_ops` (append-only, HLC-ordered operations with LWW + tombstone non-resurrection and deferred replay).
 4. **Book-Native, Future-Proof AI (`kruthi-ai`):**
    - Unified `AiProvider` trait supporting: **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, and **any OpenAI-compatible local/custom endpoint** (Ollama with `/api/tags` fallback, LM Studio, vLLM).
@@ -94,6 +98,12 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
    - **Spoiler-Free Context Builder:** `SpoilerPolicy::StrictUpTo(ReadingPosition)` fails closed by default, strictly bounding chapter text, FTS5 search hits, and user highlights to `<= current_reading_locator` unless `AllowFullBook` is explicitly opted in.
 5. **Unified FFI-Ready Facade (`kruthi-core`):**
    - `Send` `KruthiEngine` with flat owned `KruthiError`, fixed-width `u32`/`u64`/`i64`/`f32`/`f64` DTOs (zero `usize` on FFI boundaries), a bounded `1..=6` chapter display-list LRU cache (default `5`), and streaming one-chapter-at-a-time FTS5 indexing.
+6. **The Desktop Reader (`kruthi-app`):**
+   - `App` takes input and draws into a picture. It knows nothing of the window (`window.rs`), so tests use the whole app without one.
+   - Every screen is drawn afresh from type, covers, flat colour and thin lines. Frames are drawn only when something changes.
+   - Adding books, counting pages and reading pictures happen on two other threads (`worker.rs`), which have engines of their own and never write to the library.
+   - The library is a folder: `library.sqlite`, `books/`, `covers/` and `settings.json`.
+   - Comes with its own fonts, under the SIL Open Font License: EB Garamond, Source Serif 4, Hanken Grotesk and Tiro Kannada.
 
 ---
 

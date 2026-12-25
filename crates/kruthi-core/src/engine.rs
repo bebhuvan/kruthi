@@ -19,8 +19,8 @@ use kruthi_layout::{
     FontFace, FontId, FontSet, GlyphRun, ProportionalMeasurer, TextMeasurer, Viewport,
 };
 use kruthi_store::{
-    BookIdentity, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
-    Locator as StoreLocator, SearchHit, Store, SyncOp,
+    BookCard, BookIdentity, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
+    Locator as StoreLocator, SearchHit, Shelf, Store, SyncOp,
 };
 
 use crate::adapters::{
@@ -458,6 +458,54 @@ impl KruthiEngine {
         self.layout_cache.invalidate_book(book_id);
         self.open_books.remove(book_id);
         Ok(self.store.delete_book(book_id)?)
+    }
+
+    /// The cover picture in the book's file, still encoded.
+    pub fn book_cover(&self, book_id: &str) -> Result<Option<Vec<u8>>, KruthiError> {
+        Ok(self.open_entry(book_id)?.source.cover_image()?.map(|cover| cover.data))
+    }
+
+    /// The words the book starts with, after any title page, preface and the like. Only a
+    /// guess, as few books say where that is.
+    pub fn opening_words(&self, book_id: &str) -> Result<Option<String>, KruthiError> {
+        Ok(crate::opening::find(self.open_entry(book_id)?.source.as_ref()))
+    }
+
+    // ── Shelves ──────────────────────────────────────────────────────────────
+
+    /// All shelves, in the order they were made.
+    pub fn list_shelves(&self) -> Result<Vec<Shelf>, KruthiError> {
+        Ok(self.store.list_shelves()?)
+    }
+
+    /// Add a shelf, or return the one that already has this name.
+    pub fn create_shelf(&mut self, name: &str) -> Result<Shelf, KruthiError> {
+        Ok(self.store.create_shelf(name)?)
+    }
+
+    /// Rename a shelf. Returns `false` if there is no such shelf.
+    pub fn rename_shelf(&mut self, shelf_id: &str, name: &str) -> Result<bool, KruthiError> {
+        Ok(self.store.rename_shelf(shelf_id, name)?)
+    }
+
+    /// Remove a shelf. Its books stay in the library.
+    pub fn delete_shelf(&mut self, shelf_id: &str) -> Result<bool, KruthiError> {
+        Ok(self.store.delete_shelf(shelf_id)?)
+    }
+
+    /// What the reader chose for a book: its shelf, title, author and cover.
+    pub fn book_card(&self, book_id: &str) -> Result<BookCard, KruthiError> {
+        Ok(self.store.book_card(book_id)?)
+    }
+
+    /// [`Self::book_card`] for every book that has one.
+    pub fn list_book_cards(&self) -> Result<Vec<BookCard>, KruthiError> {
+        Ok(self.store.list_book_cards()?)
+    }
+
+    /// Save what the reader chose for a book.
+    pub fn save_book_card(&mut self, card: &BookCard) -> Result<(), KruthiError> {
+        Ok(self.store.save_book_card(card)?)
     }
 
     // ── Layout & Pagination ──────────────────────────────────────────────────

@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use harfrust::font::Font;
 use harfrust::{
-    Buffer, BufferFlags, Script, ShapeOptions, ShapePlan, ShaperFont, Tag,
+    Buffer, BufferFlags, Feature, Script, ShapeOptions, ShapePlan, ShaperFont, Tag,
 };
 use kruthi_epub::{FontFamily, FontStyle, FontWeight};
 use serde::{Deserialize, Serialize};
 
 use crate::akshara::{aksharas, is_indic, kannada_hyphen_points};
+use crate::display_list::{GlyphRun, PositionedGlyph};
 use crate::metrics::{clamp_font_size_px, FontMetrics, FontSpec, TextMeasurer};
 
 /// Longer words, which are not real words, are shaped in pieces of about this size.
@@ -257,6 +258,8 @@ struct State {
 pub struct FontSet {
     faces: Vec<Face>,
     files: usize,
+    /// Features asked of every font, on top of the usual ones.
+    features: Vec<Feature>,
     state: Mutex<State>,
 }
 
@@ -308,6 +311,13 @@ impl FontSet {
         self.files += 1;
         self.state = Mutex::default();
         Ok(())
+    }
+
+    /// Use figures that rise and fall like small letters, in fonts that have them.
+    pub fn with_old_style_figures(mut self) -> Self {
+        self.features.push(Feature::new(Tag::new(b"onum"), 1, ..));
+        self.state = Mutex::default();
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -482,11 +492,11 @@ impl FontSet {
                 if plans.len() >= 256 {
                     plans.clear();
                 }
-                let plan = ShapePlan::new(&face.font, direction, script, None, &[]);
+                let plan = ShapePlan::new(&face.font, direction, script, None, &self.features);
                 plans.push((face_id, plan));
                 plans.len() - 1
             });
-        let options = ShapeOptions::new().plan(Some(&plans[plan].1));
+        let options = ShapeOptions::new().plan(Some(&plans[plan].1)).features(&self.features);
         let shaped = harfrust::shape(&ShaperFont::new(&face.font), &mut buffer, options);
         let result = shaped.is_ok().then(|| read(&buffer));
         state.buffer = Some(buffer);
@@ -864,6 +874,60 @@ impl ShapedRun {
             space.into_iter().chain(word)
         })
     }
+}
+
+/// One line of text, set outside any book, such as a title or a button.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SetLine {
+    pub width: f32,
+    /// Glyphs relative to the start of the line on its baseline. `item_index` is 0.
+    pub runs: Vec<GlyphRun>,
+}
+
+/// Set `text` on one line. `tracking` is extra room after each letter, in ems. Kannada and
+/// other scripts whose letters join ignore it.
+pub fn set_line(text: &str, font: &FontSpec, fonts: &FontSet, tracking: f32) -> SetLine {
+    let run = ShapedRun::new(text, font, fonts);
+    let tracking = if text.chars().any(is_indic) { 0.0 } else { tracking * run.size_px };
+    let mut line = SetLine::default();
+    let mut added = 0.0;
+    // Between letters only: neither inside one, nor after the last.
+    let mut is_after_letter = false;
+    for part in &run.parts {
+        let Some(word) = &part.word else {
+            if is_after_letter {
+                added += tracking;
+            }
+            is_after_letter = true;
+            continue;
+        };
+        let mut last_byte = None;
+        for glyph in &word.glyphs {
+            if last_byte != Some(glyph.byte) {
+                if is_after_letter {
+                    added += tracking;
+                }
+                last_byte = Some(glyph.byte);
+                is_after_letter = true;
+            }
+            let positioned = PositionedGlyph {
+                glyph_id: glyph.glyph_id,
+                x: part.x + glyph.x * run.size_px + added,
+                y: -glyph.y * run.size_px,
+            };
+            match line.runs.last_mut() {
+                Some(last) if last.font == glyph.font => last.glyphs.push(positioned),
+                _ => line.runs.push(GlyphRun {
+                    item_index: 0,
+                    font: glyph.font,
+                    font_size_px: run.size_px,
+                    glyphs: vec![positioned],
+                }),
+            }
+        }
+    }
+    line.width = (run.width + added).max(0.0);
+    line
 }
 
 /// Where to cut a word that is too long to shape in one go.

@@ -199,6 +199,8 @@ pub struct ComputedBlockStyle {
     pub orphans: u8,
     pub widows: u8,
     pub white_space: WhiteSpace,
+    /// `false` if the book asks for lists without bullets or numbers.
+    pub list_markers: bool,
 }
 
 impl Default for ComputedBlockStyle {
@@ -227,6 +229,7 @@ impl Default for ComputedBlockStyle {
             orphans: 2,
             widows: 2,
             white_space: WhiteSpace::Normal,
+            list_markers: true,
         }
     }
 }

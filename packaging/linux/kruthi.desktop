@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kruthi
+GenericName=Ebook Reader
+Comment=Read and keep your books
+Exec=kruthi %F
+Icon=kruthi
+Terminal=false
+Categories=Office;Viewer;Literature;
+MimeType=application/epub+zip;
+Keywords=ebook;epub;book;reader;library;
+StartupWMClass=kruthi

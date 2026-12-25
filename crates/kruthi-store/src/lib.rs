@@ -7,6 +7,7 @@ pub mod library;
 pub mod models;
 pub mod schema;
 pub mod search;
+pub mod shelves;
 pub mod sync;
 
 use std::path::Path;
@@ -24,6 +25,7 @@ pub use search::{
     chunk_plain_text, escape_fts5_query, TextChunk, DEFAULT_CHUNK_TARGET_WORDS, MAX_CHUNK_CHARS,
     MAX_FTS5_QUERY_TERMS,
 };
+pub use shelves::{BookCard, Shelf};
 pub use sync::{HlcClock, HlcTimestamp};
 
 /// Local-first SQLite + FTS5 store for Kruthi.

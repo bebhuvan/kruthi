@@ -128,6 +128,12 @@ pub struct HitTestResult {
     pub item_index: usize,
 }
 
+/// How far superscripts stand above the line, for a type size of 1.
+const SUPERSCRIPT_RISE: f32 = 0.45;
+
+/// How far subscripts hang below the line, for a type size of 1.
+const SUBSCRIPT_DROP: f32 = 0.2;
+
 /// Glyphs of one font and size.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GlyphRun {
@@ -263,12 +269,17 @@ impl PageDisplayList {
             );
             let run = ShapedRun::new(text, &font, measurer).fit(*width);
             let first = out.len();
+            let rise = match (style.superscript, style.subscript) {
+                (true, _) => SUPERSCRIPT_RISE * run.size_px,
+                (_, true) => -SUBSCRIPT_DROP * run.size_px,
+                _ => 0.0,
+            };
             for part in &run.parts {
                 for glyph in part.word.iter().flat_map(|w| &w.glyphs) {
                     let positioned = PositionedGlyph {
                         glyph_id: glyph.glyph_id,
                         x: *x + part.x + glyph.x * run.size_px,
-                        y: *baseline - glyph.y * run.size_px,
+                        y: *baseline - rise - glyph.y * run.size_px,
                     };
                     match out[first..].last_mut() {
                         Some(last) if last.font == glyph.font => last.glyphs.push(positioned),

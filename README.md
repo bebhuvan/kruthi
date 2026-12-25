@@ -24,7 +24,7 @@ Kruthi is built from the ground up in Rust to be the fastest, cleanest, most rob
 
 ## Workspace Crates
 
-Strict one-way DAG (`kruthi-cli -> kruthi-core -> {kruthi-epub, kruthi-layout, kruthi-store, kruthi-ai}`):
+Strict one-way DAG (`{kruthi-app, kruthi-cli} -> kruthi-core -> {kruthi-epub, kruthi-layout, kruthi-store, kruthi-ai}`):
 
 | Crate | Role |
 | :--- | :--- |
@@ -34,6 +34,31 @@ Strict one-way DAG (`kruthi-cli -> kruthi-core -> {kruthi-epub, kruthi-layout, k
 | `kruthi-ai` | Multi-provider streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic `/models` discovery + arbitrary custom model IDs, fail-closed spoiler-free context builder |
 | `kruthi-core` | Unified `Send`, FFI-ready `KruthiEngine` facade with bounded chapter display-list LRU cache (`1..=6` chapters) and streaming chapter-by-chapter FTS5 indexing |
 | `kruthi-cli` | Zero-bloat CLI (`inspect`, `paginate`, `links`, `search`, `bench`) with hand-rolled argument parser and strict budget verification |
+| `kruthi-app` | The desktop reader, `kruthi`: shelves, covers and pages drawn in Rust with `vello_cpu` in a `winit` window |
+
+## The Desktop App
+
+```bash
+cargo run --release -p kruthi-app                 # open the library
+cargo run --release -p kruthi-app -- book.epub    # and add a book to it
+packaging/linux/package.sh                        # make a folder to install from
+```
+
+Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux (or `KRUTHI_HOME`), so a download can be deleted once it is added.
+
+| Keys | |
+| :--- | :--- |
+| Right, Space, Page Down / Left, Page Up | Turn the page |
+| T / C | Type and paper / Contents |
+| Backspace | Back to where a link was followed |
+| Escape | Close what is open, then the book |
+| Ctrl+O | Add books |
+| F11 | Full screen |
+| Any letter in the library | Find a book |
+
+To look at the screens without a window, see `crates/kruthi-app/examples/screens.rs`.
+
+Not built yet: highlights and notes in the app, support for screen readers, and dropping files on the window under Wayland.
 
 ## Build & Test
 
@@ -95,3 +120,7 @@ The pictures of the app in `site/img/` were drawn by the app itself with its `sc
 ## Documentation
 
 - [Architecture & Engineering Specification](docs/ARCHITECTURE.md)
+
+## Licence
+
+Kruthi is free to use, change and share under either the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever suits you. The fonts in `crates/kruthi-app/fonts/` keep their own licence, the SIL Open Font License, which stands beside them.

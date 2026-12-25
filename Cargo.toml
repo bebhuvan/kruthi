@@ -7,6 +7,7 @@ members = [
     "crates/kruthi-ai",
     "crates/kruthi-core",
     "crates/kruthi-cli",
+    "crates/kruthi-app",
 ]
 
 [workspace.package]
@@ -46,7 +47,22 @@ uuid = "1.30"
 # M4: kruthi-ai
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }
 
+# The desktop app: kruthi-app
+winit = "0.30"
+softbuffer = "0.4"
+vello_cpu = "0.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+rfd = "0.18"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# Drawing a window is too slow to look at without these.
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.vello_common]
+opt-level = 3
+[profile.dev.package.fearless_simd]
+opt-level = 3

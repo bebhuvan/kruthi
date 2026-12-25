@@ -1,0 +1,428 @@
+//! Drawing: text, rules, flat colour and pictures, in logical pixels.
+
+use std::sync::Arc;
+
+use kruthi_core::{
+    set_line, FontFamily, FontSet, FontSpec, FontStyle, FontWeight, GlyphRun, SetLine,
+    TextMeasurer,
+};
+use vello_cpu::color::{AlphaColor, Srgb};
+use vello_cpu::kurbo::{Affine, Rect as KRect};
+use vello_cpu::peniko::{Blob, Extend, FontData, ImageQuality, ImageSampler};
+use vello_cpu::{Glyph, Image, ImageSource, Pixmap, RenderContext, Resources};
+
+/// A colour with its opacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ink(pub u32, pub f32);
+
+impl Ink {
+    pub const fn new(rgb: u32) -> Self {
+        Self(rgb, 1.0)
+    }
+
+    pub fn faded(self, opacity: f32) -> Self {
+        Self(self.0, self.1 * opacity.clamp(0.0, 1.0))
+    }
+
+    fn color(self) -> AlphaColor<Srgb> {
+        let [_, r, g, b] = self.0.to_be_bytes();
+        AlphaColor::from_rgba8(r, g, b, (self.1 * 255.0).round() as u8)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn has(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    pub fn meet(&self, other: &Rect) -> Rect {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let right = (self.x + self.w).min(other.x + other.w);
+        let bottom = (self.y + self.h).min(other.y + other.h);
+        Rect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
+    }
+}
+
+/// The typefaces that a book can be read in. The first is also the app's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Face {
+    #[default]
+    Garamond,
+    SourceSerif,
+    Hanken,
+}
+
+impl Face {
+    pub const ALL: [Face; 3] = [Face::Garamond, Face::SourceSerif, Face::Hanken];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Face::Garamond => "EB Garamond",
+            Face::SourceSerif => "Source Serif",
+            Face::Hanken => "Hanken Grotesk",
+        }
+    }
+
+    /// The name the engine knows this face by.
+    pub fn family(self) -> FontFamily {
+        FontFamily::Custom(self.name().to_lowercase())
+    }
+
+    /// Letters of Garamond are small for their size, so the others are set smaller.
+    pub fn scale(self) -> f32 {
+        if self == Face::Garamond { 1.0 } else { 0.86 }
+    }
+}
+
+macro_rules! font {
+    ($name:literal) => {
+        include_bytes!(concat!("../fonts/", $name, ".ttf"))
+    };
+}
+
+/// In the order in which they stand in for each other.
+const FONT_FILES: &[(&[u8], Face)] = &[
+    (font!("EBGaramond_400Regular"), Face::Garamond),
+    (font!("EBGaramond_400Regular_Italic"), Face::Garamond),
+    (font!("EBGaramond_700Bold"), Face::Garamond),
+    (font!("EBGaramond_700Bold_Italic"), Face::Garamond),
+    (font!("SourceSerif4_400Regular"), Face::SourceSerif),
+    (font!("SourceSerif4_400Regular_Italic"), Face::SourceSerif),
+    (font!("SourceSerif4_700Bold"), Face::SourceSerif),
+    (font!("SourceSerif4_700Bold_Italic"), Face::SourceSerif),
+    (font!("HankenGrotesk_400Regular"), Face::Hanken),
+    (font!("HankenGrotesk_400Regular_Italic"), Face::Hanken),
+    (font!("HankenGrotesk_700Bold"), Face::Hanken),
+    (font!("HankenGrotesk_700Bold_Italic"), Face::Hanken),
+];
+
+/// Stand in for whichever face is chosen when a book is in Kannada.
+const KANNADA_FILES: &[&[u8]] =
+    &[font!("TiroKannada_400Regular"), font!("TiroKannada_400Regular_Italic")];
+
+/// The fonts that come with the app, for the engine or for the app's own text.
+pub fn font_set() -> FontSet {
+    let mut set = FontSet::new().with_old_style_figures();
+    // Garamond and Tiro Kannada also stand in for any face that a book asks for.
+    let latin = FONT_FILES.iter().map(|&(data, face)| match face {
+        Face::Garamond => (data, FontFamily::Serif),
+        _ => (data, face.family()),
+    });
+    let kannada = KANNADA_FILES.iter().map(|&data| (data, FontFamily::Serif));
+    for (data, family) in latin.chain(kannada) {
+        set.add(data.to_vec(), 0, family).expect("the app's own fonts can be read");
+    }
+    set
+}
+
+pub fn is_kannada(text: &str) -> bool {
+    text.chars().any(|c| ('\u{C80}'..='\u{CFF}').contains(&c))
+}
+
+/// How to set a line of the app's own text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Type {
+    pub face: Face,
+    pub size: f32,
+    pub tracking: f32,
+}
+
+impl Type {
+    /// Never smaller than 1, however small the window is that it was worked out for.
+    pub const fn size(size: f32) -> Self {
+        let size = if size >= 1.0 { size } else { 1.0 };
+        Self { face: Face::Garamond, size, tracking: 0.0 }
+    }
+
+    pub const fn tracked(self, tracking: f32) -> Self {
+        Self { tracking, ..self }
+    }
+
+    pub const fn face(self, face: Face) -> Self {
+        Self { face, ..self }
+    }
+
+    fn spec(&self) -> FontSpec {
+        FontSpec::new(self.face.family(), self.size, FontWeight::Normal, FontStyle::Normal)
+    }
+}
+
+/// Text setting for the app's own words.
+pub struct Setter {
+    set: FontSet,
+    files: Vec<FontData>,
+}
+
+impl Default for Setter {
+    fn default() -> Self {
+        let latin = FONT_FILES.iter().map(|f| f.0);
+        let files = latin
+            .chain(KANNADA_FILES.iter().copied())
+            .map(|data| FontData::new(Blob::new(Arc::new(data)), 0))
+            .collect();
+        Self { set: font_set(), files }
+    }
+}
+
+impl Setter {
+    pub fn line(&self, text: &str, t: Type) -> SetLine {
+        set_line(text, &t.spec(), &self.set, t.tracking)
+    }
+
+    pub fn width(&self, text: &str, t: Type) -> f32 {
+        self.line(text, t).width
+    }
+
+    /// Distance from the top of a line `height` tall to the baseline.
+    pub fn baseline(&self, t: Type, height: f32) -> f32 {
+        let m = self.set.font_metrics(&t.spec());
+        (height - m.ascent - m.descent) * 0.5 + m.ascent
+    }
+
+    /// Divide `text` into lines no wider than `width`.
+    pub fn wrap(&self, text: &str, t: Type, width: f32) -> Vec<String> {
+        let mut lines = Vec::new();
+        for paragraph in text.split('\n').filter(|p| !p.trim().is_empty()) {
+            let mut line = String::new();
+            for word in paragraph.split_whitespace() {
+                let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+                if !line.is_empty() && self.width(&longer, t) > width {
+                    lines.push(std::mem::replace(&mut line, word.to_string()));
+                } else {
+                    line = longer;
+                }
+            }
+            lines.push(line);
+        }
+        lines
+    }
+
+    /// Like [`Self::wrap`], with lines of about the same length, for titles.
+    pub fn wrap_evenly(&self, text: &str, t: Type, width: f32) -> Vec<String> {
+        let lines = self.wrap(text, t, width);
+        if lines.len() < 2 {
+            return lines;
+        }
+        let (mut low, mut high) = (width / lines.len() as f32 * 0.5, width);
+        for _ in 0..8 {
+            let middle = (low + high) * 0.5;
+            let fits = self.wrap(text, t, middle);
+            let is_narrow = fits.iter().all(|l| self.width(l, t) <= middle);
+            if fits.len() <= lines.len() && is_narrow { high = middle } else { low = middle }
+        }
+        self.wrap(text, t, high)
+    }
+
+    /// `text`, or as much of it as fits in `width`.
+    pub fn shorten(&self, text: &str, t: Type, width: f32) -> String {
+        if self.width(text, t) <= width {
+            return text.to_string();
+        }
+        if text.is_empty() || width <= 0.0 {
+            return String::new();
+        }
+        let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        let cut = |i: usize| format!("{}…", text[..ends[i]].trim_end());
+        let fits = |i: &usize| *i == 0 || self.width(&cut(*i), t) <= width;
+        let (mut low, mut high) = (0, ends.len());
+        while low + 1 < high {
+            let middle = (low + high) / 2;
+            if fits(&middle) { low = middle } else { high = middle }
+        }
+        cut(low)
+    }
+}
+
+/// One frame being drawn.
+pub struct Canvas {
+    ctx: RenderContext,
+    resources: Resources,
+    pub setter: Setter,
+    scale: f32,
+    pub width: f32,
+    pub height: f32,
+    clips: Vec<Rect>,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self {
+            ctx: RenderContext::new(1, 1),
+            resources: Resources::new(),
+            setter: Setter::default(),
+            scale: 1.0,
+            width: 1.0,
+            height: 1.0,
+            clips: Vec::new(),
+        }
+    }
+}
+
+impl Canvas {
+    /// Start a frame of `width` by `height` physical pixels.
+    pub fn begin(&mut self, width: u16, height: u16, scale: f32) {
+        if (self.ctx.width(), self.ctx.height()) == (width, height) {
+            self.ctx.reset();
+        } else {
+            self.ctx = RenderContext::new(width, height);
+        }
+        self.scale = scale;
+        self.width = f32::from(width) / scale;
+        self.height = f32::from(height) / scale;
+        self.clips.clear();
+        self.clips.push(Rect::new(0.0, 0.0, self.width, self.height));
+    }
+
+    pub fn finish(&mut self, target: &mut Pixmap) {
+        self.ctx.flush();
+        self.ctx.render(target, &mut self.resources);
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The part of the window that can be drawn on.
+    pub fn clip(&self) -> Rect {
+        self.clips.last().copied().unwrap_or_default()
+    }
+
+    /// Whether anything in `r` would be seen.
+    pub fn shows(&self, r: &Rect) -> bool {
+        let seen = self.clip().meet(r);
+        seen.w > 0.0 && seen.h > 0.0
+    }
+
+    pub fn push_clip(&mut self, r: Rect) {
+        let r = self.clip().meet(&r);
+        self.clips.push(r);
+        self.ctx.reset_transform();
+        let r = self.snapped(r);
+        self.ctx.push_clip_rect(&r);
+    }
+
+    pub fn pop_clip(&mut self) {
+        self.clips.pop();
+        self.ctx.pop_clip();
+    }
+
+    /// In whole physical pixels, so that edges are sharp.
+    fn snapped(&self, r: Rect) -> KRect {
+        let snap = |v: f32| f64::from((v * self.scale).round());
+        KRect::new(snap(r.x), snap(r.y), snap(r.x + r.w), snap(r.y + r.h))
+    }
+
+    pub fn fill(&mut self, r: Rect, ink: Ink) {
+        if ink.1 <= 0.0 || !self.shows(&r) {
+            return;
+        }
+        let rect = self.snapped(r);
+        self.ctx.reset_transform();
+        self.ctx.set_paint(ink.color());
+        self.ctx.fill_rect(&rect);
+    }
+
+    /// A horizontal line one logical pixel thick, and at least one physical pixel.
+    pub fn rule(&mut self, x: f32, y: f32, width: f32, ink: Ink) {
+        let one = self.scale.round().max(1.0) / self.scale;
+        self.fill(Rect::new(x, (y * self.scale).round() / self.scale, width, one), ink);
+    }
+
+    /// The hairline around covers, inside their edge.
+    pub fn outline(&mut self, r: Rect, ink: Ink) {
+        let one = self.scale.round().max(1.0) / self.scale;
+        self.fill(Rect::new(r.x, r.y, r.w, one), ink);
+        self.fill(Rect::new(r.x, r.y + r.h - one, r.w, one), ink);
+        self.fill(Rect::new(r.x, r.y + one, one, r.h - 2.0 * one), ink);
+        self.fill(Rect::new(r.x + r.w - one, r.y + one, one, r.h - 2.0 * one), ink);
+    }
+
+    /// Draw `text` with its baseline at `y`, and return its width.
+    pub fn text(&mut self, x: f32, y: f32, text: &str, t: Type, ink: Ink) -> f32 {
+        let line = self.setter.line(text, t);
+        let around = Rect::new(x - t.size, y - t.size * 1.5, line.width + 2.0 * t.size, t.size * 2.5);
+        if self.shows(&around) {
+            self.glyphs(&line.runs, x, y, ink);
+        }
+        line.width
+    }
+
+    /// Draw `text` as CSS would in a line box `height` tall whose top is at `top`.
+    pub fn text_in(&mut self, x: f32, top: f32, height: f32, text: &str, t: Type, ink: Ink) -> f32 {
+        let baseline = top + self.setter.baseline(t, height);
+        self.text(x, baseline, text, t, ink)
+    }
+
+    pub fn glyphs(&mut self, runs: &[GlyphRun], x: f32, y: f32, ink: Ink) {
+        if ink.1 <= 0.0 {
+            return;
+        }
+        for run in runs {
+            self.glyph_run(run, x, y, ink);
+        }
+    }
+
+    pub fn glyph_run(&mut self, run: &GlyphRun, x: f32, y: f32, ink: Ink) {
+        // Files have one weight each, so fonts are numbered as files are.
+        let Some(font) = self.setter.files.get(usize::from(run.font.0)) else { return };
+        let s = self.scale;
+        // Baselines on whole pixels, as letters look uneven otherwise.
+        let glyphs = run.glyphs.iter().map(|g| Glyph {
+            id: g.glyph_id,
+            x: (x + g.x) * s,
+            y: ((y + g.y) * s).round(),
+        });
+        self.ctx.reset_transform();
+        self.ctx.set_paint(ink.color());
+        // A glyph that cannot be drawn is left out, as there is nothing better to show.
+        let _ = self
+            .ctx
+            .glyph_run(&mut self.resources, font)
+            .font_size(run.font_size_px * s)
+            .hint(false)
+            .fill_glyphs(glyphs);
+    }
+
+    pub fn picture(&mut self, picture: &Arc<Pixmap>, r: Rect, opacity: f32) {
+        if opacity <= 0.0 || !self.shows(&r) {
+            return;
+        }
+        let rect = self.snapped(r);
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let (pw, ph) = (f64::from(picture.width()), f64::from(picture.height()));
+        let is_exact = (rect.width() - pw).abs() < 1.5 && (rect.height() - ph).abs() < 1.5;
+        let fit = if is_exact {
+            Affine::translate(rect.origin().to_vec2())
+        } else {
+            Affine::translate(rect.origin().to_vec2())
+                * Affine::scale_non_uniform(rect.width() / pw, rect.height() / ph)
+        };
+        self.ctx.reset_transform();
+        self.ctx.set_paint_transform(fit);
+        self.ctx.set_paint(Image {
+            image: ImageSource::Pixmap(Arc::clone(picture)),
+            sampler: ImageSampler {
+                x_extend: Extend::Pad,
+                y_extend: Extend::Pad,
+                quality: if is_exact { ImageQuality::Low } else { ImageQuality::Medium },
+                alpha: opacity,
+            },
+        });
+        self.ctx.fill_rect(&rect);
+        self.ctx.reset_paint_transform();
+    }
+}

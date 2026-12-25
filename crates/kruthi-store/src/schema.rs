@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use crate::error::{Result, StoreError};
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 const PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -178,6 +178,25 @@ const MIGRATION_V2_SQL: &str = r#"
 ALTER TABLE books ADD COLUMN opened_edition TEXT;
 -- Fingerprint of the file that the position refers to.
 ALTER TABLE reading_progress ADD COLUMN edition TEXT;
+"#;
+
+/// How a person arranged their books. Kept apart from `books`, whose rows are rewritten from
+/// the file and from other devices.
+const MIGRATION_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS shelves (
+    id       TEXT PRIMARY KEY NOT NULL,
+    name     TEXT NOT NULL,
+    position INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS book_cards (
+    book_id  TEXT PRIMARY KEY NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    shelf_id TEXT REFERENCES shelves(id) ON DELETE SET NULL,
+    title    TEXT,
+    author   TEXT,
+    cover    TEXT,
+    opening  TEXT
+);
 "#;
 
 /// By default the search index splits words at vowel signs, which are most of the marks in
@@ -353,6 +372,9 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<i32> {
     }
     if version < 3 {
         tx.execute_batch(&migration_v3_sql())?;
+    }
+    if version < 4 {
+        tx.execute_batch(MIGRATION_V4_SQL)?;
     }
     tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     tx.commit()?;
