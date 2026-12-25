@@ -11,7 +11,7 @@ use vello_cpu::peniko::ImageAlphaType;
 use vello_cpu::{PixelMetadata, Pixmap};
 
 use crate::library::write_whole;
-use crate::canvas::{is_kannada, Canvas, Ink, Rect, Type};
+use crate::canvas::{is_kannada, Canvas, Ink, Rect, Type, HEADING};
 
 /// Width of a plain cover for a height of 1.
 pub const PLAIN_RATIO: f32 = 2.0 / 3.0;
@@ -261,7 +261,7 @@ pub fn draw_plain(cv: &mut Canvas, plain: &Plain, title: &str, author: &str, r: 
     };
     let usual = r.w * if kannada { 0.15 } else { 0.2 };
     let mut size = usual.min(usual * room / widest(cv, usual)).max(1.0);
-    let leading = if kannada { 1.42 } else { 1.0 };
+    let leading = if kannada { 1.42 } else { HEADING };
     let lines = loop {
         let t = Type::size(size).tracked(-0.03);
         let lines = if words.len() < 4 {
