@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{capital, ease, in_words, RED};
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, Zone};
-use crate::canvas::{is_kannada, Ink, Rect, Type};
+use crate::canvas::{is_kannada, Ink, Rect, Type, HEADING};
 use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
 use crate::library::{Row, ShelfKind};
 
@@ -229,7 +229,7 @@ impl App {
 
         let room = w - 2.0 * SIDE;
         let kannada = is_kannada(&book.title);
-        let leading = if kannada { 1.36 } else { 1.04 };
+        let leading = if kannada { 1.36 } else { HEADING };
         let mut size: f32 = if book.title.chars().count() > 18 { 38.0 } else { 46.0 };
         let (t, title) = loop {
             let t = large(&book.title, size, -0.025);
@@ -324,10 +324,12 @@ impl App {
         };
         let size = 100.0_f32.min(100.0 * (w - 44.0) / widest(self, 100.0)).min(line * 0.2).max(8.0);
         let t = Type::size(size).tracked(-0.04);
-        let mut y = line + 3.0 - 3.0 * size * 0.92;
+        let leading = size * HEADING;
+        // The last line stands just above the rule.
+        let mut y = line + 3.0 + size * 0.08 - 3.0 * leading;
         for text in words {
-            self.cv.text_in(SIDE - 4.0, y, size * 0.92, text, t, palette.ink);
-            y += size * 0.92;
+            self.cv.text_in(SIDE - 4.0, y, leading, text, t, palette.ink);
+            y += leading;
         }
         self.cv.rule(0.0, line, w, palette.ink);
         let place = (SIDE, line + 19.0, 44.0);

@@ -166,6 +166,10 @@ pub fn is_kannada(text: &str) -> bool {
     text.chars().any(|c| ('\u{C80}'..='\u{CFF}').contains(&c))
 }
 
+/// From one line of a large heading to the next, for each unit of its size. EB Garamond's y
+/// reaches 0.29 below its line and its b 0.71 above, so with less than 1 they run together.
+pub const HEADING: f32 = 1.08;
+
 /// How to set a line of the app's own text.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Type {

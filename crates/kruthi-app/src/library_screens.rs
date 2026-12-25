@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, Zone, EDGE, NAV};
-use crate::canvas::{is_kannada, Ink, Rect, Type};
+use crate::canvas::{is_kannada, Ink, Rect, Type, HEADING};
 use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
 use crate::library::{Row, ShelfKind};
 use crate::settings::Paper;
@@ -220,7 +220,7 @@ impl App {
         let x = EDGE * 2.0 + settled.w;
         let room = (w - x - EDGE).min(620.0);
         let kannada = is_kannada(&book.title);
-        let leading = if kannada { 1.36 } else { 1.02 };
+        let leading = if kannada { 1.36 } else { HEADING };
         let longest = book.title.split_whitespace().map(|word| word.chars().count()).max();
         let mut size: f32 = match book.title.chars().count() {
             _ if kannada => 116.0,
@@ -698,7 +698,7 @@ impl App {
         let room = (w - x - EDGE).min(640.0);
         let title = self.lib.get(id).map(|b| b.title.clone()).unwrap_or_default();
         let t = Type::size(68.0).tracked(-0.025);
-        let leading = if is_kannada(&title) { 94.0 } else { 70.0 };
+        let leading = if is_kannada(&title) { 94.0 } else { 68.0 * HEADING };
         let mut y = 96.0;
         for text in self.cv.setter.wrap_evenly(&title, t, room).iter().take(4) {
             self.cv.text_in(x, y, leading, text, t, palette.ink);
