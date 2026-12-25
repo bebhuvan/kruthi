@@ -9,7 +9,7 @@
 1. **No WebView / No Browser Shells:** No Electron, no Tauri, no Capacitor. Books do not need a full web browser—they need world-class typesetting, deterministic pagination, low memory usage, and instant search.
 2. **Shared Rust Core (`libkruthi`) + Native Frontends:**
    - The entire engine (EPUB parsing, CSS cascade, Knuth-Plass typesetting, pagination, full-text search, highlights/notes, local-first sync, and AI) lives in a platform-independent Rust workspace.
-   - The desktop app (`kruthi-app`) is Rust as well and draws every screen itself, so it looks the same on Linux, Windows and macOS. Mobile and web frontends can use `kruthi-core` the same way or through FFI (UniFFI / C ABI / WASM).
+   - The desktop app (`kruthi-app`) is Rust as well and draws every screen itself, so it looks the same on Linux, Windows and macOS. The Android app (`kruthi-android`) is the same code with screens made for a phone. Other frontends can use `kruthi-core` the same way or through FFI (UniFFI / C ABI / WASM).
 3. **EPUB First, Format-Agnostic Boundaries:**
    - v1 solves reflowable **EPUB 2 & EPUB 3** to perfection.
    - Core traits (`BookSource`, `Locator`, `HighlightAnchor`, `SearchDocument`) are format-agnostic so a separate PDF engine (e.g., PDFium/MuPDF) can be added in v2 without rewriting storage, sync, search, or AI.
@@ -32,7 +32,7 @@ Every milestone is verified against a generated stress-test EPUB (100 chapters, 
 
 ## 3. Lean Workspace Architecture
 
-Keep the workspace minimal—7 focused crates with strict one-way dependencies and zero circular coupling:
+Keep the workspace minimal—8 focused crates with strict one-way dependencies and zero circular coupling:
 
 ```text
 kruthi/
@@ -40,24 +40,26 @@ kruthi/
 ├── README.md
 ├── docs/
 │   └── ARCHITECTURE.md
+├── android/              # The Android app around kruthi-android: a window, the keyboard, files
 └── crates/
     ├── kruthi-epub/      # EPUB 2 & 3 container, OPF, TOC, HTML5 -> clean Document IR, CSS cascade
     ├── kruthi-layout/    # Knuth-Plass line breaking, pagination, display lists, canonical locators
     ├── kruthi-store/     # SQLite + FTS5 full-text search, library, highlights, notes, sync op-log
     ├── kruthi-ai/        # Multi-provider BYOK/local AI, dynamic model IDs, spoiler-free context
     ├── kruthi-core/      # Unified engine facade (FFI / UniFFI / WASM ready)
-    ├── kruthi-app/       # Desktop reader: shelves, covers and pages, drawn in Rust
+    ├── kruthi-app/       # The reader: shelves, covers and pages, drawn in Rust
+    ├── kruthi-android/   # Lets the Android app call kruthi-app
     └── kruthi-cli/       # CLI inspector, stress-EPUB generator, and microsecond benchmark suite
 ```
 
 ### Dependency Graph
 
 ```text
-kruthi-app ──┐
-kruthi-cli ──┴▶ kruthi-core ─┬──▶ kruthi-epub
-                             ├──▶ kruthi-layout ──▶ kruthi-epub (IR types)
-                             ├──▶ kruthi-store
-                             └──▶ kruthi-ai
+kruthi-android ─▶ kruthi-app ──┐
+                  kruthi-cli ──┴▶ kruthi-core ─┬──▶ kruthi-epub
+                                               ├──▶ kruthi-layout ──▶ kruthi-epub (IR types)
+                                               ├──▶ kruthi-store
+                                               └──▶ kruthi-ai
 ```
 
 ---
@@ -75,6 +77,7 @@ kruthi-cli ──┴▶ kruthi-core ─┬──▶ kruthi-epub
 - **Serialization & IDs:** `serde`, `serde_json`, `thiserror`, `uuid` (v7 time-ordered IDs for HLC sync ops)
 - **HTTP / Streaming (AI):** `ureq` (`rustls` + `gzip`, behind optional `http-ureq` feature — no `tokio`, no `reqwest`)
 - **Desktop app:** `winit` (windows and input), `softbuffer` (putting a picture in a window), `vello_cpu` (drawing glyphs, pictures and shapes on the processor), `image` (reading covers and pictures) and `rfd` (the system's file dialogs)
+- **Android app:** `jni` and `ndk` (calls from Java, and drawing into the screen's surface). The Java side uses only what Android comes with
 - **CLI:** Hand-rolled `std::env::args()` parser + `serde_json` (no `clap`, no `anyhow`, no `tempfile`)
 
 ### What We Build & Maintain Ourselves (Core IP)
@@ -104,6 +107,12 @@ kruthi-cli ──┴▶ kruthi-core ─┬──▶ kruthi-epub
    - Adding books, counting pages and reading pictures happen on two other threads (`worker.rs`), which have engines of their own and never write to the library.
    - The library is a folder: `library.sqlite`, `books/`, `covers/` and `settings.json`.
    - Comes with its own fonts, under the SIL Open Font License: EB Garamond, Source Serif 4, Hanken Grotesk and Tiro Kannada.
+7. **The Android Reader (`kruthi-android`, `android/`):**
+   - In windows narrower than 600 the app draws its phone screens, in the `phone.rs` files of `kruthi-app`. They share the library, the reader and the look of the desktop.
+   - The app lives on one thread of its own, which draws into the screen's surface. Nothing is drawn while nothing changes.
+   - Text is typed into a hidden field of the system, so every keyboard works, for every script.
+   - Books come from the system's file picker or from other apps, so no permission is asked for. The app cannot use the internet.
+   - `packaging/android/` builds the Rust part and tries the app on an emulator, as GitHub does for every push that changes it.
 
 ---
 
