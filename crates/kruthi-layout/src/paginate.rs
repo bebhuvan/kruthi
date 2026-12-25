@@ -13,8 +13,11 @@ use kruthi_epub::{
 use crate::display_list::{ChapterLayout, DisplayItem, PageDisplayList};
 use crate::knuth_plass::{
     break_items_into, tokenize_inlines_with_fonts, BrokenLine, KnuthPlassConfig, KpItem, KpScratch,
+    TextSliceRef, INF_PENALTY,
 };
-use crate::metrics::{FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
+use crate::akshara::is_indic;
+use crate::metrics::{FontMetrics, FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
+use crate::shaping::ShapedRun;
 
 /// Page geometry and reader typography preferences for deterministic pagination.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -557,7 +560,7 @@ fn lower_block(
                 0.0,
                 viewport,
                 measurer,
-                kp_config,
+                &KnuthPlassConfig { hyphenate: false, ..*kp_config },
                 scratch,
                 arena,
             );
@@ -1475,6 +1478,26 @@ fn typeset_inlines(
         }
     }
 
+    let indic_height = if measurer.shapes() {
+        indic_line_height(inlines, &inline_fonts, viewport, measurer)
+    } else {
+        0.0
+    };
+    // Kannada words are long and can be divided almost anywhere. When the right edge is
+    // uneven anyway, let it be a little more so rather than divide a word on every line.
+    let relaxed;
+    let kp_config = if indic_height > 0.0 && block_style.text_align != TextAlign::Justify {
+        relaxed = KnuthPlassConfig {
+            emergency_stretch: kp_config.emergency_stretch.max(avail * RAGGED_SLACK),
+            soft_hyphen_penalty: kp_config.soft_hyphen_penalty * 2.0,
+            flagged_demerits: kp_config.flagged_demerits * 10.0,
+            ..*kp_config
+        };
+        &relaxed
+    } else {
+        kp_config
+    };
+
     let mut items = std::mem::take(&mut scratch.items);
     tokenize_inlines_with_fonts(
         inlines,
@@ -1495,7 +1518,7 @@ fn typeset_inlines(
     let mut broken = std::mem::take(&mut scratch.lines);
     break_items_into(&items, avail, first_line_indent, kp_config, scratch, &mut broken);
     let block_font_px = block_font_px(block_style, viewport);
-    let eff_lh = effective_line_height(block_style, viewport);
+    let eff_lh = effective_line_height(block_style, viewport).max(indic_height);
     let base_line_height = (block_font_px * eff_lh).max(1.0);
 
     let line_start = arena.lines.len() as u32;
@@ -1523,6 +1546,7 @@ fn typeset_inlines(
             eff_lh,
             base_line_height,
             viewport,
+            measurer,
             &mut arena.items,
         );
         arena.lines.push(typeset);
@@ -1535,13 +1559,186 @@ fn typeset_inlines(
     (line_start, line_len, item_start)
 }
 
+/// Part of the line width by which uneven lines of Kannada may differ without penalty.
+const RAGGED_SLACK: f32 = 0.08;
+
+/// Line height, as a multiple of the font size, that the fonts recommend for the Indic text
+/// in `inlines`, or 0 if there is none. Its signs above and below the letters would touch
+/// the next line at a line height made for Latin. Follows the reader's line height setting.
+fn indic_line_height(
+    inlines: &[Inline],
+    inline_fonts: &[Option<(FontSpec, FontMetrics)>],
+    viewport: &Viewport,
+    measurer: &dyn TextMeasurer,
+) -> f32 {
+    let mut height = 0.0_f32;
+    for (inline, font) in inlines.iter().zip(inline_fonts) {
+        if let (Inline::Text { text, .. }, Some((spec, _))) = (inline, font) {
+            if text.is_ascii() {
+                continue;
+            }
+            // One letter of each script, as each can have its own font.
+            let mut seen = 0_u32;
+            for ch in text.chars().filter(|&ch| is_indic(ch)) {
+                let script = 1 << ((ch as u32 - 0x0900) >> 7);
+                // Dandas are shared by all scripts.
+                if seen & script == 0 && !matches!(ch, '\u{0964}' | '\u{0965}') {
+                    seen |= script;
+                    height = height.max(measurer.line_height_em(ch, spec).unwrap_or(0.0));
+                }
+            }
+        }
+    }
+    (height * (viewport.safe_line_height() / 1.45)).clamp(0.0, 4.0)
+}
+
+/// How much wider the first and last box of a line are than line breaking assumed.
+///
+/// It measured parts of a word as they are inside the word. When the line divides the word,
+/// the part is drawn alone, where its first or last letter can have a different shape.
+struct EdgeWidths {
+    first: f32,
+    last: f32,
+    /// Room between the last letter and an added hyphen.
+    hyphen_gap: f32,
+}
+
+impl EdgeWidths {
+    fn new(
+        line: &BrokenLine,
+        items: &[KpItem],
+        inlines: &[Inline],
+        inline_fonts: &[Option<(FontSpec, FontMetrics)>],
+        measurer: &dyn TextMeasurer,
+    ) -> Self {
+        let mut edges = Self { first: 0.0, last: 0.0, hyphen_gap: 0.0 };
+        if !measurer.shapes() || line.start_item >= line.end_item {
+            return edges;
+        }
+        let is_break = |idx: usize| {
+            matches!(items.get(idx), Some(KpItem::Penalty { penalty, .. }) if *penalty > -INF_PENALTY)
+        };
+        let starts_inside = line.start_item > 0 && is_break(line.start_item - 1);
+        let ends_inside = is_break(line.end_item);
+        let line_items = &items[line.start_item..line.end_item];
+        // Boxes of one inline with nothing but unused breaks between them are drawn together.
+        let difference = |part: &mut dyn Iterator<Item = &KpItem>| {
+            let mut slice: Option<TextSliceRef> = None;
+            let mut width = 0.0;
+            let mut boxes = 0;
+            for item in part {
+                match *item {
+                    KpItem::Box { width: w, slice: s, is_image: false } => {
+                        let whole = slice.get_or_insert(s);
+                        if whole.inline_idx != s.inline_idx {
+                            break;
+                        }
+                        whole.byte_start = whole.byte_start.min(s.byte_start);
+                        whole.byte_end = whole.byte_end.max(s.byte_end);
+                        width += w;
+                        boxes += 1;
+                    }
+                    KpItem::Penalty { .. } => {}
+                    _ => break,
+                }
+            }
+            let Some(s) = slice else { return (0.0, 0, 0.0) };
+            match (&inlines[s.inline_idx as usize], &inline_fonts[s.inline_idx as usize]) {
+                (Inline::Text { text, .. }, Some((font, _))) => {
+                    let part = &text[s.byte_start as usize..s.byte_end as usize];
+                    let run = ShapedRun::new(part, font, measurer);
+                    (run.width - width, boxes, run.hyphen_gap())
+                }
+                _ => (0.0, 0, 0.0),
+            }
+        };
+        let mut only_one_word = false;
+        if starts_inside {
+            let boxes;
+            (edges.first, boxes, edges.hyphen_gap) = difference(&mut line_items.iter());
+            only_one_word = boxes == line_items.iter().filter(|i| matches!(i, KpItem::Box { .. })).count();
+        }
+        if ends_inside && !only_one_word {
+            (edges.last, _, edges.hyphen_gap) = difference(&mut line_items.iter().rev());
+        }
+        if line.ends_with_soft_hyphen.is_none() || !ends_inside {
+            edges.hyphen_gap = 0.0;
+        }
+        edges
+    }
+}
+
+/// How the spaces of a line change to make it fit.
+struct SpaceFit {
+    /// Change for each unit of stretch, shrink or width, depending on `kind`.
+    ratio: f32,
+    kind: SpaceChange,
+    /// Total change.
+    added: f32,
+}
+
+enum SpaceChange {
+    None,
+    Stretch,
+    Shrink,
+    /// The line has no shrink but is slightly too wide.
+    Width,
+}
+
+impl SpaceFit {
+    fn new(line_items: &[KpItem], room: f32, justify: bool) -> Self {
+        let none = Self { ratio: 0.0, kind: SpaceChange::None, added: 0.0 };
+        if room.abs() < 1e-4 || (!justify && room > 0.0) {
+            return none;
+        }
+        let (mut widths, mut stretch, mut shrink) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for item in line_items {
+            if let KpItem::Glue { width, stretch: y, shrink: z, .. } = *item {
+                widths += width;
+                stretch += y;
+                shrink += z;
+            }
+        }
+        let (kind, total) = if room > 0.0 {
+            (SpaceChange::Stretch, stretch)
+        } else if shrink > 0.0 {
+            (SpaceChange::Shrink, shrink)
+        } else {
+            (SpaceChange::Width, widths)
+        };
+        if total <= 0.0 {
+            return none;
+        }
+        // Spaces never become narrower than nothing.
+        let added = room.max(-widths);
+        let ratio = added / total;
+        let too_narrow = |item: &KpItem| {
+            matches!(*item, KpItem::Glue { width, shrink, .. } if width + ratio * shrink < 0.0)
+        };
+        if matches!(kind, SpaceChange::Shrink) && line_items.iter().any(too_narrow) {
+            return Self { ratio: added / widths, kind: SpaceChange::Width, added };
+        }
+        Self { ratio, kind, added }
+    }
+
+    fn width(&self, width: f32, stretch: f32, shrink: f32) -> f32 {
+        let part = match self.kind {
+            SpaceChange::None => 0.0,
+            SpaceChange::Stretch => stretch,
+            SpaceChange::Shrink => shrink,
+            SpaceChange::Width => width,
+        };
+        (width + self.ratio * part).max(0.0)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_typeset_line(
     line_idx: usize,
     line: &BrokenLine,
     items: &[KpItem],
     inlines: &[Inline],
-    inline_fonts: &[Option<(FontSpec, crate::metrics::FontMetrics)>],
+    inline_fonts: &[Option<(FontSpec, FontMetrics)>],
     block_style: &ComputedBlockStyle,
     base_x: f32,
     available_width: f32,
@@ -1550,14 +1747,15 @@ fn build_typeset_line(
     eff_lh: f32,
     base_line_height: f32,
     viewport: &Viewport,
+    measurer: &dyn TextMeasurer,
     out_items: &mut Vec<DisplayItem>,
 ) -> TypesetLine {
     let indent = if line_idx == 0 { first_line_indent } else { 0.0 };
     let line_avail = (available_width - indent).max(1.0);
-    let justify = block_style.text_align == TextAlign::Justify
-        // The last line is not stretched, but may have to be shrunk to fit.
-        && (!line.is_forced_or_last || line.adjustment_ratio < 0.0)
-        && line.adjustment_ratio.abs() > 1e-4;
+    let is_justified = block_style.text_align == TextAlign::Justify;
+    let stretches = is_justified && !line.is_forced_or_last;
+    // The last line is not stretched, but may have to be shrunk to fit.
+    let justify = stretches || is_justified && line.adjustment_ratio < 0.0;
 
     // First pass: determine max line height & baseline metrics across fragments on this line.
     let mut line_height = base_line_height;
@@ -1622,12 +1820,21 @@ fn build_typeset_line(
     let baseline_offset = ((line_height - (max_ascent + max_descent)) * 0.5 + max_ascent)
         .clamp(max_ascent.min(line_height), line_height);
 
+    let line_items = &items[line.start_item..line.end_item];
+    let edges = EdgeWidths::new(line, items, inlines, inline_fonts, measurer);
+    // Line breaking estimated the room before the hyphen.
+    let hyphen_width = line.ends_with_soft_hyphen.map_or(0.0, |(inline_idx, width, _)| {
+        let font = inline_fonts.get(inline_idx as usize).and_then(Option::as_ref);
+        font.filter(|_| measurer.shapes()).map_or(width, |(_, fm)| fm.hyphen_width)
+    });
+    let estimated = line.ends_with_soft_hyphen.map_or(0.0, |(_, width, _)| width);
+    let natural_width = line.natural_width + edges.first + edges.last + edges.hyphen_gap
+        + hyphen_width
+        - estimated;
+    let spaces = SpaceFit::new(line_items, line_avail - natural_width, stretches);
+
     // Compute starting x based on alignment.
-    let rendered_width = if justify {
-        line_avail
-    } else {
-        line.natural_width
-    };
+    let rendered_width = natural_width + spaces.added;
     let start_x = match block_style.text_align {
         TextAlign::Left | TextAlign::Justify => base_x + indent,
         TextAlign::Right => base_x + indent + (line_avail - rendered_width).max(0.0),
@@ -1637,13 +1844,20 @@ fn build_typeset_line(
     let mut cursor_x = start_x;
     let line_item_start = out_items.len();
 
-    for item in &items[line.start_item..line.end_item] {
+    for (item_idx, item) in line_items.iter().enumerate() {
         match *item {
             KpItem::Box {
                 width,
                 slice,
                 is_image,
             } => {
+                let mut width = width;
+                if item_idx == 0 {
+                    width += edges.first;
+                }
+                if item_idx + 1 == line_items.len() {
+                    width += edges.last;
+                }
                 if is_image {
                     if let Inline::Image {
                         src,
@@ -1690,7 +1904,10 @@ fn build_typeset_line(
                     let seg_byte_start = *byte_offset + slice.byte_start as usize;
                     let seg_byte_end = *byte_offset + slice.byte_end as usize;
 
-                    let can_merge = if !justify && out_items.len() > line_item_start {
+                    // Parts of one word form one run, so that it is drawn whole. A soft hyphen
+                    // between them is kept in the text, where fonts draw nothing for it.
+                    let mut gap = "";
+                    let can_merge = if out_items.len() > line_item_start {
                         if let Some(DisplayItem::TextRun {
                             x: px,
                             width: pw,
@@ -1702,9 +1919,16 @@ fn build_typeset_line(
                             ..
                         }) = out_items.last()
                         {
+                            if measurer.shapes() && *pbe < seg_byte_start {
+                                let from = pbe.checked_sub(*byte_offset);
+                                gap = from
+                                    .and_then(|from| text.get(from..slice.byte_start as usize))
+                                    .filter(|gap| gap.chars().all(|ch| ch == '\u{00AD}'))
+                                    .unwrap_or("");
+                            }
                             (cursor_x - (*px + *pw)).abs() < 0.05
-                                && *pce == seg_char_start
-                                && *pbe == seg_byte_start
+                                && *pce + gap.chars().count() == seg_char_start
+                                && *pbe + gap.len() == seg_byte_start
                                 && (*psize - font_size_px).abs() < 0.01
                                 && pstyle == style
                                 && plink == link
@@ -1724,7 +1948,8 @@ fn build_typeset_line(
                             ..
                         }) = out_items.last_mut()
                         {
-                            ptext.push_str(seg);
+                            let from = slice.byte_start as usize - gap.len();
+                            ptext.push_str(&text[from..slice.byte_end as usize]);
                             *pw += width;
                             *pce = seg_char_end;
                             *pbe = seg_byte_end;
@@ -1762,16 +1987,7 @@ fn build_typeset_line(
                 shrink,
                 source,
             } => {
-                let actual_glue_w = if justify {
-                    let r = line.adjustment_ratio;
-                    if r >= 0.0 {
-                        width + r * stretch
-                    } else {
-                        (width + r * shrink).max(0.0)
-                    }
-                } else {
-                    width
-                };
+                let actual_glue_w = spaces.width(width, stretch, shrink);
 
                 // For non-justified lines, merge the space character directly into the preceding
                 // contiguous TextRun so display lists are compact and plain_text slices stay exact.
@@ -1825,7 +2041,7 @@ fn build_typeset_line(
     }
 
     // If the line ended at a soft hyphen, emit a visible trailing '-' with zero-length offset span.
-    if let Some((inline_idx, hyphen_w, char_offset)) = line.ends_with_soft_hyphen {
+    if let Some((inline_idx, _, char_offset)) = line.ends_with_soft_hyphen {
         let (style, font_size_px, byte_off) = match inlines.get(inline_idx as usize) {
             Some(Inline::Text {
                 style, byte_offset, ..
@@ -1843,10 +2059,10 @@ fn build_typeset_line(
             ),
         };
         out_items.push(DisplayItem::TextRun {
-            x: cursor_x,
+            x: cursor_x + edges.hyphen_gap,
             y: 0.0,
             baseline: baseline_offset,
-            width: hyphen_w,
+            width: hyphen_width,
             height: line_height,
             text: "-".to_string(),
             style,

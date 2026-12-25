@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 kruthi-epub.workspace = true
 serde.workspace = true
+harfrust.workspace = true
+unicode-segmentation.workspace = true

@@ -68,6 +68,7 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
 - **XML (OPF / NCX / container.xml):** `roxmltree` (zero-copy, fast)
 - **HTML5 Parsing:** `html5ever` with a custom zero-bloat `ArenaSink` (no `markup5ever_rcdom`)
 - **CSS Parsing:** `cssparser` powering our book-subset CSS cascade
+- **Text shaping:** `harfrust`, the HarfBuzz project's own Rust port, which turns letters into a font's glyphs, and `unicode-segmentation` for the parts of text that belong together
 - **Storage & Search:** `rusqlite` (`bundled` + `cache`) with ~750-word `chapter_chunks`, external-content `FTS5` triggers, BM25 snippets, and `PRAGMA cache_size = -8000`
 - **Serialization & IDs:** `serde`, `serde_json`, `thiserror`, `uuid` (v7 time-ordered IDs for HLC sync ops)
 - **HTTP / Streaming (AI):** `ureq` (`rustls` + `gzip`, behind optional `http-ureq` feature — no `tokio`, no `reqwest`)
@@ -81,10 +82,12 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
 2. **Knuth-Plass Typesetting & Pagination Engine (`kruthi-layout`):**
    - Optimal paragraph line breaking (Knuth-Plass dynamic programming with configurable glue/penalty/demerits and greedy fallback for pathological lines).
    - Widow/orphan control, `keep-with-next` for headings, clean page breaks, and deterministic page numbering across a viewport `(width, height, font_metrics)`.
+   - Real fonts through `FontSet`: Kannada letters join, Latin letters kern, and text falls back from one font to the next. The app supplies the font files. Words are shaped once and kept. Without fonts, widths are estimates.
+   - Kannada is set by syllable (akshara). Lines, taps and highlights never cut through one, long words divide between syllables with a hyphen, and lines are as tall as the font recommends. Right-to-left lines are not supported yet.
    - Outputs a renderer-agnostic **Page Display List** (positioned text runs, rules, images, hit-testable character spans) so any native frontend (Metal, Vulkan, Direct2D, Skia, Vello, Canvas) can render at 120fps.
    - **Resilient Locators & Highlight Anchoring:** Byte/char offsets + chapter index + EPUB CFI string + text-quote context (`prefix`, `exact`, `suffix`) with 4-tier fallback resolution (`ExactOffset` -> `Cfi` -> `TextQuote` -> `Fuzzy`) so highlights never break on reflow or font-size changes.
 3. **Local-First Store & Sync Op-Log (`kruthi-store`):**
-   - SQLite schema for `books`, `chapter_chunks`, `chapters_fts` (external-content FTS5 virtual table with BM25 ranking & snippet extraction), `reading_progress`, `highlights`, `notes`, and `sync_ops` (append-only, HLC-ordered operations with LWW + tombstone non-resurrection and deferred replay).
+   - SQLite schema for `books`, `chapter_chunks`, `chapters_fts` (external-content FTS5 virtual table with BM25 ranking & snippet extraction, reading `search_text`, a view that leaves out soft hyphens and joiners), `reading_progress`, `highlights`, `notes`, and `sync_ops` (append-only, HLC-ordered operations with LWW + tombstone non-resurrection and deferred replay).
 4. **Book-Native, Future-Proof AI (`kruthi-ai`):**
    - Unified `AiProvider` trait supporting: **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, and **any OpenAI-compatible local/custom endpoint** (Ollama with `/api/tags` fallback, LM Studio, vLLM).
    - **Zero-hardcoded model lock-in:** Dynamic `/models` catalog fetching + free-text arbitrary model IDs so new models work immediately without app updates.
@@ -101,7 +104,7 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
    - Full EPUB 2 & 3 reader: `META-INF/container.xml`, OPF metadata/manifest/spine, NCX & EPUB3 Nav TOC, resource lookup, HTML5 `ArenaSink` -> `ChapterDocument` IR, book CSS cascade.
    - Synthetic EPUB generator (`generate_sample_epub`, `generate_stress_epub`, `write_stress_epub`).
 2. **M2 — `kruthi-layout` (Complete):**
-   - Pluggable `TextMeasurer` trait (`ProportionalMeasurer` and `MonospaceMeasurer` for headless layout & tests, ready for HarfBuzz/Parley shaping in native shells).
+   - Pluggable `TextMeasurer` trait (`FontSet` for real fonts; `ProportionalMeasurer` and `MonospaceMeasurer` for headless layout & tests).
    - Knuth-Plass optimal line-breaking algorithm + pagination engine (widow/orphan control, heading `keep-with-next`).
    - Renderer-agnostic Display List + hit-testing + 4-tier resilient `Locator` / `HighlightAnchor` resolution.
 3. **M3 — `kruthi-store` (Complete):**
@@ -121,7 +124,7 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
 | Command | Synopsis |
 | :--- | :--- |
 | `inspect` | `kruthi-cli inspect <epub-path> [--json]` |
-| `paginate` | `kruthi-cli paginate <epub-path> [--chapter 0] [--width 600] [--height 800] [--font-size 16] [--line-height 1.5] [--margin 40] [--page P] [--json]` |
+| `paginate` | `kruthi-cli paginate <epub-path> [--chapter 0] [--width 600] [--height 800] [--font-size 16] [--line-height 1.5] [--margin 40] [--font PATH]... [--page P] [--json]` |
 | `search` | `kruthi-cli search <epub-path> <query> [--db <path>] [--limit 20] [--json]` |
 | `bench` | `kruthi-cli bench [--chapters 100] [--words-per-chapter 10000] [--epub <path>] [--db <path>] [--iterations 10] [--strict] [--json]` |
 

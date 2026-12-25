@@ -1,17 +1,20 @@
 //! Pluggable text measurement trait and deterministic built-in measurers.
 //!
-//! Native frontends can plug in HarfBuzz / Parley / CoreText / DirectWrite via
-//! [`TextMeasurer`], while headless layout, CLI pagination, and tests use
-//! [`ProportionalMeasurer`] or [`MonospaceMeasurer`].
+//! [`FontSet`](crate::FontSet) measures with real fonts. Without fonts, headless layout, CLI
+//! pagination, and tests use [`ProportionalMeasurer`] or [`MonospaceMeasurer`].
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use kruthi_epub::{ComputedInlineStyle, FontFamily, FontStyle, FontWeight};
+
+use crate::shaping::{FontFace, FontId, ShapedWord};
 
 /// Maximum supported font size in logical pixels to prevent float overflow in metrics/layout.
 pub const MAX_FONT_SIZE_PX: f32 = 4096.0;
 
 #[inline]
-fn clamp_font_size_px(size_px: f32) -> f32 {
+pub(crate) fn clamp_font_size_px(size_px: f32) -> f32 {
     if size_px.is_finite() {
         size_px.clamp(1.0, MAX_FONT_SIZE_PX)
     } else {
@@ -111,6 +114,27 @@ pub trait TextMeasurer: Send + Sync {
     /// Returns `Some((table, scale))` where the advance width of any ASCII byte `b < 128`
     /// is `table[b as usize] * scale`. Returning `None` falls back to [`Self::measure_str`].
     fn ascii_width_table(&self, _font: &FontSpec) -> Option<(&'static [f32; 128], f32)> {
+        None
+    }
+
+    /// `true` if [`Self::shape_word`] returns glyphs. Letters are then joined and kerned, and
+    /// words are measured, broken, tapped and highlighted as they are drawn.
+    fn shapes(&self) -> bool {
+        false
+    }
+
+    /// Turn a word, which has no spaces, into glyphs. `None` if this measurer has no fonts.
+    fn shape_word(&self, _word: &str, _font: &FontSpec) -> Option<Arc<ShapedWord>> {
+        None
+    }
+
+    /// How to draw the glyphs of `id`. `None` if this measurer has no such font.
+    fn font_face(&self, _id: FontId) -> Option<FontFace> {
+        None
+    }
+
+    /// Line height in ems recommended by the font that `ch` is drawn with.
+    fn line_height_em(&self, _ch: char, _font: &FontSpec) -> Option<f32> {
         None
     }
 }

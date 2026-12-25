@@ -35,6 +35,10 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "2.0"
 
+# Fonts and text shaping: kruthi-layout
+harfrust = "0.16"
+unicode-segmentation = "1.14"
+
 # M3: kruthi-store
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 uuid = "1.30"

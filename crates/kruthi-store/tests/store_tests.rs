@@ -1599,3 +1599,143 @@ fn unnamed_books_are_not_matched_by_a_shared_identifier() {
     };
     assert!(store.find_same_book(&identity).unwrap().is_none());
 }
+
+fn index_texts(store: &mut Store, book_id: &str, texts: &[&str]) {
+    store.upsert_book(&BookRecord::new(book_id, "Book", 1)).unwrap();
+    let docs = texts.iter().enumerate().map(|(i, text)| SearchDocument {
+        chapter_index: i as u32,
+        title: None,
+        plain_text: (*text).into(),
+    });
+    store.index_book_chapters(book_id, &docs.collect::<Vec<_>>()).unwrap();
+}
+
+fn chapters_found(store: &Store, query: &str) -> Vec<u32> {
+    let mut found: Vec<u32> =
+        store.search(query, None, None, 20).unwrap().iter().map(|h| h.chapter_index).collect();
+    found.sort_unstable();
+    found
+}
+
+#[test]
+fn kannada_search_matches_whole_words() {
+    let mut store = Store::open_in_memory().unwrap();
+    let texts = ["ಅವನು ಕೂತು ಓದಿದನು.", "ಇದು ಒಂದು ಕೃತಿ.", "हिन्दी की किताब", "Cafe\u{301} and naïve"];
+    index_texts(&mut store, "b1", &texts);
+    assert_eq!(chapters_found(&store, "ಕೂತು"), [0]);
+    assert_eq!(chapters_found(&store, "ಕೃತಿ"), [1]);
+    // Parts of a word are not words, unless asked for.
+    assert_eq!(chapters_found(&store, "ಕ"), [0; 0]);
+    assert_eq!(chapters_found(&store, "ಕೂ*"), [0]);
+    assert_eq!(chapters_found(&store, "किताब"), [2]);
+    // Latin accents are still ignored, in either form.
+    for query in ["cafe", "café", "cafe\u{301}", "naive"] {
+        assert_eq!(chapters_found(&store, query), [3], "{query}");
+    }
+}
+
+#[test]
+fn old_search_index_is_rebuilt() {
+    let path = std::env::temp_dir().join(format!("kruthi-schema-v2-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    index_texts(&mut Store::open(&path).unwrap(), "b1", &["ಕೂತು", "ಕೃತಿ"]);
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "DROP TRIGGER chapter_chunks_ai;
+             DROP TRIGGER chapter_chunks_bd;
+             DROP TRIGGER chapter_chunks_bu;
+             DROP TRIGGER chapter_chunks_au;
+             DROP TABLE chapters_fts;
+             DROP VIEW search_text;
+             CREATE VIRTUAL TABLE chapters_fts USING fts5(
+                 title, body, book_id UNINDEXED, chapter_index UNINDEXED,
+                 content='chapter_chunks', content_rowid='rowid',
+                 tokenize='unicode61 remove_diacritics 2');
+             CREATE TRIGGER chapter_chunks_ai AFTER INSERT ON chapter_chunks BEGIN
+                 INSERT INTO chapters_fts(rowid, title, body, book_id, chapter_index)
+                 VALUES (new.rowid, new.title, new.body, new.book_id, new.chapter_index);
+             END;
+             CREATE TRIGGER chapter_chunks_ad AFTER DELETE ON chapter_chunks BEGIN
+                 INSERT INTO chapters_fts(chapters_fts, rowid, title, body, book_id, chapter_index)
+                 VALUES ('delete', old.rowid, old.title, old.body, old.book_id, old.chapter_index);
+             END;
+             INSERT INTO chapters_fts(chapters_fts) VALUES ('rebuild');
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(chapters_found(&store, "ಕೂತು"), [0]);
+    // Books added, indexed again and removed later are still followed.
+    index_texts(&mut store, "b2", &["", "", "ಕೂತು", "ಬಸ್\u{200C}ನಲ್ಲಿ"]);
+    assert_eq!(chapters_found(&store, "ಕೂತು"), [0, 2]);
+    index_texts(&mut store, "b2", &["", "ಕೂತು", "", "ಬಸ್\u{200C}ನಲ್ಲಿ"]);
+    assert_eq!(chapters_found(&store, "ಕೂತು"), [0, 1]);
+    store.clear_index("b1").unwrap();
+    assert_eq!(chapters_found(&store, "ಕೂತು"), [1]);
+    assert_eq!(chapters_found(&store, "ಕೃತಿ"), [0; 0]);
+    store.fts_integrity_check().unwrap();
+    drop(store);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn kannada_search_ignores_invisible_joiners() {
+    let mut store = Store::open_in_memory().unwrap();
+    let texts = [
+        "ಅವನು ಬಸ್\u{200C}ನಲ್ಲಿ ಬಂದ",
+        "ಅದು ಧರ್\u{200D}ಮ",
+        "ಈ ವಿಶ್ವ\u{AD}ವಿದ್ಯಾಲಯ",
+        // ತೋಟ, with its vowel sign typed in three parts.
+        "ಈ ತ\u{CC6}\u{CC2}\u{CD5}ಟ",
+        "ಕನ್ನಡ ಕಿ",
+        "ಕನಡ ಕ \u{200C} \u{200D}",
+    ];
+    index_texts(&mut store, "b1", &texts);
+    store.fts_integrity_check().unwrap();
+    for (query, found) in [
+        ("ಬಸ್ನಲ್ಲಿ", &[0][..]),
+        ("ಬಸ್\u{200C}ನಲ್ಲಿ", &[0]),
+        ("ಬಸ್", &[]),
+        ("ಬಸ್*", &[0]),
+        ("ಧರ್ಮ", &[1]),
+        ("ಧರ್\u{200D}ಮ", &[1]),
+        ("ವಿಶ್ವವಿದ್ಯಾಲಯ", &[2]),
+        ("ವಿಶ್ವ\u{AD}ವಿದ್ಯಾಲಯ", &[2]),
+        ("ವಿಶ್ವ", &[]),
+        ("ತೋಟ", &[3]),
+        ("ತ\u{CC6}\u{CC2}\u{CD5}ಟ", &[3]),
+        // Signs still tell words apart.
+        ("ಕನ್ನಡ", &[4]),
+        ("ಕನಡ", &[5]),
+        ("ಕಿ", &[4]),
+        ("ಕ", &[5]),
+    ] {
+        assert_eq!(chapters_found(&store, query), found, "{query}");
+    }
+    let hits = store.search("ಬಸ್ನಲ್ಲಿ", None, None, 5).unwrap();
+    assert_eq!(hits[0].snippet, "ಅವನು [ಬಸ್\u{200C}ನಲ್ಲಿ] ಬಂದ");
+    let raw = store.search_raw_fts("ಬಸ್\u{200C}ನಲ್ಲಿ AND ಬಂದ", None, None, 5).unwrap();
+    assert_eq!(raw.len(), 1);
+}
+
+#[test]
+fn opening_waits_for_another_process_that_is_updating_the_library() {
+    let path = std::env::temp_dir().join(format!("kruthi-busy-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    drop(Store::open(&path).unwrap());
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    // As if this process were in the middle of a long update.
+    raw.execute_batch("PRAGMA user_version = 2; BEGIN IMMEDIATE; PRAGMA user_version = 3;").unwrap();
+    let other = {
+        let path = path.clone();
+        std::thread::spawn(move || Store::open(&path).map(|s| s.schema_version().unwrap()))
+    };
+    // Longer than SQLite waits by itself.
+    std::thread::sleep(std::time::Duration::from_millis(5_600));
+    raw.execute_batch("COMMIT").unwrap();
+    assert_eq!(other.join().unwrap().unwrap(), 3);
+    drop(raw);
+    std::fs::remove_file(&path).unwrap();
+}

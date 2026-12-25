@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use kruthi_epub::{Color, ComputedInlineStyle};
 
 use crate::metrics::{FontSpec, TextMeasurer};
+use crate::shaping::{FontId, ShapedRun};
 
 /// Axis-aligned rectangle in logical page coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -127,11 +128,30 @@ pub struct HitTestResult {
     pub item_index: usize,
 }
 
+/// Glyphs of one font and size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GlyphRun {
+    /// The [`DisplayItem::TextRun`] these glyphs belong to.
+    pub item_index: u32,
+    pub font: FontId,
+    pub font_size_px: f32,
+    pub glyphs: Vec<PositionedGlyph>,
+}
+
+/// A glyph with its origin in page coordinates, where `y` points down.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PositionedGlyph {
+    pub glyph_id: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
 impl PageDisplayList {
     /// Hit-test logical page coordinates `(x, y)` against text runs on this page.
     ///
     /// Ignores zero-length decorative runs (such as list markers or synthesized soft hyphens)
-    /// and resolves the exact UTF-8 character under `(x, y)`.
+    /// and resolves the exact UTF-8 character under `(x, y)`. With real fonts, a point on
+    /// joined letters resolves to the first of them.
     pub fn hit_test(&self, x: f32, y: f32, measurer: &dyn TextMeasurer) -> Option<HitTestResult> {
         if !x.is_finite() || !y.is_finite() {
             return None;
@@ -169,6 +189,16 @@ impl PageDisplayList {
                 style.font_weight,
                 style.font_style,
             );
+            if measurer.shapes() {
+                let run = ShapedRun::new(text, &font, measurer).fit(*width);
+                let hit = run.byte_at(x - *rx);
+                return Some(HitTestResult {
+                    char_offset: *char_offset_start + text[..hit].chars().count(),
+                    byte_offset: *byte_offset_start + hit,
+                    link_href: link_href.clone(),
+                    item_index,
+                });
+            }
             let measured_total = measurer.measure_str(text, &font);
             let mut rel_x = (x - *rx).clamp(0.0, *width);
             if *width > 0.0 && measured_total > 0.0 && (measured_total - *width).abs() > 0.01 {
@@ -203,12 +233,65 @@ impl PageDisplayList {
         None
     }
 
+    /// Glyphs to draw for the text on this page, in the order of [`Self::items`].
+    ///
+    /// Empty if `measurer` has no fonts. It must be the one the page was laid out with.
+    /// Colours, underlines and the like are in the item each run comes from.
+    pub fn glyph_runs(&self, measurer: &dyn TextMeasurer) -> Vec<GlyphRun> {
+        let mut out: Vec<GlyphRun> = Vec::new();
+        if !measurer.shapes() {
+            return out;
+        }
+        for (item_index, item) in self.items.iter().enumerate() {
+            let DisplayItem::TextRun {
+                x,
+                baseline,
+                width,
+                text,
+                style,
+                font_size_px,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let font = FontSpec::new(
+                style.font_family.clone(),
+                *font_size_px,
+                style.font_weight,
+                style.font_style,
+            );
+            let run = ShapedRun::new(text, &font, measurer).fit(*width);
+            let first = out.len();
+            for part in &run.parts {
+                for glyph in part.word.iter().flat_map(|w| &w.glyphs) {
+                    let positioned = PositionedGlyph {
+                        glyph_id: glyph.glyph_id,
+                        x: *x + part.x + glyph.x * run.size_px,
+                        y: *baseline - glyph.y * run.size_px,
+                    };
+                    match out[first..].last_mut() {
+                        Some(last) if last.font == glyph.font => last.glyphs.push(positioned),
+                        _ => out.push(GlyphRun {
+                            item_index: item_index as u32,
+                            font: glyph.font,
+                            font_size_px: run.size_px,
+                            glyphs: vec![positioned],
+                        }),
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Compute highlight/selection rectangles for the half-open character range
     /// `[start_char..end_char)` on this page.
     ///
     /// Returns an empty `Vec` if `start_char == end_char`. Reversed ranges
     /// (`start_char > end_char`) are normalized automatically. Consecutive rectangles
-    /// on the same visual line are coalesced cleanly.
+    /// on the same visual line are coalesced cleanly. With real fonts, joined letters are
+    /// always covered whole.
     pub fn selection_rects(
         &self,
         start_char: usize,
@@ -276,6 +359,18 @@ impl PageDisplayList {
                 style.font_weight,
                 style.font_style,
             );
+            if measurer.shapes() {
+                let run = ShapedRun::new(text, &font, measurer).fit(*width);
+                if let Some((x0, x1)) = run.extent(b0..b1) {
+                    raw_rects.push(Rect {
+                        x: *rx + x0,
+                        y: *ry,
+                        width: x1 - x0,
+                        height: *height,
+                    });
+                }
+                continue;
+            }
             let measured_total = measurer.measure_str(text, &font);
             let scale = if measured_total > 0.0 && (*width - measured_total).abs() > 0.01 {
                 *width / measured_total

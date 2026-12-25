@@ -16,7 +16,7 @@ use kruthi_epub::{
 };
 use kruthi_layout::{
     layout_chapter, resolve_cfi, HighlightAnchor as LayoutAnchor,
-    ProportionalMeasurer, TextMeasurer, Viewport,
+    FontFace, FontId, FontSet, GlyphRun, ProportionalMeasurer, TextMeasurer, Viewport,
 };
 use kruthi_store::{
     BookIdentity, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
@@ -109,6 +109,14 @@ impl KruthiEngine {
         self.measurer = measurer;
         self.layout_cache.clear();
         self
+    }
+
+    /// Set books with real fonts, joining and kerning letters as the fonts say.
+    ///
+    /// Kannada and other scripts whose letters combine need this. [`Self::page_glyphs`]
+    /// then returns what to draw.
+    pub fn with_fonts(self, fonts: FontSet) -> Self {
+        self.with_measurer(Box::new(fonts))
     }
 
     /// Configure the bounded chapter display-list LRU cache capacity (clamped to `1..=6`).
@@ -504,6 +512,30 @@ impl KruthiEngine {
                 page_count,
             })?;
         Ok(page_to_dto(page))
+    }
+
+    /// Glyphs to draw for the text of a page. Each run names the item of
+    /// [`Self::get_page`] that it belongs to. Empty without [`Self::with_fonts`].
+    pub fn page_glyphs(
+        &mut self,
+        book_id: &str,
+        chapter_index: u32,
+        page_index: u32,
+        viewport: Viewport,
+    ) -> Result<Vec<GlyphRun>, KruthiError> {
+        let cached = self.get_or_layout_chapter(book_id, chapter_index, &viewport)?;
+        let pages = &cached.layout.pages;
+        let page = pages.get(page_index as usize).ok_or(KruthiError::PageOutOfBounds {
+            page_index,
+            page_count: usize_to_u32(pages.len()),
+        })?;
+        Ok(page.glyph_runs(self.measurer.as_ref()))
+    }
+
+    /// How to draw glyphs of the font `id` in a [`GlyphRun`]: which of the added font files
+    /// to use, and at which weight.
+    pub fn font_face(&self, id: FontId) -> Option<FontFace> {
+        self.measurer.font_face(id)
     }
 
     /// Hit-test logical page coordinates `(x, y)` against text runs on a page.
