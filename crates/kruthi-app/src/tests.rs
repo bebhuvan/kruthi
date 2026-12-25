@@ -106,12 +106,13 @@ fn books_go_on_a_named_shelf_and_stay_there() {
     draw(&mut app);
     assert_eq!(app.screen(), &Screen::Add, "an empty library asks for books");
     let file = home.book();
+    app.input(Input::Drop(home.long_book()));
     add(&mut app, &file);
     assert_eq!(app.screen(), &Screen::Arrivals);
     // Kruthi keeps its own copy.
     std::fs::remove_file(file).unwrap();
 
-    click(&mut app, 288.0, 832.0);
+    press(&mut app, &Action::NameShelf);
     app.input(Input::Text("Sea".into()));
     key(&mut app, Key::Enter);
     key(&mut app, Key::Escape);
@@ -122,7 +123,7 @@ fn books_go_on_a_named_shelf_and_stay_there() {
     let app = home.open();
     let rows = app.lib.rows();
     assert_eq!(rows.len(), 1);
-    assert_eq!((rows[0].name.as_str(), rows[0].books.as_slice()), ("Sea", &[0][..]));
+    assert_eq!((rows[0].name.as_str(), rows[0].books.as_slice()), ("Sea", &[0, 1][..]));
     assert!(app.lib.books[0].file.exists());
 }
 
@@ -285,6 +286,41 @@ fn with_book(home: &Home, book: &Path) -> (App, String) {
     add(&mut app, book);
     let id = app.lib.books[0].id.clone();
     (app, id)
+}
+
+#[test]
+fn a_book_that_is_added_is_read_at_once() {
+    let home = Home::new("once");
+    let book = home.long_book();
+    let mut app = home.open();
+    draw(&mut app);
+    add(&mut app, &book);
+    assert_eq!(app.screen(), &Screen::Reading);
+    for _ in 0..3 {
+        key(&mut app, Key::Right);
+    }
+    let place = app.reading_at();
+    app.finish();
+    drop(app);
+
+    // Again, it goes on where it was left.
+    let mut app = home.open();
+    draw(&mut app);
+    add(&mut app, &book);
+    assert_eq!((app.screen(), app.reading_at()), (&Screen::Reading, place));
+    app.close_reader();
+
+    // Several stand in a row, and each can be read from there.
+    app.input(Input::Drop(book));
+    let other = home.book();
+    add(&mut app, &other);
+    assert_eq!(app.screen(), &Screen::Arrivals);
+    let id = app.import.new[0].clone();
+    press(&mut app, &Action::Go(Screen::Edit(id.clone())));
+    key(&mut app, Key::Escape);
+    app.go(Screen::Arrivals);
+    press(&mut app, &Action::Read { book_id: id, from_start: false });
+    assert_eq!(app.screen(), &Screen::Reading);
 }
 
 #[test]

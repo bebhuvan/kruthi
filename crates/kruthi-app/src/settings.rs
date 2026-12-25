@@ -76,14 +76,14 @@ impl Colour {
 
     pub const fn ink(self, is_night: bool) -> Ink {
         Ink::new(match (self, is_night) {
-            (Colour::Yellow, false) => 0xffe04a,
-            (Colour::Pink, false) => 0xffb9c9,
-            (Colour::Green, false) => 0xb4e6a0,
-            (Colour::Blue, false) => 0xa9d6f7,
-            (Colour::Yellow, true) => 0x66560a,
-            (Colour::Pink, true) => 0x732c42,
-            (Colour::Green, true) => 0x2b5a34,
-            (Colour::Blue, true) => 0x254f78,
+            (Colour::Yellow, false) => 0xf9e88a,
+            (Colour::Pink, false) => 0xf5c6d2,
+            (Colour::Green, false) => 0xc4e4b8,
+            (Colour::Blue, false) => 0xb7d8f2,
+            (Colour::Yellow, true) => 0x51481a,
+            (Colour::Pink, true) => 0x5a303e,
+            (Colour::Green, true) => 0x2a4a35,
+            (Colour::Blue, true) => 0x284662,
         })
     }
 }

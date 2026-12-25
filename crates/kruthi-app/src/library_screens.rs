@@ -105,8 +105,8 @@ impl App {
         }
     }
 
-    /// A book on a shelf, with its title below the line.
-    fn draw_standing(&mut self, index: usize, r: Rect, title_type: Type, author_type: Type) {
+    /// A book on a shelf, with its title below the line. Returns where the words end.
+    fn draw_standing(&mut self, index: usize, r: Rect, title_type: Type, author_type: Type) -> f32 {
         let palette = self.palette();
         let book = self.lib.books[index].clone();
         self.draw_cover(index, book.cover, r, r);
@@ -128,10 +128,12 @@ impl App {
             if let Some((page, pages)) = self.place_of(index) {
                 let place = format!("Page {page} of {pages}");
                 self.cv.text_in(r.x, y, small, &place, author_type, palette.quiet);
+                y += small;
             }
         }
         let area = self.cv.clip().meet(&Rect::new(r.x, r.y, r.w, r.h + 120.0));
         self.zones.push(Zone { area, action: Action::OpenBook(book.id), cover: Some(r) });
+        y
     }
 
     pub(crate) fn draw_shelf(&mut self, kind: &ShelfKind) {
@@ -513,11 +515,12 @@ impl App {
             let width = ratio(self, index) * tall;
             let r = Rect::new(x, line - tall, width, tall);
             if self.cv.shows(&Rect::new(x, NAV, width, h)) {
-                self.draw_standing(index, r, T20, T18);
-                // From here a book is put right rather than read.
+                let below = self.draw_standing(index, r, T20, T18);
+                let id = self.lib.books[index].id.clone();
                 if let Some(zone) = self.zones.last_mut() {
-                    zone.action = Action::Go(Screen::Edit(self.lib.books[index].id.clone()));
+                    zone.action = Action::Read { book_id: id.clone(), from_start: false };
                 }
+                self.button((x, below, 32.0), "Edit", T18, palette.quiet, Action::Go(Screen::Edit(id)));
             }
             x += width + 36.0;
         }
@@ -527,7 +530,7 @@ impl App {
         self.nav();
     }
 
-    /// The row at the foot that asks where the new books should go.
+    /// The quiet row at the foot for putting the new books on a shelf. They can be read without.
     fn draw_choices(&mut self, top: f32, count: usize, is_naming: bool) {
         let palette = self.palette();
         let w = self.cv.width;
@@ -553,8 +556,7 @@ impl App {
             2 => "Put both on".into(),
             _ => format!("Put all {} on", in_words(count)),
         };
-        let asked = self.cv.text_in(EDGE, top + 3.0, 60.0, &ask, T20, palette.quiet);
-        let large = Type::size(36.0).tracked(-0.01);
+        let asked = self.cv.text_in(EDGE, top, 60.0, &ask, T20, palette.quiet);
         let shelves: Vec<(String, Action)> = self
             .lib
             .shelves
@@ -562,20 +564,20 @@ impl App {
             .map(|s| (s.name.clone(), Action::PutOn(s.id.clone())))
             .chain([("A new shelf".to_string(), Action::NameShelf)])
             .collect();
-        let start = EDGE + asked + 34.0;
+        let start = EDGE + asked + 22.0;
         let area = Rect::new(start - 6.0, top, w - start, 60.0);
-        let total: f32 = shelves.iter().map(|(name, _)| self.text_width(name, large) + 34.0).sum();
+        let total: f32 = shelves.iter().map(|(name, _)| self.text_width(name, T20) + 26.0).sum();
         let at = self.scrolled(ScrollId::Choices, area, false, total + EDGE - area.w);
         self.cv.push_clip(area);
         let mut x = start - at;
         for (name, action) in shelves {
-            let width = self.text_width(&name, large);
+            let width = self.text_width(&name, T20);
             if self.is_under_mouse(&Rect::new(x, top, width, 60.0)) {
-                self.link((x, top, 60.0), &name, large, palette.ink, action);
+                self.link((x, top, 60.0), &name, T20, palette.ink, action);
             } else {
-                self.button((x, top, 60.0), &name, large, palette.ink, action);
+                self.button((x, top, 60.0), &name, T20, palette.ink, action);
             }
-            x += width + 34.0;
+            x += width + 26.0;
         }
         self.cv.pop_clip();
     }
@@ -666,7 +668,7 @@ impl App {
         }
 
         let foot = line + 14.0;
-        let back = if book.card.shelf_id.is_none() && self.import.new.iter().any(|n| n == id) {
+        let back = if self.import.new.iter().any(|n| n == id) && self.import.new.len() > 1 {
             Screen::Arrivals
         } else {
             Screen::Book(id.to_string())
