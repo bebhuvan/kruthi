@@ -66,10 +66,13 @@ p{text-wrap:pretty}
 .words p{max-width:25em;font-size:clamp(20px,1.7vw,24px);line-height:1.42;padding-top:.35em}
 .words p+p{padding-top:.8em}
 #why,#books,#reading,#notes,#yours,#kannada{padding-top:clamp(90px,11vw,168px)}
-#books picture,#reading picture,#kannada picture{display:block;width:calc(100% - var(--edge)*2);max-width:1312px;margin:clamp(32px,3.6vw,56px) auto 0;outline:1.25px solid var(--ink)}
+.app{display:block;width:calc(100% - var(--edge)*2);max-width:1312px;margin:clamp(32px,3.6vw,56px) auto 0;outline:1.25px solid var(--ink)}
 /* The marked lines of the same picture, from between two lines to between two others. */
-#notes picture{display:block;position:relative;overflow:hidden;max-width:1440px;margin:clamp(32px,3.6vw,56px) auto 0;aspect-ratio:1440/384}
-#notes img{position:absolute;width:200%;left:-100%;top:-190.4%}
+#notes .near{display:block;position:relative;overflow:hidden;max-width:1440px;margin:clamp(32px,3.6vw,56px) auto 0;aspect-ratio:1440/384}
+.near img{position:absolute;width:200%;left:-100%;top:-190.4%}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:0 clamp(20px,2.8vw,40px);max-width:1440px;margin:auto;padding:0 var(--edge)}
+.pair .app{width:100%;margin-top:clamp(20px,2.8vw,40px)}
+.pair p{margin-top:14px;font-size:20px;line-height:28px}
 
 /* Type and paper */
 #type{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto 1fr;margin-top:clamp(32px,4vw,60px);font-family:var(--face)}
@@ -144,16 +147,16 @@ article .verse{text-align:left;line-height:39.5px}
   footer{width:auto;right:var(--edge);bottom:22px;font-size:15px;line-height:20px}
 }
 @media(max-width:860px){
-  header{height:72px;font-size:18px}nav{gap:18px}
+  header{height:72px;font-size:18px}nav{gap:clamp(13px,4.6vw,18px)}
   nav a[href="#why"]{display:none}
   .shelf{--tall:300px}.row{gap:22px}
   .words,#type,#hello{grid-template-columns:minmax(0,1fr)}
   .sample{grid-row:auto;justify-self:start;margin:0 var(--edge);width:auto;min-height:0;padding:0 0 56px;order:2;text-align:left;hyphens:auto}
   .panel{padding:0 var(--edge) 40px}.papers{order:1;min-height:210px;margin-bottom:48px;font-size:17px}
-  #books picture,#reading picture,#kannada picture{width:100%;max-width:560px;outline:0}
+  .app{width:100%;max-width:560px;outline:0}.pair{display:block;padding:0}.pair p{padding:0 var(--edge)}
   .papers button{padding:0 0 18px 7px}.papers button:first-child{padding-left:var(--edge)}
   .word{display:block}.kruthi{font-size:60vw}.meaning{margin-top:9vw}
-  #notes picture{aspect-ratio:1270/384}#notes img{width:226.8%;left:-116.5%}
+  .near{aspect-ratio:1270/384!important}.near img{width:226.8%;left:-116.5%}
   #contents dl div{display:block;padding:11px 0}#contents dt{font-size:27px}
   dialog[open]{display:block;overflow-y:auto}
   .front{width:min(56vw,34dvh);margin:72px auto 0}
