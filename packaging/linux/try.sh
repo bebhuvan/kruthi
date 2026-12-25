@@ -16,6 +16,6 @@ KRUTHI="$place/kruthi-linux-$(uname -m)/kruthi" xvfb-run -a -s "-screen 0 1440x9
 '
 test -f "$KRUTHI_HOME/library.sqlite"
 # Most of what is seen has to be the colour of a page.
-seen=$(convert target/window.png -sample 19x19! txt:- | grep -ci "#eff0f1")
+seen=$(convert target/window.png -sample 19x19! txt:- | grep -ci "#ffffff")
 echo "$seen of 361 points have the colour of a page."
 test "$seen" -gt 180
