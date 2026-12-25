@@ -2,6 +2,7 @@
 
 pub mod annotations;
 pub mod error;
+pub mod identity;
 pub mod library;
 pub mod models;
 pub mod schema;
@@ -13,6 +14,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 pub use error::{Result, StoreError};
+pub use identity::BookIdentity;
 pub use models::{
     BookRecord, EntityType, HighlightAnchor, HighlightRecord, Locator, MergeReport, NoteRecord,
     OpKind, ReadingProgress, SearchDocument, SearchHit, SyncOp,

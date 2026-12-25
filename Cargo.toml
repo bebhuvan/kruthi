@@ -37,7 +37,7 @@ thiserror = "2.0"
 
 # M3: kruthi-store
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
-uuid = { version = "1.30", features = ["v7"] }
+uuid = "1.30"
 
 # M4: kruthi-ai
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }

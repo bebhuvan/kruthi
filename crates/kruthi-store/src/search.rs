@@ -1,10 +1,10 @@
 use std::borrow::Borrow;
 
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::error::{Result, StoreError};
 use crate::library::{active_book_exists_tx, clear_book_chunks_tx};
-use crate::models::{SearchDocument, SearchHit};
+use crate::models::{Locator, SearchDocument, SearchHit};
 use crate::Store;
 
 /// Target word count per FTS5 search chunk (~750 words keeps `snippet()` sub-millisecond).
@@ -188,6 +188,39 @@ pub fn escape_fts5_query(raw: &str) -> Option<String> {
 }
 
 impl Store {
+    /// Up to `max_chars` of indexed text on each side of a position, as `(before, after)`.
+    ///
+    /// Returns `None` if the chapter is not indexed or ends before the position.
+    pub fn indexed_text_around(
+        &self,
+        book_id: &str,
+        position: &Locator,
+        max_chars: usize,
+    ) -> Result<Option<(String, String)>> {
+        let chunk: Option<(u32, String)> = self
+            .conn
+            .prepare_cached(
+                "SELECT char_offset, body FROM chapter_chunks
+                 WHERE book_id = ?1 AND chapter_index = ?2 AND char_offset <= ?3
+                 ORDER BY char_offset DESC LIMIT 1",
+            )?
+            .query_row(
+                params![book_id, position.chapter_index, position.char_offset],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(chunk.and_then(|(chunk_start, body)| {
+            let at = (position.char_offset - chunk_start) as usize;
+            let (split, _) = body.char_indices().nth(at)?;
+            let (before, after) = body.split_at(split);
+            let skipped = at.saturating_sub(max_chars);
+            Some((
+                before.chars().skip(skipped).collect(),
+                after.chars().take(max_chars).collect(),
+            ))
+        }))
+    }
+
     /// Index (or re-index) all chapters of a book into `chapter_chunks` and `chapters_fts`.
     ///
     /// Runs in a single `BEGIN IMMEDIATE` transaction, clears previous chunks via explicit

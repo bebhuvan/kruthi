@@ -14,7 +14,9 @@ pub struct BookRecord {
     pub publisher: Option<String>,
     pub identifier: Option<String>,
     pub format: String,
+    /// Where the file is on this device. Never synced.
     pub file_path: Option<String>,
+    /// Fingerprint of the contents, used to recognise the book in another file.
     pub file_hash: Option<String>,
     pub chapter_count: u32,
     pub word_count: u64,
@@ -186,6 +188,8 @@ impl EntityType {
 pub enum OpKind {
     Upsert,
     Delete,
+    /// Undo an earlier deletion of a book. Carries the full record, like `Upsert`.
+    Restore,
 }
 
 impl OpKind {
@@ -194,6 +198,7 @@ impl OpKind {
         match self {
             Self::Upsert => "upsert",
             Self::Delete => "delete",
+            Self::Restore => "restore",
         }
     }
 
@@ -202,6 +207,7 @@ impl OpKind {
         match s {
             "upsert" => Ok(Self::Upsert),
             "delete" => Ok(Self::Delete),
+            "restore" => Ok(Self::Restore),
             other => Err(StoreError::InvalidSyncOp(format!(
                 "unknown op_kind '{other}'"
             ))),

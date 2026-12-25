@@ -13,6 +13,7 @@ cssparser.workspace = true
 encoding_rs.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+uuid = { workspace = true, features = ["v5"] }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -58,6 +58,13 @@ pub struct BookSummary {
     pub metadata: BookMetadataDto,
     pub toc: Vec<TocEntryDto>,
     pub chapter_count: u32,
+    /// The book had been deleted, and adding it again brought back its highlights.
+    #[serde(default)]
+    pub restored: bool,
+    /// The library held another edition. Its highlights carry over, and the book
+    /// needs indexing again before it can be searched.
+    #[serde(default)]
+    pub edition_changed: bool,
     /// Defects in the file that were worked around, for display or diagnostics.
     #[serde(default)]
     pub warnings: Vec<String>,

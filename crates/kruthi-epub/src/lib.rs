@@ -5,6 +5,7 @@ pub mod container;
 pub mod css;
 pub mod dom;
 pub mod error;
+pub mod fingerprint;
 pub mod html;
 pub mod ir;
 pub mod opf;
@@ -36,6 +37,7 @@ pub use toc::TocEntry;
 
 use crate::container::{parent_dir, resolve_relative_path, EpubContainer};
 use crate::css::{parse_stylesheet, Stylesheet};
+use crate::fingerprint::content_fingerprint;
 use crate::html::html_to_chapter_document;
 use crate::opf::parse_opf;
 use crate::protection::{check_chapters, encrypted_files};
@@ -110,6 +112,12 @@ impl<R: Read + Seek> EpubBook<R> {
     /// Defects found while opening the book that were worked around.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// Hash of the book's contents that stays the same when the file is moved,
+    /// renamed, or given new metadata. Computed on each call.
+    pub fn content_fingerprint(&self) -> String {
+        content_fingerprint(&self.container, &self.opf)
     }
 
     /// Reading-order spine items.
@@ -234,6 +242,10 @@ impl<R: Read + Seek + Send> BookSource for EpubBook<R> {
 
     fn toc(&self) -> &[TocEntry] {
         EpubBook::toc(self)
+    }
+
+    fn content_fingerprint(&self) -> Option<String> {
+        Some(EpubBook::content_fingerprint(self))
     }
 
     fn warnings(&self) -> &[String] {

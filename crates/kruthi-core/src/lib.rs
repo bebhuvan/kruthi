@@ -8,6 +8,7 @@
 //! - `kruthi-ai`: multi-provider BYOK/local AI with spoiler-free reading-position boundaries
 
 pub mod adapters;
+mod anchoring;
 pub mod cache;
 pub mod engine;
 pub mod error;

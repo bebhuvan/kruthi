@@ -149,6 +149,14 @@ impl<R: Read + Seek> EpubContainer<R> {
         Err(EpubError::MissingEntry(norm))
     }
 
+    /// Checksum and size of an entry from the ZIP directory, without decompressing it.
+    pub fn checksum(&self, path: &str) -> Option<(u32, u64)> {
+        let idx = self.resolve_entry_index(path).ok()?;
+        let mut archive = self.archive.lock().ok()?;
+        let entry = archive.by_index_raw(idx).ok()?;
+        Some((entry.crc32(), entry.size()))
+    }
+
     /// Decompress and return the raw bytes of an archive entry, bounded by [`MAX_ENTRY_BYTES`].
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, EpubError> {
         let idx = self.resolve_entry_index(path)?;
