@@ -79,6 +79,8 @@ pub enum Inline {
     Text {
         text: String,
         style: ComputedInlineStyle,
+        /// Address of the link, which can be unsafe to open. [`crate::BookSource::follow_link`]
+        /// tells where it leads.
         link: Option<Arc<str>>,
         char_offset: usize,
         byte_offset: usize,

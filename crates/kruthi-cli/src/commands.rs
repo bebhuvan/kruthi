@@ -288,12 +288,13 @@ pub fn run_links(args: &LinksArgs) -> Result<CmdOutcome, String> {
                 ..
             } = item
             else {
+                last_end = None;
                 continue;
             };
             let is_full = links.len() >= args.limit as usize;
             match links.last_mut() {
                 // A space is left out where a line ends.
-                Some((_, label, last)) if *last == href && last_end.is_some_and(|e| start <= e + 1) => {
+                Some((_, label, last)) if Arc::ptr_eq(last, &href) && last_end.is_some_and(|e| start <= e + 1) => {
                     if last_end != Some(start) {
                         label.push(' ');
                     }

@@ -16,6 +16,12 @@ use crate::limits::{MAX_LINK_LEN, MAX_NOTE_CHARS};
 /// Longest mark of a note, without brackets.
 const MAX_MARK_CHARS: usize = 4;
 
+/// Longest mark of a note in small Roman numerals, such as `xxxviii`.
+const MAX_ROMAN_CHARS: usize = 7;
+
+/// Longest label of a note. No mark is longer.
+const MAX_LABEL_CHARS: usize = 100;
+
 /// Where a link leads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkTarget {
@@ -28,6 +34,7 @@ pub enum LinkTarget {
         note: Option<Note>,
     },
     /// Nothing that can be opened: a file that is not a chapter, or an unsafe address.
+    /// Holds the start of the address as the book has it, for messages only.
     Missing(String),
 }
 
@@ -35,7 +42,8 @@ pub enum LinkTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Place {
     pub spine_index: usize,
-    /// Offset into [`crate::ChapterDocument::plain_text`].
+    /// Offset into [`crate::ChapterDocument::plain_text`] in characters, not bytes. It is
+    /// the length of the text if nothing visible follows.
     pub char_offset: usize,
     pub content: PlaceContent,
     /// False if the chapter does not have the exact place, so this is its start.
@@ -78,14 +86,26 @@ pub(crate) fn url_scheme(href: &str) -> Option<&str> {
 /// Where a link leads if it has a scheme, and so is not to a file in the book.
 /// `None` if it does not have one.
 pub(crate) fn outside_target(raw_href: &str) -> Option<LinkTarget> {
-    // Browsers ignore these characters, so they could hide the scheme.
-    let href: String = raw_href.trim().chars().filter(|c| !c.is_control()).collect();
-    let scheme = url_scheme(&href)?.to_ascii_lowercase();
-    let is_safe = matches!(scheme.as_str(), "http" | "https" | "mailto" | "tel");
+    // Browsers ignore control characters, so they could hide the scheme. The others change
+    // the direction of text, and could make an address look like a different one.
+    let is_hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let href: String = raw_href.chars().filter(|&c| !is_hidden(c)).collect();
+    let href = href.trim();
+    let scheme = url_scheme(href)?;
+    let rest = &href[scheme.len() + 1..];
+    let is_safe = match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => rest
+            .strip_prefix("//")
+            .is_some_and(|host| host.starts_with(|c: char| c.is_alphanumeric() || c == '[')),
+        "mailto" | "tel" => !rest.trim().is_empty(),
+        _ => false,
+    };
     Some(if is_safe && href.len() <= MAX_LINK_LEN {
-        LinkTarget::External(href)
+        LinkTarget::External(href.split_whitespace().collect::<Vec<_>>().join("%20"))
     } else {
-        missing(&href)
+        missing(href)
     })
 }
 
@@ -147,19 +167,14 @@ impl<'a> Reference<'a> {
         if is_marked_backlink(element) {
             return None;
         }
-        let mut text = String::new();
-        arena.collect_text(link, &mut text);
-        let mut label = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some((end, _)) = label.char_indices().nth(100) {
-            label.truncate(end);
-        }
-
+        let label = label_text(arena, link);
         let block = block_around(arena, link);
         let around = || arena.ancestors(link).take_while(|&id| Some(id) != block);
         let evidence = if around().any(|id| arena.element(id).is_some_and(is_marked_reference)) {
             Evidence::Certain
         } else if mark_of(&label).is_none()
             || starts_block(arena, link, block)
+            || block.is_some_and(|block| starts_with_mark(arena, block, &label))
             || marked_note_around(arena, link).is_some()
         {
             Evidence::None
@@ -212,28 +227,30 @@ impl<'a> Reference<'a> {
             return None;
         }
 
-        let mut found = NoteText::collect(arena, range, &is_backlink);
-        if marked.is_none() && self.evidence != Evidence::Certain {
-            let has_same_mark = || {
-                let mark = mark_of(&self.label);
-                mark.is_some_and(|mark| strip_mark(&found.text, &mark).is_some())
-            };
-            let is_likely = found.has_backlink
-                || (self.evidence == Evidence::RaisedMark && has_same_mark());
-            if !is_likely {
-                return None;
-            }
-        }
+        let has_mark = mark_of(&self.label).is_some();
+        let mut found = NoteText::collect(arena, range, has_mark, &is_backlink);
+        let has_same_mark = mark_of(&self.label)
+            .is_some_and(|mark| strip_mark(&found.text, &mark).is_some());
+        let mut has_backlink = found.has_backlink;
+        let had_text = !found.text.trim().is_empty() || found.has_lost_number;
         found.strip_label(&self.label);
 
         // The number can be in a table cell or paragraph of its own.
-        if found.text.trim().is_empty() {
-            let next = next_block(arena, range.root).filter(|&id| !has_heading(arena, id))?;
+        if found.text.trim().is_empty() && had_text && marked.is_none() {
+            let next = next_block(arena, range.root).filter(|&id| can_continue(arena, id))?;
             let range = NoteRange {
                 root: next,
                 start: None,
             };
-            found = NoteText::collect(arena, range, &is_backlink);
+            found = NoteText::collect(arena, range, has_mark, &is_backlink);
+            has_backlink |= found.has_backlink;
+        }
+        let is_likely = marked.is_some()
+            || self.evidence == Evidence::Certain
+            || has_backlink
+            || (self.evidence == Evidence::RaisedMark && has_same_mark);
+        if !is_likely {
+            return None;
         }
         let NoteText {
             text, is_truncated, ..
@@ -287,6 +304,8 @@ struct NoteText {
     /// Bytes of the first piece of text, if it is an element of its own.
     first_piece: usize,
     has_backlink: bool,
+    /// Whether a link back was left out before the first word.
+    has_lost_number: bool,
     is_truncated: bool,
     pending: Option<char>,
 }
@@ -295,6 +314,7 @@ impl NoteText {
     fn collect(
         arena: &DomArena,
         range: NoteRange,
+        has_mark: bool,
         is_backlink: &impl Fn(&ElementData) -> bool,
     ) -> Self {
         enum Step {
@@ -343,7 +363,7 @@ impl NoteText {
                 stack.extend(children());
                 continue;
             }
-            let is_block = is_block_tag(el.tag());
+            let is_block = is_text_block(el.tag());
             if range.start.is_some() && !found.text.is_empty() {
                 let has_name = el.id.is_some() || el.has_attr("name");
                 if is_block || (is_after_break && has_name) {
@@ -353,12 +373,12 @@ impl NoteText {
             if el.tag() == "a" && el.has_attr("href") && !is_in_link {
                 let leads_back = is_backlink(el);
                 found.has_backlink |= leads_back;
-                let mut text = String::new();
-                arena.collect_text(id, &mut text);
-                let is_arrow = !text.chars().any(char::is_alphanumeric);
+                let text = label_text(arena, id);
+                let is_at_start = is_blank_or_bracket(&found.text);
                 // At the start this is the number of the note, which is removed later.
-                let is_number = found.text.is_empty() && mark_of(&text).is_some();
-                if (leads_back || is_arrow) && !is_number {
+                let is_number = is_at_start && has_mark && mark_of(&text).is_some();
+                if (leads_back || is_arrow(&text)) && !is_number {
+                    found.has_lost_number |= is_at_start;
                     continue;
                 }
                 is_in_link = true;
@@ -379,6 +399,14 @@ impl NoteText {
     /// Add text with single spaces. False if there is no room for more.
     fn push(&mut self, text: &str) -> bool {
         let is_first = self.text.is_empty();
+        let has_room = self.push_chars(text);
+        if is_first {
+            self.first_piece = self.text.len();
+        }
+        has_room
+    }
+
+    fn push_chars(&mut self, text: &str) -> bool {
         for c in text.chars() {
             if c.is_ascii_whitespace() {
                 self.pending = self.pending.or(Some(' '));
@@ -395,14 +423,21 @@ impl NoteText {
             self.text.push(c);
             self.chars += 1;
         }
-        if is_first {
-            self.first_piece = self.text.len();
-        }
         true
     }
 
     /// Remove the number of the note from the start.
     fn strip_label(&mut self, label: &str) {
+        if self.has_lost_number {
+            // Remove what was around the link, as in "[1] " or "1. ".
+            let text = self.text.trim_start();
+            let text = ["[]", "()", "[ ]", "( )"]
+                .iter()
+                .find_map(|brackets| text.strip_prefix(brackets))
+                .unwrap_or(text);
+            self.text = text.trim_start_matches(['.', ':', ',', ' ', '\n', '\u{a0}']).to_string();
+            return;
+        }
         let Some(rest) = mark_of(label).and_then(|mark| strip_mark(&self.text, &mark)) else {
             return;
         };
@@ -416,24 +451,54 @@ impl NoteText {
     }
 }
 
+/// The start of the text of a link, with single spaces.
+fn label_text(arena: &DomArena, link: NodeId) -> String {
+    let mut label = String::new();
+    let mut chars = 0;
+    let mut stack = vec![link];
+    while let Some(id) = stack.pop() {
+        match &arena.nodes[id].kind {
+            NodeKind::Text(text) => {
+                for c in text.chars() {
+                    if chars >= MAX_LABEL_CHARS {
+                        return label;
+                    }
+                    let is_repeated = label.is_empty() || label.ends_with(' ');
+                    if !c.is_whitespace() {
+                        label.push(c);
+                    } else if is_repeated {
+                        continue;
+                    } else {
+                        label.push(' ');
+                    }
+                    chars += 1;
+                }
+            }
+            NodeKind::Element(el) if is_skipped_tag(el.tag()) || el.has_attr("hidden") => {}
+            _ => stack.extend(arena.nodes[id].children.iter().rev()),
+        }
+    }
+    label.truncate(label.trim_end().len());
+    label
+}
+
 /// The number, letter or symbol of a note, without brackets. `None` if the text of a link
 /// is something else.
 fn mark_of(label: &str) -> Option<String> {
     let label = label.trim();
-    if label.len() > 40 {
-        return None;
-    }
     let mark: String = label
         .trim_matches(|c: char| "[](){}.:,".contains(c) || c.is_whitespace())
         .chars()
         .map(plain_digit)
         .collect();
     let is_symbol = |c: char| "*\u{2020}\u{2021}\u{a7}\u{b6}\u{2016}#\u{2217}".contains(c);
-    let is_mark = mark.chars().all(char::is_numeric)
-        || mark.chars().all(is_symbol)
-        || (mark.len() == 1 && mark.chars().all(char::is_alphabetic));
     let len = mark.chars().count();
-    (is_mark && (1..=MAX_MARK_CHARS).contains(&len)).then_some(mark)
+    let is_roman = |c: char| "ivxl".contains(c);
+    let is_mark = (len <= MAX_MARK_CHARS
+        && (mark.chars().all(char::is_numeric) || mark.chars().all(is_symbol)))
+        || (len == 1 && mark.chars().all(char::is_alphabetic))
+        || (len <= MAX_ROMAN_CHARS && mark.chars().all(is_roman));
+    (is_mark && len > 0).then_some(mark)
 }
 
 /// Turn a superscript digit into a normal one.
@@ -447,6 +512,13 @@ fn plain_digit(c: char) -> char {
         }
         _ => c,
     }
+}
+
+/// Whether a paragraph starts with the same mark as a link in it. Then it is the note,
+/// and the link is the way back.
+fn starts_with_mark(arena: &DomArena, block: NodeId, label: &str) -> bool {
+    let text = label_text(arena, block);
+    mark_of(label).is_some_and(|mark| strip_mark(&text, &mark).is_some())
 }
 
 /// What follows the mark if the text starts with it, as in `[1] ` or `1. `.
@@ -464,12 +536,15 @@ fn strip_mark<'t>(text: &'t str, mark: &str) -> Option<&'t str> {
         rest = rest.trim_start().strip_prefix([']', ')', '}'])?;
     }
     let is_alphanumeric = |c: char| c.is_alphanumeric();
-    let after = rest.trim_start_matches([']', ')', '}', '.', ':', ',']);
-    let is_longer_word = if after.len() == rest.len() {
+    let after = rest.trim_start_matches([']', ')', '}', '.', ':']);
+    let is_longer_word = if rest.starts_with(',') {
+        // As in "1,000" or "a, b and c".
+        true
+    } else if after.len() == rest.len() {
         opening.is_none() && mark.ends_with(is_alphanumeric) && rest.starts_with(is_alphanumeric)
     } else {
-        // As in "1.5" or "1,000".
-        rest.starts_with(['.', ',', ':']) && after.starts_with(|c: char| c.is_numeric())
+        // As in "1.5" or "1:30".
+        rest.starts_with(['.', ':']) && after.starts_with(|c: char| c.is_numeric())
     };
     (!is_longer_word).then(|| after.trim_start())
 }
@@ -507,8 +582,8 @@ fn looks_raised(el: &ElementData) -> bool {
 
 /// The closest element around `node` that is marked as one note, or `node` itself.
 fn marked_note_around(arena: &DomArena, node: NodeId) -> Option<NodeId> {
-    // If there is text before `node` in one element, there is in those around it too.
-    let mut can_start = true;
+    // What rules out one element also rules out those around it.
+    let mut can_be_note = true;
     arena.ancestors(node).find(|&id| {
         arena.element(id).is_some_and(|el| {
             let has_note_class = || {
@@ -519,14 +594,17 @@ fn marked_note_around(arena: &DomArena, node: NodeId) -> Option<NodeId> {
                 };
                 el.classes.iter().any(is_note)
             };
-            has_semantics(el, &["footnote", "endnote", "rearnote"])
+            has_semantics(el, &["footnote", "endnote", "rearnote", "note"])
                 // The class is also used for links, and for the list of all notes.
-                || (is_block_tag(el.tag())
+                || (is_text_block(el.tag())
                     && has_note_class()
-                    && can_start
+                    && can_be_note
                     && {
-                        can_start = starts_block(arena, node, Some(id));
-                        can_start
+                        can_be_note = !matches!(el.tag(), "ul" | "ol" | "dl" | "table" | "section")
+                            && !has_heading(arena, id)
+                            && starts_block(arena, node, Some(id))
+                            && (id == node || !has_other_note(arena, id, node));
+                        can_be_note
                     })
         })
     })
@@ -547,13 +625,26 @@ fn names_in(arena: &DomArena, block: NodeId) -> HashSet<&str> {
     names
 }
 
+/// Whether a tag starts a new paragraph. Pictures are part of the text around them.
+fn is_text_block(tag: &str) -> bool {
+    is_block_tag(tag) && !matches!(tag, "img" | "svg")
+}
+
 fn is_block(arena: &DomArena, node: NodeId) -> bool {
-    arena.element(node).is_some_and(|el| is_block_tag(el.tag()) || el.tag() == "body")
+    arena.element(node).is_some_and(|el| is_text_block(el.tag()) || el.tag() == "body")
 }
 
 /// The closest block around `node`, or `node` itself.
 fn block_around(arena: &DomArena, node: NodeId) -> Option<NodeId> {
     arena.ancestors(node).find(|&id| is_block(arena, id))
+}
+
+/// Whether a block can be the text of a note whose number is before it.
+fn can_continue(arena: &DomArena, block: NodeId) -> bool {
+    let is_other_note = arena
+        .element(block)
+        .is_some_and(|el| el.id.is_some() && !matches!(el.tag(), "td" | "dd"));
+    !is_other_note && !has_heading(arena, block) && marked_note_around(arena, block) != Some(block)
 }
 
 /// The block after `node` in the same parent, unless there is text in between.
@@ -590,14 +681,39 @@ fn starts_block(arena: &DomArena, node: NodeId, block: Option<NodeId>) -> bool {
 /// Whether there is no text between `node` and the line break before it, if any.
 fn starts_line(arena: &DomArena, node: NodeId, block: NodeId) -> bool {
     let mut is_start = true;
-    for id in arena.descendants(block).take_while(|&id| id != node) {
+    // Nodes to visit, or `None` where a block ends.
+    let mut stack = vec![Some(block)];
+    while let Some(step) = stack.pop() {
+        let Some(id) = step else {
+            is_start = true;
+            continue;
+        };
+        if id == node {
+            break;
+        }
         match &arena.nodes[id].kind {
             NodeKind::Text(text) => is_start &= is_blank_or_bracket(text),
-            NodeKind::Element(el) if el.tag() == "br" || is_block_tag(el.tag()) => is_start = true,
+            NodeKind::Element(el) if el.tag() == "br" => is_start = true,
+            NodeKind::Element(el) if is_text_block(el.tag()) => {
+                is_start = true;
+                stack.push(None);
+            }
             _ => {}
         }
+        stack.extend(arena.nodes[id].children.iter().rev().copied().map(Some));
     }
     is_start
+}
+
+/// Whether the text of a link is only a sign for going back, or a picture.
+fn is_arrow(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace()
+            || "[]()^".contains(c)
+            // Arrows, and the marks that choose between text and emoji style.
+            || matches!(c, '\u{2190}'..='\u{21ff}' | '\u{27f0}'..='\u{27ff}' | '\u{2900}'..='\u{297f}'
+                | '\u{2b00}'..='\u{2b11}' | '\u{fe0e}' | '\u{fe0f}')
+    })
 }
 
 fn is_blank_or_bracket(text: &str) -> bool {
@@ -606,6 +722,28 @@ fn is_blank_or_bracket(text: &str) -> bool {
 
 fn has_break(arena: &DomArena, node: NodeId) -> bool {
     arena.descendants(node).any(|id| arena.element(id).is_some_and(|el| el.tag() == "br"))
+}
+
+/// Whether something after `node` in `block` has a name of its own, and starts a paragraph.
+fn has_other_note(arena: &DomArena, block: NodeId, node: NodeId) -> bool {
+    let mut has_text = false;
+    let mut is_start = false;
+    for id in arena.descendants(block).skip_while(|&id| id != node).skip(1) {
+        match &arena.nodes[id].kind {
+            NodeKind::Text(text) if !is_blank_or_bracket(text) => {
+                has_text = true;
+                is_start = false;
+            }
+            NodeKind::Element(el) => {
+                is_start |= el.tag() == "br" || is_text_block(el.tag());
+                if has_text && is_start && (el.id.is_some() || el.has_attr("name")) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_heading(arena: &DomArena, node: NodeId) -> bool {
@@ -631,6 +769,8 @@ mod tests {
             ("*", "*"),
             ("\u{2020}\u{2020}", "\u{2020}\u{2020}"),
             ("a", "a"),
+            ("\u{3b1}", "\u{3b1}"),
+            ("xviii", "xviii"),
         ] {
             assert_eq!(mark_of(label).as_deref(), Some(mark), "{label}");
         }
@@ -649,6 +789,7 @@ mod tests {
             ("1See", None),
             ("1.5 million", None),
             ("1,000 men", None),
+            ("1, 2 and 3", None),
             ("12 men", None),
             ("(1 Kings 3)", None),
             ("[1", None),
@@ -666,7 +807,20 @@ mod tests {
         for href in ["https://a.b/c", " HTTP://a.b ", "mailto:a@b.c", "tel:+123"] {
             assert_eq!(outside_target(href), Some(LinkTarget::External(href.trim().to_string())));
         }
-        for href in ["javascript:x()", "java\nscript:x()", "file:///etc", "data:text/html,x"] {
+        let spaced = outside_target("\u{1} https://a.b/c d\u{202e}");
+        assert_eq!(spaced, Some(LinkTarget::External("https://a.b/c%20d".to_string())));
+        for href in [
+            "javascript:x()",
+            "java\nscript:x()",
+            "\u{1} JavaScript:x()",
+            "file:///etc",
+            "data:text/html,x",
+            "http:///etc/passwd",
+            "http:file:///etc",
+            "https:",
+            "mailto:",
+            "tel: ",
+        ] {
             assert!(matches!(outside_target(href), Some(LinkTarget::Missing(_))), "{href}");
         }
         for href in ["a.xhtml#b", "#a:b", "../a b:c.xhtml", "?a:b", ""] {

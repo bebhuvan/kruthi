@@ -226,6 +226,8 @@ pub struct PageDto {
 pub struct HitTestResultDto {
     pub char_offset: u32,
     pub byte_offset: u32,
+    /// Address of the link, which can be unsafe to open.
+    /// [`crate::KruthiEngine::follow_link`] tells where it leads.
     pub link_href: Option<Arc<str>>,
     pub item_index: u32,
 }
@@ -240,7 +242,7 @@ pub struct ResolvedLocatorDto {
     pub href: Option<String>,
 }
 
-/// Where a link or an entry in the table of contents leads.
+/// Where a link leads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LinkTargetDto {

@@ -200,6 +200,23 @@ fn links_without_an_exact_place_lead_to_the_start() {
 }
 
 #[test]
+fn places_at_the_edge_of_lines_and_chapters_are_found() {
+    let long = long_text();
+    let body = format!(
+        r##"<p><a href="#later">down</a> <a href="#end">end</a> <a href="0.xhtml?a=1#later">query</a></p>
+        {long}<p>First line<a id="later"></a><br/>Second line</p>{long}<aside id="end" hidden="hidden">Note</aside>"##
+    );
+    let mut reader = Reader::open(&[&body]);
+    let place = reader.place(0, "down");
+    assert!(place.page_index > 0);
+    assert!(reader.text_at(place).starts_with("Second line"));
+    assert_eq!(reader.place(0, "query"), place);
+    let viewport = Viewport::default();
+    let pages = reader.0.paginate_chapter(BOOK, 0, viewport).unwrap().page_count;
+    assert_eq!(reader.place(0, "end").page_index, pages - 1);
+}
+
+#[test]
 fn links_that_leave_the_book_are_told_apart() {
     let mut reader = Reader::open(&[r#"<p><a href="https://example.org/a?b#c">web</a>
         <a href="mailto:a@example.org">mail</a> <a href="tel:+100">phone</a>
@@ -234,7 +251,8 @@ fn links_that_leave_the_book_are_told_apart() {
         }
     }
     assert_eq!(reader.0.follow_link(BOOK, 0, 10_000, viewport).unwrap(), None);
-    assert!(reader.0.follow_link(BOOK, 9, 0, viewport).is_err());
+    let error = reader.0.follow_link(BOOK, 9, 0, viewport).unwrap_err();
+    assert_eq!(error.code(), "CHAPTER_OUT_OF_BOUNDS");
     assert!(reader.0.follow_link("other", 0, 0, viewport).is_err());
 }
 
@@ -248,10 +266,26 @@ fn images_are_found_on_their_own_page() {
         .map(|label| reader.place(0, label).page_index)
         .to_vec();
     assert_eq!(pages, [pages[0], pages[0] + 1, pages[0] + 2]);
+
     for page in pages {
         let items = reader.page_items(1, page);
         assert!(items.iter().any(|item| matches!(item, DisplayItemDto::Image { .. })));
     }
+
+    // Images in different paragraphs, so with a paragraph break between them.
+    let target = format!("<p>Plates{}</p><p>{}</p><p>{}</p>", image("a"), image("b"), image("c"));
+    let mut reader = Reader::open(&[source, &target]);
+    let place = reader.place(0, "B1");
+    let items = reader.page_items(1, place.page_index);
+    let is_there = |item: &DisplayItemDto| {
+        matches!(item, DisplayItemDto::Image { char_offset_start, .. } if *char_offset_start == place.char_offset)
+    };
+    assert!(items.iter().any(is_there), "{place:?}");
+
+    // A name on the picture inside a drawing.
+    let drawing = r#"<p>Text</p><svg><image id="b" xlink:href="../map.png"/></svg><p>After</p>"#;
+    let mut reader = Reader::open(&[source, drawing]);
+    assert_eq!(reader.place(0, "B1").char_offset, 4);
 }
 
 #[test]
@@ -341,6 +375,90 @@ fn unmarked_notes_are_recognised() {
             "The note.",
         ),
         (
+            "First of several notes with one class",
+            "1",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1"><sup>1</sup></a> more.</p>"##,
+            r##"<div class="footnote"><p id="fn1">1. The note. <a href="0.xhtml#r1">&#8617;</a></p><p id="fn2">2. Other <a href="0.xhtml#r1">&#8617;</a></p></div>"##,
+            "The note.",
+        ),
+        (
+            "Picture in a note after an empty anchor",
+            "1",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1"><sup>1</sup></a> more.</p>"##,
+            r##"<p><a id="fn1"></a>1. The sign <img src="x.png"/> is a note. <a href="0.xhtml#r1">&#8617;</a></p>"##,
+            "The sign is a note.",
+        ),
+        (
+            "Picture in a note after its number",
+            "1",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1"><sup>1</sup></a> more.</p>"##,
+            r##"<p><a id="fn1">1.</a> The sign <img src="x.png"/> is a note. <a href="0.xhtml#r1">&#8617;</a></p>"##,
+            "The sign is a note.",
+        ),
+        (
+            "After a heading in the same box",
+            "1",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1"><sup>1</sup></a> more.</p>"##,
+            r##"<div><h2>Notes</h2><a id="fn1">1.</a> The note. <a href="0.xhtml#r1">&#8617;</a></div>"##,
+            "The note.",
+        ),
+        (
+            "Brackets outside the link",
+            "[1]",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1"><sup>[1]</sup></a> more.</p>"##,
+            r##"<p id="fn1">[<a href="0.xhtml#r1">1</a>] The note.</p>"##,
+            "The note.",
+        ),
+        (
+            "Different text in the link and the note",
+            "Note 1",
+            r##"<p>Word <a id="r1" epub:type="noteref" href="1.xhtml#fn1">Note 1</a>.</p>"##,
+            r##"<aside id="fn1" epub:type="footnote"><p><a href="0.xhtml#r1">1</a>. The note.</p></aside>"##,
+            "The note.",
+        ),
+        (
+            "Links to other notes",
+            "1",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1"><sup>1</sup></a> more.</p>"##,
+            r##"<p id="fn1">1. See <a href="#fn2">&#8224;</a> and <a href="0.xhtml">&#167;</a>.</p>"##,
+            "See \u{2020} and \u{a7}.",
+        ),
+        (
+            "The older mark for notes",
+            "see note",
+            r##"<p>Word (<a href="1.xhtml#fn1">see note</a>).</p>"##,
+            r##"<aside id="fn1" epub:type="note"><p>The note.</p></aside>"##,
+            "The note.",
+        ),
+        (
+            "Link back in the next table cell",
+            "1",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1">1</a> more.</p>"##,
+            r##"<table><tr><td id="fn1">1.</td><td>The note. <a href="0.xhtml#r1">&#8617;</a></td></tr></table>"##,
+            "The note.",
+        ),
+        (
+            "Greek letter",
+            "\u{3b1}",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1">&#945;</a> more.</p>"##,
+            r##"<p id="fn1">&#945;. The note. <a href="0.xhtml#r1">&#8617;</a></p>"##,
+            "The note.",
+        ),
+        (
+            "Roman numeral",
+            "iv",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1">iv</a> more.</p>"##,
+            r##"<p id="fn1">iv. The note. <a href="0.xhtml#r1">&#8617;</a></p>"##,
+            "The note.",
+        ),
+        (
+            "Text that starts with a list",
+            "a",
+            r##"<p>Word<a id="r1" href="1.xhtml#fn1">a</a> more.</p>"##,
+            r##"<p id="fn1">a, b and c are numbers. <a href="0.xhtml#r1">&#8617;</a></p>"##,
+            "a, b and c are numbers.",
+        ),
+        (
             "Definition list",
             "1",
             r##"<p id="p">Word<a href="1.xhtml#fn1">1</a> more.</p>"##,
@@ -382,6 +500,22 @@ fn other_links_are_not_shown_as_notes() {
 }
 
 #[test]
+fn neighbours_of_a_note_are_not_taken_for_it() {
+    let source = r##"<p id="p1">Word<a epub:type="noteref" href="1.xhtml#fn1">1</a> and <a href="1.xhtml#all">All notes</a>.</p>"##;
+    let picture = r##"<aside id="fn1" epub:type="footnote"><p><img src="x.png"/></p></aside><p>Next.</p>
+        <div id="all" class="footnote"><h2>Notes</h2><p>1. First</p></div>"##;
+    let mut reader = Reader::open(&[source, picture]);
+    assert_eq!(reader.note(0, "1"), None);
+    assert_eq!(reader.note(0, "All notes"), None);
+
+    // A link back that is at the end of the note, and leads to a whole paragraph.
+    let notes = r##"<p id="fn1">1. The note. <a href="0.xhtml#p1">[1]</a></p>"##;
+    let mut reader = Reader::open(&[source, notes]);
+    assert_eq!(reader.note(1, "[1]"), None);
+    assert_eq!(reader.note_text(0, "1").unwrap(), "The note.");
+}
+
+#[test]
 fn very_long_notes_are_cut() {
     let body = format!(
         r##"<p>Word<a epub:type="noteref" href="#n">1</a></p><div id="n">{}</div>"##,
@@ -405,8 +539,6 @@ fn contents_entries_lead_to_the_named_section() {
     assert_eq!(resolve(0).unwrap().page_index, 0);
     let two = resolve(1).unwrap();
     assert!(two.is_exact && two.page_index > 0);
-    if let Some(gone) = toc.iter().position(|entry| entry.title == "Gone") {
-        assert_eq!(resolve(gone), None);
-    }
+    assert_eq!(resolve(2), None);
     assert!(reader.text_at(two).starts_with("Section"));
 }

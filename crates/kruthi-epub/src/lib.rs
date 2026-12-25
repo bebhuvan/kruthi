@@ -227,7 +227,7 @@ impl<R: Read + Seek> EpubBook<R> {
     }
 
     /// Where the element named by `fragment` is in a chapter, for example from
-    /// [`TocEntry::fragment`]. Without a fragment this is the start.
+    /// [`TocEntry::fragment`], which has no `#`. Without a fragment this is the start.
     pub fn find_place(
         &self,
         spine_index: usize,
@@ -235,6 +235,7 @@ impl<R: Read + Seek> EpubBook<R> {
         reader_style: &ReaderStyle,
     ) -> Result<Place, EpubError> {
         self.spine_href(spine_index)?;
+        let fragment = fragment.filter(|fragment| !fragment.is_empty());
         if fragment.is_none() {
             return Ok(chapter_start(spine_index, true));
         }
