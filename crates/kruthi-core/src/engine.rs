@@ -148,6 +148,7 @@ impl KruthiEngine {
             metadata,
             toc,
             chapter_count: usize_to_u32(chapter_count),
+            warnings: book.warnings().to_vec(),
         })
     }
 
@@ -247,6 +248,7 @@ impl KruthiEngine {
 
         let metadata_dto = metadata_to_dto(&book_id, meta, chapter_count, direction);
         let toc = toc_to_dtos(source.toc());
+        let warnings = source.warnings().to_vec();
 
         self.layout_cache.invalidate_book(&book_id);
         self.open_books.insert(
@@ -262,6 +264,7 @@ impl KruthiEngine {
             metadata: metadata_dto,
             toc,
             chapter_count: chapter_count_u32,
+            warnings,
         })
     }
 
@@ -509,6 +512,8 @@ impl KruthiEngine {
 
     /// Stream-index every chapter of an open book into SQLite FTS5 one chapter
     /// at a time, keeping peak RSS well below the 40 MB budget.
+    ///
+    /// Unreadable chapters are skipped and listed in [`IndexStatsDto::skipped_chapters`].
     pub fn index_book(&mut self, book_id: &str) -> Result<IndexStatsDto, KruthiError> {
         let entry = self
             .open_books
@@ -516,10 +521,11 @@ impl KruthiEngine {
             .ok_or_else(|| KruthiError::BookNotOpen(book_id.to_string()))?;
         let chapter_count = entry.source.chapter_count();
 
-        let mut load_err: Option<KruthiError> = None;
+        let mut first_err: Option<KruthiError> = None;
+        let mut skipped_chapters: Vec<u32> = Vec::new();
         let mut total_words: u64 = 0;
 
-        let stream = (0..chapter_count).map_while(|idx| match entry.source.search_document(idx) {
+        let stream = (0..chapter_count).filter_map(|idx| match entry.source.search_document(idx) {
             Ok(doc) => {
                 total_words =
                     total_words.saturating_add(doc.plain_text.split_whitespace().count() as u64);
@@ -530,17 +536,20 @@ impl KruthiEngine {
                 })
             }
             Err(err) => {
-                load_err = Some(err.into());
+                skipped_chapters.push(usize_to_u32(idx));
+                first_err.get_or_insert(err.into());
                 None
             }
         });
 
         let chunks_indexed = self.store.index_book_chapters_iter(book_id, stream)?;
 
-        // If a mid-book chapter failed to parse, clear partial chunks and surface the error.
-        if let Some(err) = load_err {
-            let _ = self.store.index_book_chapters(book_id, &[]);
-            return Err(err);
+        // One unreadable chapter must not hide the rest of the book from search,
+        // but a book with no readable chapters is an error.
+        if let Some(err) = first_err {
+            if skipped_chapters.len() == chapter_count {
+                return Err(err);
+            }
         }
 
         let chapter_count_u32 = usize_to_u32(chapter_count);
@@ -555,7 +564,8 @@ impl KruthiEngine {
 
         Ok(IndexStatsDto {
             book_id: book_id.to_string(),
-            chapters_indexed: chapter_count_u32,
+            chapters_indexed: chapter_count_u32 - usize_to_u32(skipped_chapters.len()),
+            skipped_chapters,
             chunks_indexed,
             word_count: total_words,
         })

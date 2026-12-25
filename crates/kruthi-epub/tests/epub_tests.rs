@@ -230,11 +230,11 @@ fn sample_epub_v2_and_v3_full_pipeline() {
 
 #[test]
 fn container_error_and_hygiene_cases() {
-    // 1. Corrupt mimetype
-    let bad_mime = build_zip(&[("mimetype", b"text/plain")]);
+    // 1. A ZIP that is not an EPUB is recognised by its missing container.xml
+    let not_an_epub = build_zip(&[("mimetype", b"text/plain")]);
     assert!(matches!(
-        EpubBook::from_bytes(bad_mime),
-        Err(EpubError::InvalidMimetype(_))
+        EpubBook::from_bytes(not_an_epub),
+        Err(EpubError::MissingEntry(_))
     ));
 
     // 2. Missing container.xml
@@ -945,3 +945,224 @@ fn css_mixed_child_and_descendant_selectors_match_accurately() {
 
 
 
+
+// ── Damaged but readable books ───────────────────────────────────────────────
+
+const DAMAGED_CONTAINER: &str = r#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+
+fn package(title: &str, extra_items: &str, spine: &str) -> String {
+    format!(
+        r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>{extra_items}</manifest><spine toc="ncx">{spine}</spine></package>"#
+    )
+}
+
+const TWO_CHAPTERS: &str = r#"<itemref idref="c1"/><itemref idref="c2"/>"#;
+
+fn contents(prolog: &str, label: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?>{prolog}<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap><navPoint id="a"><navLabel><text>{label}</text></navLabel><content src="c1.xhtml#p1"/></navPoint></navMap></ncx>"#
+    )
+}
+
+fn chapter(head: &str, body: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><head>{head}</head><body>{body}</body></html>"#
+    )
+}
+
+/// A two-chapter EPUB 2 book with some entries replaced, or removed with `None`.
+fn damaged_book(changes: &[(&str, Option<&[u8]>)]) -> Result<EpubBook<Cursor<Vec<u8>>>, EpubError> {
+    let mut entries: Vec<(&str, Vec<u8>)> = vec![
+        ("mimetype", b"application/epub+zip".to_vec()),
+        ("META-INF/container.xml", DAMAGED_CONTAINER.into()),
+        ("OEBPS/content.opf", package("Book", "", TWO_CHAPTERS).into()),
+        ("OEBPS/toc.ncx", contents("", "One").into()),
+        ("OEBPS/c1.xhtml", chapter("<title>T</title>", "<p id='p1'>First</p>").into()),
+        ("OEBPS/c2.xhtml", chapter("<title>T</title>", "<p>Second</p>").into()),
+    ];
+    for &(name, data) in changes {
+        entries.retain(|(n, _)| *n != name);
+        if let Some(data) = data {
+            entries.push((name, data.to_vec()));
+        }
+    }
+    let borrowed: Vec<(&str, &[u8])> = entries.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+    EpubBook::from_bytes(build_zip(&borrowed))
+}
+
+fn chapter_text(book: &EpubBook<Cursor<Vec<u8>>>, index: usize) -> String {
+    let doc = book.load_chapter(index, &ReaderStyle::default()).unwrap();
+    assert_chapter_invariants(&doc);
+    doc.plain_text
+}
+
+#[test]
+fn undamaged_book_has_no_warnings() {
+    assert!(damaged_book(&[]).unwrap().warnings().is_empty());
+}
+
+#[test]
+fn standard_doctypes_are_accepted_without_warnings() {
+    let ncx = contents(
+        r#"<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">"#,
+        "One",
+    );
+    let opf = format!(
+        r#"<?xml version="1.0"?><!DOCTYPE package PUBLIC "+//ISBN 0-9673008-1-9//DTD OEB 1.2 Package//EN" "http://openebook.org/dtds/oeb-1.2/oebpkg12.dtd">{}"#,
+        package("Book", "", TWO_CHAPTERS)
+    );
+    let book = damaged_book(&[
+        ("OEBPS/toc.ncx", Some(ncx.as_bytes())),
+        ("OEBPS/content.opf", Some(opf.as_bytes())),
+    ])
+    .unwrap();
+    assert_eq!(book.toc()[0].title, "One");
+    assert_eq!(book.toc()[0].fragment.as_deref(), Some("p1"));
+    assert_eq!(book.toc()[0].spine_index, Some(0));
+    assert!(book.warnings().is_empty(), "{:?}", book.warnings());
+}
+
+#[test]
+fn damaged_table_of_contents_is_repaired_or_replaced() {
+    for (label, expected) in [
+        ("Tom & Jerry", "Tom & Jerry"),
+        ("Caf&eacute;&nbsp;x", "Café x"),
+        ("<b:i>One</b:i>", "One"),
+    ] {
+        let ncx = contents("", label);
+        let book = damaged_book(&[("OEBPS/toc.ncx", Some(ncx.as_bytes()))]).unwrap();
+        assert_eq!(book.toc()[0].title, expected);
+        assert_eq!(book.warnings().len(), 1);
+    }
+    // Nothing usable left: fall back to one entry per chapter.
+    for useless in [Some(&b"not xml at all"[..]), None] {
+        let book = damaged_book(&[("OEBPS/toc.ncx", useless)]).unwrap();
+        assert_eq!(book.toc().len(), 2);
+        assert_eq!(book.warnings().len(), 1);
+    }
+}
+
+#[test]
+fn damaged_package_files_still_open() {
+    let utf16: Vec<u8> = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>{}"#,
+        package("Café", "", TWO_CHAPTERS)
+    )
+    .encode_utf16()
+    .flat_map(u16::to_le_bytes)
+    .collect();
+    let latin1: Vec<u8> = format!(
+        r#"<?xml version="1.0" encoding="ISO-8859-1"?>{}"#,
+        package("Café", "", TWO_CHAPTERS)
+    )
+    .chars()
+    .map(|c| c as u8)
+    .collect();
+    let cases: [(&str, Vec<u8>); 7] = [
+        ("Tom & Jerry", package("Tom & Jerry", "", TWO_CHAPTERS).into()),
+        ("Café", package("Caf&eacute;", "", TWO_CHAPTERS).into()),
+        ("Café", utf16),
+        ("Café", latin1),
+        (
+            "Book",
+            format!("\n <?xml version='1.0'?>{}", package("Book", "", TWO_CHAPTERS)).into(),
+        ),
+        (
+            "Book",
+            package("Book</dc:title><calibre:series>S</calibre:series><dc:title>", "", TWO_CHAPTERS)
+                .into(),
+        ),
+        (
+            "Book",
+            package("Book", r#"<item id="z" href="../../a.ttf" media-type="font/ttf"/>"#, TWO_CHAPTERS)
+                .into(),
+        ),
+    ];
+    for (title, opf) in cases {
+        let book = damaged_book(&[("OEBPS/content.opf", Some(&opf))]).unwrap();
+        assert_eq!(book.metadata().title, title);
+        assert_eq!(book.chapter_count(), 2);
+        assert_eq!(chapter_text(&book, 1), "Second");
+    }
+}
+
+#[test]
+fn wrong_mimetype_is_only_a_warning() {
+    for mimetype in [Some(&b"application/zip"[..]), Some(b""), Some(b"\xFF"), None] {
+        let book = damaged_book(&[("mimetype", mimetype)]).unwrap();
+        assert_eq!(book.chapter_count(), 2);
+        assert_eq!(book.warnings().len(), 1);
+    }
+}
+
+#[test]
+fn spine_entries_missing_from_the_manifest_are_skipped() {
+    let opf = package("Book", "", r#"<itemref idref="ghost"/><itemref idref="c2"/>"#);
+    let book = damaged_book(&[("OEBPS/content.opf", Some(opf.as_bytes()))]).unwrap();
+    assert_eq!(book.chapter_count(), 1);
+    assert_eq!(chapter_text(&book, 0), "Second");
+    assert_eq!(book.warnings().len(), 1);
+
+    let opf = package("Book", "", r#"<itemref idref="ghost"/>"#);
+    assert!(matches!(
+        damaged_book(&[("OEBPS/content.opf", Some(opf.as_bytes()))]),
+        Err(EpubError::InvalidOpf(_))
+    ));
+}
+
+#[test]
+fn self_closed_elements_do_not_swallow_the_chapter() {
+    let spacers: String = (0..300)
+        .map(|i| format!("<div class='sp'/><p>para{i}</p>"))
+        .collect();
+    for (head, body, expected) in [
+        ("<title/>", "<p>Text</p>", "Text"),
+        ("<script src='a.js'/>", "<p>Text</p>", "Text"),
+        ("<style type='text/css'/>", "<p>Text</p>", "Text"),
+        ("", "<p>a</p><iframe src='v'/><p>b</p>", "a\nb"),
+        ("", spacers.as_str(), "para299"),
+    ] {
+        let xhtml = chapter(head, body);
+        let book = damaged_book(&[("OEBPS/c1.xhtml", Some(xhtml.as_bytes()))]).unwrap();
+        let text = chapter_text(&book, 0);
+        assert!(text.ends_with(expected), "{head}{body:.40}: {text:?}");
+    }
+
+    // A page anchor must not turn the text after it into a link.
+    let xhtml = chapter("", "<p>One <a id='pg1' href='x'/>two</p>");
+    let book = damaged_book(&[("OEBPS/c1.xhtml", Some(xhtml.as_bytes()))]).unwrap();
+    let doc = book.load_chapter(0, &ReaderStyle::default()).unwrap();
+    assert!(!format!("{:?}", doc.blocks).contains("link: Some"));
+}
+
+#[test]
+fn chapters_in_legacy_encodings_are_readable() {
+    let cp1252 = b"<?xml version='1.0' encoding='windows-1252'?><html><body><p>\x93Ishma\xEBl\x94</p></body></html>";
+    let book = damaged_book(&[("OEBPS/c1.xhtml", Some(cp1252))]).unwrap();
+    assert_eq!(chapter_text(&book, 0), "“Ishmaël”");
+
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend("<html><body><p>ಕೃತಿ</p></body></html>".encode_utf16().flat_map(u16::to_le_bytes));
+    let book = damaged_book(&[("OEBPS/c1.xhtml", Some(&utf16))]).unwrap();
+    assert_eq!(chapter_text(&book, 0), "ಕೃತಿ");
+}
+
+#[test]
+fn copy_protection_is_reported_but_font_obfuscation_is_not() {
+    let encrypted = |algorithm: &str, uri: &str| {
+        format!(
+            r#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="{algorithm}"/><CipherData><CipherReference URI="{uri}"/></CipherData></EncryptedData></encryption>"#
+        )
+    };
+    let open = |xml: String| damaged_book(&[("META-INF/encryption.xml", Some(xml.as_bytes()))]);
+    const AES: &str = "http://www.w3.org/2001/04/xmlenc#aes128-cbc";
+
+    assert!(matches!(
+        open(encrypted(AES, "OEBPS/c1.xhtml")),
+        Err(EpubError::DrmProtected)
+    ));
+    let fonts = open(encrypted("http://www.idpf.org/2008/embedding", "OEBPS/a.otf")).unwrap();
+    assert!(fonts.warnings().is_empty());
+    assert_eq!(open(encrypted(AES, "OEBPS/video.mp4")).unwrap().warnings().len(), 1);
+    assert_eq!(open("garbage".into()).unwrap().warnings().len(), 1);
+}

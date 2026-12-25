@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::container::{parent_dir, resolve_relative_path};
 use crate::error::EpubError;
+use crate::text::with_xml;
 
 /// EPUB specification major version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +83,8 @@ pub struct OpfPackage {
     pub href_to_spine: HashMap<String, usize>,
     /// Lowercased normalized archive path -> spine index (case-insensitive fallback).
     pub href_lower_to_spine: HashMap<String, usize>,
+    /// Defects that were worked around while reading the package.
+    pub warnings: Vec<String>,
 }
 
 impl OpfPackage {
@@ -95,12 +98,25 @@ impl OpfPackage {
 }
 
 /// Parse an OPF XML document into an [`OpfPackage`].
+///
+/// Damaged XML is repaired where possible, and unusable manifest or spine entries
+/// are skipped. Both are reported in [`OpfPackage::warnings`].
 pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError> {
-    let doc = roxmltree::Document::parse(opf_xml).map_err(|e| EpubError::XmlParse {
-        path: opf_path.to_string(),
-        message: e.to_string(),
-    })?;
+    let parsed = with_xml(opf_path, opf_xml, |doc| read_package(opf_path, doc))?;
+    let mut package = parsed.value;
+    if parsed.repaired {
+        package
+            .warnings
+            .insert(0, "the package file was damaged and repaired".into());
+    }
+    Ok(package)
+}
 
+fn read_package(
+    opf_path: &str,
+    doc: &roxmltree::Document<'_>,
+) -> Result<OpfPackage, EpubError> {
+    let mut warnings = Vec::new();
     let root = doc.root_element();
     if root.tag_name().name() != "package" {
         return Err(EpubError::InvalidOpf(format!(
@@ -273,7 +289,10 @@ pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError>
             .map(|p| p.split_whitespace().map(str::to_owned).collect())
             .unwrap_or_default();
 
-        let href = resolve_relative_path(&opf_dir, &raw_href)?;
+        let Ok(href) = resolve_relative_path(&opf_dir, &raw_href) else {
+            warnings.push(format!("skipped file '{id}' with an invalid path"));
+            continue;
+        };
         if properties.iter().any(|p| p == "nav") && nav_href.is_none() {
             nav_href = Some(href.clone());
         }
@@ -303,7 +322,7 @@ pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError>
     let ncx_id = spine_node
         .attribute("toc")
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|id| manifest.contains_key(id))
         .or(fallback_ncx_id);
 
     let page_progression_direction = match spine_node
@@ -316,6 +335,7 @@ pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError>
     };
 
     let mut spine = Vec::new();
+    let mut skipped_chapters = false;
     let mut href_to_spine = HashMap::new();
     let mut href_lower_to_spine = HashMap::new();
 
@@ -327,9 +347,11 @@ pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError>
             Some(v) if !v.trim().is_empty() => v.trim(),
             _ => continue,
         };
-        let item = manifest
-            .get(idref)
-            .ok_or_else(|| EpubError::MissingManifestItem(idref.to_string()))?;
+        let Some(item) = manifest.get(idref) else {
+            warnings.push(format!("skipped chapter '{idref}', which is not in the book"));
+            skipped_chapters = true;
+            continue;
+        };
         let linear = !matches!(
             child.attribute("linear"),
             Some(v) if v.trim().eq_ignore_ascii_case("no")
@@ -346,6 +368,12 @@ pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError>
             media_type: item.media_type.clone(),
             linear,
         });
+    }
+
+    if spine.is_empty() && skipped_chapters {
+        return Err(EpubError::InvalidOpf(
+            "none of the chapters listed in the package exist".to_string(),
+        ));
     }
 
     // 4. 3-step cover resolution
@@ -366,6 +394,7 @@ pub fn parse_opf(opf_path: &str, opf_xml: &str) -> Result<OpfPackage, EpubError>
         nav_href,
         href_to_spine,
         href_lower_to_spine,
+        warnings,
     })
 }
 

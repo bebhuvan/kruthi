@@ -33,6 +33,9 @@ pub enum KruthiError {
     #[error("EPUB error: {0}")]
     Epub(String),
 
+    #[error("this book is copy protected (DRM) and can only be read in the app or device it was bought for")]
+    DrmProtected,
+
     #[error("CFI error: {0}")]
     Cfi(String),
 
@@ -56,6 +59,7 @@ impl KruthiError {
             Self::NotFound { .. } => "NOT_FOUND",
             Self::InvalidArgument(_) => "INVALID_ARGUMENT",
             Self::Epub(_) => "EPUB_ERROR",
+            Self::DrmProtected => "DRM_PROTECTED",
             Self::Cfi(_) => "CFI_ERROR",
             Self::Store(_) => "STORE_ERROR",
             Self::Ai(_) => "AI_ERROR",
@@ -71,6 +75,7 @@ impl From<EpubError> for KruthiError {
                 chapter_index: u32::try_from(index).unwrap_or(u32::MAX),
                 chapter_count: u32::try_from(len).unwrap_or(u32::MAX),
             },
+            EpubError::DrmProtected => Self::DrmProtected,
             EpubError::Io(io_err) => Self::Io(io_err.to_string()),
             other => Self::Epub(other.to_string()),
         }

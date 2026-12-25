@@ -8,8 +8,10 @@ pub mod error;
 pub mod html;
 pub mod ir;
 pub mod opf;
+pub mod protection;
 pub mod source;
 pub mod synth;
+pub mod text;
 pub mod toc;
 
 use std::collections::HashMap;
@@ -35,6 +37,7 @@ use crate::container::{parent_dir, resolve_relative_path, EpubContainer};
 use crate::css::{parse_stylesheet, Stylesheet};
 use crate::html::html_to_chapter_document;
 use crate::opf::parse_opf;
+use crate::protection::check_protection;
 use crate::toc::parse_toc;
 
 /// An opened EPUB 2 or EPUB 3 book with lazy on-demand chapter loading and
@@ -43,6 +46,7 @@ pub struct EpubBook<R: Read + Seek> {
     container: EpubContainer<R>,
     opf: OpfPackage,
     toc: Vec<TocEntry>,
+    warnings: Vec<String>,
     /// Lazily populated CSS stylesheet cache (`normalized archive path -> Arc<Stylesheet>`).
     css_cache: Mutex<HashMap<String, Arc<Stylesheet>>>,
 }
@@ -66,19 +70,23 @@ impl<R: Read + Seek> EpubBook<R> {
     /// Open an EPUB from any `Read + Seek` reader.
     ///
     /// Only the ZIP central directory, `mimetype`, `META-INF/container.xml`,
-    /// the OPF package, and the TOC (Nav/NCX) are read on open.
+    /// `META-INF/encryption.xml`, the OPF package, and the TOC (Nav/NCX) are read on open.
     pub fn from_reader(reader: R) -> Result<Self, EpubError> {
         let container = EpubContainer::new(reader)?;
-        container.validate_mimetype()?;
         let opf_path = container.parse_container_xml()?;
-        let opf_xml = container.read_utf8(&opf_path)?;
-        let opf = parse_opf(&opf_path, &opf_xml)?;
-        let toc = parse_toc(&container, &opf)?;
+        let opf_xml = container.read_text(&opf_path)?;
+        let mut opf = parse_opf(&opf_path, &opf_xml)?;
+
+        let mut warnings: Vec<String> = container.mimetype_warning().into_iter().collect();
+        warnings.append(&mut opf.warnings);
+        check_protection(&container, &opf, &mut warnings)?;
+        let toc = parse_toc(&container, &opf, &mut warnings);
 
         Ok(Self {
             container,
             opf,
             toc,
+            warnings,
             css_cache: Mutex::new(HashMap::new()),
         })
     }
@@ -91,6 +99,11 @@ impl<R: Read + Seek> EpubBook<R> {
     /// Parsed Table of Contents (EPUB 3 Nav -> EPUB 2 NCX -> spine fallback).
     pub fn toc(&self) -> &[TocEntry] {
         &self.toc
+    }
+
+    /// Defects found while opening the book that were worked around.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Reading-order spine items.
@@ -159,7 +172,7 @@ impl<R: Read + Seek> EpubBook<R> {
                 len,
             })?;
 
-        let html_text = self.container.read_utf8_lossy(&spine_item.href)?;
+        let html_text = self.container.read_text(&spine_item.href)?;
         let chapter_dir = parent_dir(&spine_item.href);
 
         let mut doc = html_to_chapter_document(
@@ -186,7 +199,7 @@ impl<R: Read + Seek> EpubBook<R> {
             }
         }
 
-        let css_text = self.container.read_utf8_lossy(&norm_path).ok()?;
+        let css_text = self.container.read_text(&norm_path).ok()?;
         let parsed = Arc::new(parse_stylesheet(&css_text));
 
         if let Ok(mut cache) = self.css_cache.lock() {
@@ -215,6 +228,10 @@ impl<R: Read + Seek + Send> BookSource for EpubBook<R> {
 
     fn toc(&self) -> &[TocEntry] {
         EpubBook::toc(self)
+    }
+
+    fn warnings(&self) -> &[String] {
+        EpubBook::warnings(self)
     }
 
     fn chapter_count(&self) -> usize {

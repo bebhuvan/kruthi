@@ -10,6 +10,7 @@ zip.workspace = true
 roxmltree.workspace = true
 html5ever.workspace = true
 cssparser.workspace = true
+encoding_rs.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

@@ -51,6 +51,7 @@ pub fn run_inspect(args: &InspectArgs) -> Result<CmdOutcome, String> {
             "spine_count": summary.chapter_count,
             "toc_count": toc_count,
             "toc": summary.toc,
+            "warnings": summary.warnings,
         });
         println!(
             "{}",
@@ -75,6 +76,9 @@ pub fn run_inspect(args: &InspectArgs) -> Result<CmdOutcome, String> {
         println!("TOC Items:  {toc_count}");
         println!("Cover:      {}", if meta.has_cover { "yes" } else { "no" });
         println!("Open Time:  {open_ms:.3} ms");
+        for warning in &summary.warnings {
+            println!("Warning:    {warning}");
+        }
         if !summary.toc.is_empty() {
             println!("\nTable of Contents:");
             print_toc(&summary.toc, 0);
