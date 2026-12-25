@@ -4,6 +4,8 @@
 //! can be done with it then stands in the margin beside its first line, or along the foot of
 //! a window that has no room there.
 
+mod phone;
+
 use kruthi_core::{CoreLocator, KruthiError};
 
 use super::{Leaf, Sheet, T20};
@@ -408,15 +410,20 @@ impl App {
         marks.filter(|m| m.id == id).for_each(|m| m.note.clone_from(&text));
     }
 
+    /// The words from one character of a chapter to before another.
+    fn words_of(&mut self, (chapter, start, end): (u32, u32, u32)) -> String {
+        let Some(reader) = &self.reader else { return String::new() };
+        let text = self.engine.chapter_text(&reader.book_id, chapter).unwrap_or_default();
+        let words = text.chars().skip(start as usize).take(end.saturating_sub(start) as usize);
+        in_one_line(&words.collect::<String>())
+    }
+
     /// The passage with the names of its author and book, and the page.
     pub(crate) fn copy_passage(&mut self) {
         let Some(reader) = &self.reader else { return };
         let Some(passage) = reader.marks.passage.clone() else { return };
         let id = reader.book_id.clone();
-        let text = self.engine.chapter_text(&id, passage.chapter).unwrap_or_default();
-        let length = (passage.end - passage.start) as usize;
-        let words: String = text.chars().skip(passage.start as usize).take(length).collect();
-        let mut copy = format!("“{}”", in_one_line(&words));
+        let mut copy = format!("“{}”", self.words_of((passage.chapter, passage.start, passage.end)));
         let sheet = self.sheet();
         let locator = CoreLocator::new(passage.chapter, passage.start);
         let page = self.engine.resolve_locator(&id, locator, sheet.viewport).ok();
@@ -504,7 +511,8 @@ impl App {
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
         let is_night = self.paper() == Paper::Night;
-        let has_margin = Self::margin(sheet, side).is_some();
+        // A phone has a star in the margin instead.
+        let has_margin = self.is_phone() || Self::margin(sheet, side).is_some();
         let is_shown = !self.settings.hides_notes;
         let mut areas: Vec<(u32, u32, Ink, bool)> = reader
             .marks

@@ -10,6 +10,7 @@ use kruthi_core::{
     Viewport,
 };
 
+pub(crate) use self::phone::measures as phone_measures;
 pub(crate) use self::marks::{in_one_line, notes_by_mark};
 use self::marks::Marks;
 use crate::app::{Action, App, Key, Request, Screen, ScrollId, EDGE};
@@ -17,6 +18,8 @@ use crate::canvas::{families, is_kannada, Face, Rect, Type};
 use crate::covers::Cover;
 use crate::settings::{Choice, Pages, Paper, Settings, Size};
 use crate::worker::{CountJob, Counts};
+
+mod phone;
 
 /// Top of the text on a page.
 const TOP: f32 = 76.0;
@@ -106,6 +109,9 @@ fn flatten(entries: Vec<TocEntryDto>, depth: usize, out: &mut Vec<(usize, TocEnt
 
 impl App {
     fn sheet(&self) -> Sheet {
+        if self.is_phone() {
+            return self.phone_sheet();
+        }
         let (w, h) = (self.cv.width, self.cv.height);
         let (size, leading) = self.settings.size.measures();
         // Lines hold up to about 72 letters, and no more than are easy to follow.
@@ -544,7 +550,7 @@ impl App {
         let (leaf, side) = self.leaf_at(x, &sheet)?;
         let Leaf::Page { chapter, page } = leaf else { return None };
         let id = self.reader.as_ref()?.book_id.clone();
-        let (x, y) = (x - sheet.x[side], y - TOP);
+        let (x, y) = (x - sheet.x[side], y - sheet.top);
         let hit = self.engine.hit_test(&id, chapter, page, sheet.viewport, x, y).ok()??;
         Some((leaf, hit))
     }
@@ -713,6 +719,9 @@ impl App {
                 let words = "This part of the book could not be read.";
                 self.cv.text_in(x, sheet.top, sheet.leading, words, T20, palette.quiet);
             }
+        }
+        if self.is_phone() {
+            return;
         }
         if let Some(pages) = pages {
             let before: u32 = pages.iter().take(chapter as usize).sum();

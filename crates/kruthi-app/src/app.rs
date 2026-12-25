@@ -19,6 +19,8 @@ use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, S
 use crate::settings_screen::{NightEnd, SettingsPage};
 use crate::worker::{CountJob, Counts, Done, Refusal, Wake, Workers};
 
+pub mod phone;
+
 /// Space at both sides of the library.
 pub(crate) const EDGE: f32 = 64.0;
 /// Height of the row with the app's name and the main places.
@@ -281,6 +283,9 @@ pub(crate) enum ScrollId {
     Arrivals,
     Choices,
     Contents,
+    Edit,
+    /// The covers to choose from, on a phone.
+    Covers,
     Notes,
     Settings,
 }
@@ -362,6 +367,7 @@ pub struct App {
     pub(crate) is_over_text: bool,
     size: (u16, u16, f32),
     resized_at: Instant,
+    pub(crate) phone: phone::Phone,
 
     /// Pages of each chapter and of the reading position, by [`CountJob::key`].
     pub(crate) counts: HashMap<String, Counts>,
@@ -413,6 +419,7 @@ impl App {
             is_over_text: false,
             size: (0, 0, 1.0),
             resized_at: now - SETTLE,
+            phone: phone::Phone::default(),
             counts: HashMap::new(),
             counts_asked: HashSet::new(),
             counts_wanted: Vec::new(),
@@ -479,7 +486,9 @@ impl App {
         self.is_night_put_off &= self.is_evening();
         let palette = self.palette();
         self.cv.fill(whole, palette.page);
+        self.fling();
         match self.screen.clone() {
+            _ if self.is_phone() => self.draw_phone(),
             Screen::Shelves => self.draw_shelves(),
             Screen::Shelf(kind) => self.draw_shelf(&kind),
             Screen::Book(id) => self.draw_book(&id),
@@ -534,7 +543,7 @@ impl App {
         let to_hour = u64::from(60 - (self.minute)() % 60) * 60;
         let hour = (self.settings.night == Night::Evenings)
             .then(|| self.last_frame + Duration::from_secs(to_hour));
-        settle.into_iter().chain(save).chain(hour).min()
+        settle.into_iter().chain(save).chain(hour).chain(self.phone.hold_at()).min()
     }
 
     /// Take in finished work. Returns whether the window needs to be drawn again.
@@ -554,7 +563,7 @@ impl App {
         if self.reader.as_ref().is_some_and(is_due) {
             self.save_place();
         }
-        changed
+        self.hold(now) || changed
     }
 
     /// Wait for the next piece of work to finish. For tests.
@@ -828,29 +837,30 @@ impl App {
         hint: &str,
     ) {
         let red = self.palette().red;
+        let t = self.typed();
         let field = self.composed_field(id);
         let at = line_at(&lines, field.caret);
         let room = (area.h / leading).round().max(1.0) as usize;
         let first = (at + 1).saturating_sub(room);
         let typing = Typing { area, leading, is_right, lines, first };
         if field.text.is_empty() {
-            let width = self.text_width(hint, TYPED);
+            let width = self.text_width(hint, t);
             let x = if is_right { area.x + area.w - width } else { area.x };
-            self.cv.text_in(x, area.y, leading, hint, TYPED, red.faded(0.65));
+            self.cv.text_in(x, area.y, leading, hint, t, red.faded(0.65));
         }
         let composing = self.composing.clone();
         for (i, line) in typing.lines.iter().enumerate().skip(first).take(room) {
             let y = area.y + (i - first) as f32 * leading;
             let x = self.typed_x(&typing, &field.text, i);
-            self.cv.text_in(x, y, leading, &field.text[line.clone()], TYPED, red);
+            self.cv.text_in(x, y, leading, &field.text[line.clone()], t, red);
             if i == at {
-                let x = x + self.text_width(&field.text[line.start..field.caret], TYPED);
-                let baseline = y + self.cv.setter.baseline(TYPED, leading);
-                let caret = Rect::new(x, baseline - TYPED.size * 0.76, 1.5, TYPED.size * 0.98);
+                let x = x + self.text_width(&field.text[line.start..field.caret], t);
+                let baseline = y + self.cv.setter.baseline(t, leading);
+                let caret = Rect::new(x, baseline - t.size * 0.76, 1.5, t.size * 0.98);
                 self.cv.fill(caret, red);
                 self.caret_area = Some(caret);
                 if !composing.is_empty() {
-                    let width = self.text_width(&composing, TYPED);
+                    let width = self.text_width(&composing, t);
                     self.cv.rule(x - width, baseline + 4.0, width, red);
                 }
             }
@@ -860,9 +870,15 @@ impl App {
         self.typing = Some(typing);
     }
 
+    /// How a note is set while it is typed, which is also how it stays.
+    pub(crate) fn typed(&self) -> Type {
+        Type::size(if self.is_phone() { 26.0 } else { 18.0 })
+    }
+
     /// Where a line that is being typed starts.
     fn typed_x(&self, typing: &Typing, text: &str, line: usize) -> f32 {
         let Typing { area, lines, .. } = typing;
+        let t = self.typed();
         if !typing.is_right {
             return area.x;
         }
@@ -871,7 +887,7 @@ impl App {
         if line + 1 < lines.len() {
             words = words.trim_end();
         }
-        area.x + area.w - self.text_width(words, TYPED)
+        area.x + area.w - self.text_width(words, t)
     }
 
     /// Move the caret to the place in a line that is nearest to `x`.
@@ -882,12 +898,13 @@ impl App {
         let Some(typing) = &self.typing else { return };
         let Some(field) = self.fields.get(&id) else { return };
         let Some(range) = typing.lines.get(line).filter(|r| r.end <= field.text.len()) else { return };
+        let t = self.typed();
         let text = &field.text[range.clone()];
         let from = self.typed_x(typing, &field.text, line);
         // Behind the last space of a line is the start of the next one.
         let end = if line + 1 < typing.lines.len() { text.trim_end().len() } else { text.len() };
         let places = letters(text).map(|(i, _)| i).filter(|&i| i < end).chain([end]);
-        let distance = |i: &usize| (from + self.text_width(&text[..*i], TYPED) - x).abs();
+        let distance = |i: &usize| (from + self.text_width(&text[..*i], t) - x).abs();
         let caret = places.min_by(|a, b| distance(a).total_cmp(&distance(b)));
         let caret = range.start + caret.unwrap_or(0);
         if let Some(field) = self.fields.get_mut(&id) {
@@ -911,7 +928,7 @@ impl App {
             return;
         }
         let before = &field.text[typing.lines[at].start..field.caret];
-        let x = self.typed_x(typing, &field.text, at) + self.text_width(before, TYPED);
+        let x = self.typed_x(typing, &field.text, at) + self.text_width(before, self.typed());
         self.put_caret(id, to as usize, x);
     }
 
@@ -1548,9 +1565,6 @@ fn minute_of_day() -> u32 {
 fn line_at(lines: &[Range<usize>], caret: usize) -> usize {
     lines.iter().position(|line| caret < line.end).unwrap_or(lines.len().saturating_sub(1))
 }
-
-/// How a note is set while it is typed, which is also how it stays.
-const TYPED: Type = Type::size(18.0);
 
 /// Keeps light covers apart from the background.
 pub(crate) const COVER_EDGE: Ink = Ink(0x14161a, 0.13);

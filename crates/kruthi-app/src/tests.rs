@@ -13,6 +13,8 @@ use crate::canvas::{Face, Kannada};
 use crate::settings::{Choice, Colour, Covers, Night, Pages, Paper, Settings, Size, Start};
 use crate::settings_screen::NightEnd;
 
+mod phone;
+
 /// A folder of its own for each test, removed at the end.
 struct Home(PathBuf);
 

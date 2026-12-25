@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kruthi</string>
+    <string name="no_app">No app on this phone can open that.</string>
+    <string name="failed">Kruthi could not open its library: %1$s</string>
+    <string name="not_saved">The file could not be written.</string>
+</resources>

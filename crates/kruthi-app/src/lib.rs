@@ -13,6 +13,7 @@ mod notes_screen;
 mod reader;
 pub mod settings;
 mod settings_screen;
+#[cfg(not(target_os = "android"))]
 pub mod window;
 pub mod worker;
 

@@ -8,6 +8,7 @@ members = [
     "crates/kruthi-core",
     "crates/kruthi-cli",
     "crates/kruthi-app",
+    "crates/kruthi-android",
 ]
 
 [workspace.package]
@@ -23,6 +24,7 @@ kruthi-layout = { path = "crates/kruthi-layout" }
 kruthi-store = { path = "crates/kruthi-store" }
 kruthi-ai = { path = "crates/kruthi-ai" }
 kruthi-core = { path = "crates/kruthi-core" }
+kruthi-app = { path = "crates/kruthi-app" }
 
 # M1: kruthi-epub
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
@@ -56,6 +58,10 @@ rfd = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 winresource = "0.1"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+
+# The Android app: kruthi-android
+jni = "0.22"
+ndk = "0.9"
 
 [profile.release]
 opt-level = 3

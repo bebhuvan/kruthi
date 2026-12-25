@@ -1,5 +1,7 @@
 //! The page of settings, with a sample beside it that shows what they do.
 
+mod phone;
+
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, EDGE, NAV};
 use crate::canvas::{is_kannada, Face, Ink, Kannada, Rect, Type};
 use crate::settings::{clock, Choice, Colour, Covers, Night, Pages, Palette, Paper, Settings, Size, Start};

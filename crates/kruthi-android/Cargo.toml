@@ -1,0 +1,21 @@
+[package]
+name = "kruthi-android"
+description = "Kruthi for Android: connects the app to the Java side in android/"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "kruthi"
+crate-type = ["cdylib"]
+# Nothing here can run without Android.
+test = false
+doctest = false
+
+[target.'cfg(target_os = "android")'.dependencies]
+kruthi-app = { workspace = true }
+jni = { workspace = true }
+ndk = { workspace = true }
+serde_json = { workspace = true }
+vello_cpu = { workspace = true }

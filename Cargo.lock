@@ -1020,6 +1020,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kruthi-android"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "kruthi-app",
+ "ndk",
+ "serde_json",
+ "vello_cpu",
+]
+
+[[package]]
 name = "kruthi-app"
 version = "0.1.0"
 dependencies = [

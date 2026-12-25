@@ -11,6 +11,8 @@ use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
 use crate::library::{Row, ShelfKind};
 use crate::settings::Paper;
 
+mod phone;
+
 const RED: Ink = Paper::White.palette().red;
 
 const T18: Type = Type::size(18.0);

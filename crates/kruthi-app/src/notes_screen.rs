@@ -1,5 +1,7 @@
 //! Every marked passage and note, book by book.
 
+mod phone;
+
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -7,7 +9,7 @@ use kruthi_core::KruthiError;
 
 use crate::app::{Action, App, FieldId, Request, ScrollId, EDGE};
 use crate::canvas::{is_kannada, Rect, Type};
-use crate::library::{has_words, search_words};
+use crate::library::{has_words, Book, search_words};
 use crate::reader::{in_one_line, notes_by_mark};
 use crate::settings::Colour;
 
@@ -69,6 +71,14 @@ pub(crate) struct Notebook {
     sections_for: Option<(f32, String, Option<Colour>)>,
 }
 
+impl Notebook {
+    /// Whether an entry is among those that were asked for.
+    fn shows(&self, e: &Entry, book: &Book, words: &[String]) -> bool {
+        self.colour.is_none_or(|c| c == e.colour)
+            && has_words(&format!("{} {} {} {}", e.text, e.note, book.title, book.author), words)
+    }
+}
+
 /// The columns of the page.
 #[derive(Debug, Clone, Copy)]
 struct Columns {
@@ -77,13 +87,14 @@ struct Columns {
     number: f32,
     text: f32,
     width: f32,
+    is_phone: bool,
 }
 
 impl Columns {
     fn new(w: f32) -> Self {
         let is_wide = w >= 1080.0;
         let (cover, text) = if is_wide { (220.0, 524.0) } else { (110.0, 264.0) };
-        Self { cover, number: text - 28.0, text, width: (w - EDGE - text).clamp(120.0, 760.0) }
+        Self { cover, number: text - 28.0, text, width: (w - EDGE - text).clamp(120.0, 760.0), is_phone: false }
     }
 }
 
@@ -147,19 +158,20 @@ impl App {
             return;
         }
         let words = search_words(&wanted.1);
+        if columns.is_phone {
+            self.set_phone_notebook(columns, &words);
+            self.notebook.sections_for = Some(wanted);
+            return;
+        }
         let setter = &self.cv.setter;
         let mut sections = Vec::new();
         for (index, notes) in self.notebook.books.iter().enumerate() {
             let Some(book) = self.lib.get(&notes.book_id) else { continue };
-            let is_shown = |e: &Entry| {
-                self.notebook.colour.is_none_or(|c| c == e.colour)
-                    && has_words(&format!("{} {} {} {}", e.text, e.note, book.title, book.author), &words)
-            };
             let sets: Vec<Set> = notes
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| is_shown(e))
+                .filter(|(_, e)| self.notebook.shows(e, book, &words))
                 .map(|(entry, e)| {
                     let text = setter.wrap_typed(&e.text, PASSAGE, columns.width);
                     let mut height = text.len() as f32 * passage_leading(&e.text) + 40.0;
@@ -309,7 +321,7 @@ impl App {
 
     /// Offer the notes that are shown as a text file.
     pub(crate) fn save_notes(&mut self) {
-        let columns = Columns::new(self.cv.width);
+        let columns = if self.is_phone() { Columns::phone(self.cv.width) } else { Columns::new(self.cv.width) };
         self.set_notebook(&columns);
         let mut parts = Vec::new();
         for section in self.notebook.sections.clone() {

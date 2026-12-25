@@ -8,3 +8,10 @@
 .agents/
 __pycache__/
 *.pyc
+
+/android/.gradle
+/android/build
+/android/app/build
+/android/app/src/main/jniLibs
+/android/app/src/main/assets/licenses
+/android/local.properties
