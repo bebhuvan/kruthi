@@ -102,12 +102,12 @@ h1{height:var(--tall);display:flex;align-items:flex-end;font-size:var(--big);lin
 
 /* The door */
 #download{position:relative;background:#33307a;color:#f6efff;overflow:hidden}
-#download picture img{height:max(100svh,52vw);max-height:1500px;object-fit:cover;object-position:66% 50%}
+#download picture img{height:max(52vw,min(100svh,62vw));object-fit:cover;object-position:66% 50%}
 .get{position:absolute;left:var(--edge);top:clamp(48px,9vw,130px);width:min(46vw,640px)}
 .get h2{font-size:clamp(52px,7vw,112px);line-height:.98;margin-bottom:.32em}
 .get h2 a{text-decoration-line:underline;text-decoration-thickness:.022em;text-underline-offset:.13em}
 .get h2 a:hover{color:#ffd84a}
-.get p{max-width:19em;font-size:clamp(20px,1.7vw,24px);line-height:1.4}.get p+p{margin-top:.8em}
+.get p{max-width:min(19em,36vw);font-size:clamp(20px,1.7vw,24px);line-height:1.4}.get p+p{margin-top:.8em}
 footer{position:absolute;left:var(--edge);bottom:32px;width:min(40vw,30em);font-size:17px;line-height:24px}
 footer a{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
 
