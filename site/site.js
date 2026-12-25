@@ -12,7 +12,7 @@ function setPaper(paper) {
   press('paper', paper);
   all('img[data-shot]').forEach((img) => {
     const file = (shape) => `img/${img.dataset.shot}-${shape}-${paper}.webp`;
-    img.previousElementSibling.srcset = file('n');
+    img.previousElementSibling.srcset = file(img.dataset.shape ?? 'n');
     img.src = file('w');
   });
   document.querySelector('meta[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--page');

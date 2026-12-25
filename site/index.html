@@ -2,12 +2,12 @@
 <html lang="en" data-paper="white">
 <head>
 <meta charset="utf-8">
-<title>Kruthi, an ebook reader</title>
+<title>Kruthi, a beautiful ebook reader</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Kruthi is a free, open source ebook reader for English and Kannada books. The beta runs on Linux, Windows and Mac.">
+<meta name="description" content="Kruthi is a free, open source app for reading ebooks on Linux, Windows and Mac, in English and Kannada.">
 <meta name="theme-color" content="#ffffff">
-<meta property="og:title" content="Kruthi, an ebook reader">
-<meta property="og:description" content="Free and open source, for English and Kannada books.">
+<meta property="og:title" content="Kruthi, a beautiful ebook reader">
+<meta property="og:description" content="Kruthi is a free, open source app for reading ebooks on Linux, Windows and Mac, in English and Kannada.">
 <meta property="og:image" content="img/share.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="img/icon.ico" sizes="any">
@@ -16,30 +16,29 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<a class="skip" href="#reading">Skip the shelf</a>
+<a class="skip" href="#why">Skip the shelf</a>
 
 <header>
   <a class="name" href="#top" aria-current="page">Kruthi</a>
   <nav>
-    <a href="#kannada">Kannada</a>
-    <a href="#contents">Contents</a>
+    <a href="#why">Why</a>
+    <a href="#books">What it does</a>
     <a href="#download">Download</a>
   </nav>
 </header>
 
 <main id="top">
 
-  <section class="shelf" aria-label="Kruthi" tabindex="0">
-    <div class="row">
-      <div class="about">
-        <h1>Kruthi</h1>
-        <div class="under">
-          <p>A free, open source ebook reader for English and Kannada books.</p>
-          <p><a class="link" href="#download">Download the beta</a></p>
-          <p class="quiet hint">Open a book on this shelf to read its first page.</p>
-        </div>
-      </div>
-      <ul>
+  <section id="hello">
+    <h1>A beautiful reader for your ebooks</h1>
+    <div>
+      <p>Kruthi is a free app for reading ebooks on Linux, Windows and Mac. It gives them the care of a well-made printed book, in English and in Kannada, and keeps everything else out of the way.</p>
+      <p><a class="link" href="#download">Download the beta</a></p>
+    </div>
+  </section>
+
+  <section class="shelf" aria-label="Books to try" tabindex="0">
+    <ul class="row">
         <li><button class="book" data-book="moby" aria-label="Moby-Dick, Herman Melville: read the first page">
           <span class="cover blue" style="--s:20"><b>Moby-Dick</b><i>Herman Melville</i></span>
           <span class="title">Moby-Dick</span><span class="author">Herman Melville</span></button></li>
@@ -64,22 +63,56 @@
         <li><button class="book" data-book="dubliners" aria-label="Dubliners, James Joyce: read the first page">
           <span class="cover lime" style="--s:20"><b>Dubliners</b><i>James Joyce</i></span>
           <span class="title">Dubliners</span><span class="author">James Joyce</span></button></li>
-      </ul>
+    </ul>
+  </section>
+  <p class="quiet hint">Pick a book to read its first page.</p>
+
+  <section id="why" class="words">
+    <h2>Why Kruthi exists</h2>
+    <div>
+      <p>It began with a frustration. We could not find an ebook reader that was a pleasure to look at and ran on every kind of computer. So we are making one.</p>
+      <p>Kruthi is meant to be fast and clean, and looked after for years. It is open source, so anyone can see how it works and help. It asks for no account, and your books, your notes and what you read stay on your computer.</p>
     </div>
+  </section>
+
+  <section id="books">
+    <div class="words">
+      <h2>Add your books</h2>
+      <p>Kruthi opens EPUB files, like the free classics from <a class="link" href="https://standardebooks.org">Standard Ebooks</a> and <a class="link" href="https://www.gutenberg.org">Project Gutenberg</a>. Add one book or a whole folder. The books you are reading wait on the first shelf, and you can make and name shelves of your own.</p>
+    </div>
+    <picture>
+      <source media="(max-width: 860px)" srcset="img/library-n.webp" width="1370" height="1060">
+      <img src="img/library-w.webp" width="2880" height="1200" loading="lazy" alt="The shelves in Kruthi. A shelf called Now holds Persuasion, Gitanjali, Anna Karenina and Pride and Prejudice, each with the page it is open at.">
+    </picture>
   </section>
 
   <section id="reading">
     <div class="words">
-      <h2>Two pages, with room in the margin</h2>
-      <p>Drag over a passage to colour it, and write what you think beside it. Footnotes open in the margin too, next to the line they belong to. In a narrow window there is one page, and notes sit at its foot.</p>
+      <h2>Read them</h2>
+      <p>The page fills the window, two at a time if there is room, with no buttons around it. Lines are spaced evenly, as a good printer would do it. Footnotes open in the margin, so you never lose your place.</p>
     </div>
     <picture>
       <source media="(max-width: 860px)" srcset="img/moby-n-white.webp" width="1170" height="2580">
-      <img data-shot="moby" src="img/moby-w-white.webp" width="2880" height="1800" alt="Moby-Dick open in Kruthi: two pages, with one passage marked in blue and one in yellow, a reader’s note in red in the right margin, and a footnote in blue in the left.">
+      <img data-shot="moby" src="img/moby-w-white.webp" width="2880" height="1800" loading="lazy" alt="Moby-Dick open in Kruthi: two pages, with one passage marked in blue and one in yellow, a reader’s note in red in the right margin, and a footnote in blue in the left.">
     </picture>
   </section>
 
-  <section id="type">
+  <section id="notes">
+    <div class="words">
+      <h2>Write in them</h2>
+      <p>Drag over a passage to colour it, then write what you think in the margin. Every note from every book is also kept on one page, where you can search them and save them as a file.</p>
+    </div>
+    <picture>
+      <source srcset="img/moby-w-white.webp">
+      <img data-shot="moby" data-shape="w" src="img/moby-w-white.webp" width="2880" height="1800" loading="lazy" alt="A closer look at the passage marked in yellow, with the note “Everyone at my office, by the window.” beside it.">
+    </picture>
+  </section>
+
+  <section id="yours" class="words">
+    <h2>Make the page yours</h2>
+    <p>There are three typefaces for English and three for Kannada, three sizes, and six papers, one of them for the night. Try them here. The whole site changes with you.</p>
+  </section>
+  <section id="type" aria-label="Typeface, size and paper">
     <div class="sample" aria-live="off">
       <p>There was no possibility of taking a walk that day. We had been wandering, indeed, in the leafless shrubbery an hour in the morning; but since dinner (Mrs. Reed, when there was no company, dined early) the cold winter wind had brought with it clouds so sombre, and a rain so penetrating, that further out-door exercise was now out of the question.</p>
       <p>I was glad of it: I never liked long walks, especially on chilly afternoons: dreadful to me was the coming home in the raw twilight, with nipped fingers and toes, and a heart saddened by the chidings of Bessie, the nurse, and humbled by the consciousness of my physical inferiority to Eliza, John, and Georgiana Reed.</p>
@@ -87,7 +120,6 @@
       <p class="quiet from">Jane Eyre</p>
     </div>
     <div class="panel">
-      <h2>Choose a typeface, a size and a paper. The whole site takes the paper you choose.</h2>
       <div class="faces" role="group" aria-label="Typeface">
         <button data-face="garamond" aria-pressed="true">EB Garamond</button>
         <button data-face="serif" aria-pressed="false">Source Serif</button>
@@ -110,40 +142,32 @@
   </section>
 
   <section id="kannada">
-    <div class="word">
-      <p class="kruthi" lang="kn">ಕೃತಿ</p>
-      <dl>
-        <dt><span lang="kn">ಕೃತಿ</span>, kruthi</dt>
-        <dd>a literary work</dd>
-      </dl>
-    </div>
     <div class="words">
-      <h2>Set properly in Kannada</h2>
+      <h2>In Kannada too</h2>
       <p>Letters join as they should, long words break between syllables, and a book can move between Kannada and English in the middle of a line. The pages below are vachanas by Basavanna, from the twelfth century.</p>
     </div>
     <picture>
       <source media="(max-width: 860px)" srcset="img/vachana-n-white.webp" width="1440" height="1620">
       <img data-shot="vachana" src="img/vachana-w-white.webp" width="2880" height="1160" loading="lazy" alt="Two Kannada vachanas open side by side in Kruthi, with the meaning of a word in the margin.">
     </picture>
+    <div class="word">
+      <p class="kruthi" lang="kn">ಕೃತಿ</p>
+      <p class="meaning">Kruthi is the Kannada word for a literary work.</p>
+    </div>
   </section>
 
   <section id="contents">
-    <h2>Contents</h2>
+    <h2>The small things</h2>
     <dl>
-      <div><dt>Books</dt><dd>EPUB 2 and EPUB 3. Add one and it opens at once. Add a whole folder and the books line up for you to choose from. Kruthi keeps its own copy of each.</dd></div>
-      <div><dt>Highlights</dt><dd>Four soft colours that stay readable on every paper.</dd></div>
-      <div><dt>Notes</dt><dd>Write them in the margin, then find them all on one page, from every book. You can search them, filter them by colour and save them as a file.</dd></div>
-      <div><dt>Shelves</dt><dd>Make your own and name them, or don’t. The books you are in the middle of stand on one called Now.</dd></div>
-      <div><dt>Covers</dt><dd>The one that came with the book, a picture of your own, or a plain one like those above.</dd></div>
-      <div><dt>Details</dt><dd>If a book arrives with a wrong title or author, type over it.</dd></div>
-      <div><dt>Search</dt><dd>By title or author. Typing bronte finds Brontë.</dd></div>
       <div><dt>Your place</dt><dd>Kruthi opens with the book you were reading, on the page where you stopped.</dd></div>
-      <div><dt>Type</dt><dd>Three typefaces for English and three for Kannada.</dd></div>
+      <div><dt>Search</dt><dd>Find a book by its title or author. Typing bronte finds Brontë.</dd></div>
+      <div><dt>Covers</dt><dd>Keep the one that came with the book, use a picture of your own, or have a plain one like those above.</dd></div>
+      <div><dt>Corrections</dt><dd>If a book arrives with a wrong title or author, type over it.</dd></div>
       <div><dt>Night</dt><dd>Pages can turn dark by themselves every evening, between hours you choose.</dd></div>
-      <div><dt>Privacy</dt><dd>There is no account. Your books, notes and what you read stay on your computer.</dd></div>
       <div><dt>Size</dt><dd>An 8 MB download on Linux, written in Rust, with no web browser inside.</dd></div>
-      <div><dt>Not yet</dt><dd>Kruthi is a beta. It does not work with screen readers yet, it has no dictionary, and it cannot open copy-protected books. An Android app is being tested.</dd></div>
     </dl>
+    <h2>Not yet</h2>
+    <p>Kruthi is a beta. It does not work with screen readers yet, it has no dictionary, and it cannot open copy-protected books, which includes most of those sold by the big shops. An Android app is being tested.</p>
   </section>
 
   <section id="download">
