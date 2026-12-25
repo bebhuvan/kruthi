@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::EpubError;
 use crate::ir::{ChapterDocument, ReaderStyle};
+use crate::links::{LinkTarget, Place};
 use crate::opf::Metadata;
 use crate::toc::TocEntry;
 
@@ -51,6 +52,28 @@ pub trait BookSource: Send {
         spine_index: usize,
         reader_style: &ReaderStyle,
     ) -> Result<ChapterDocument, EpubError>;
+    /// Where the link at a character of a chapter leads. `None` if no link is there.
+    fn follow_link(
+        &self,
+        _spine_index: usize,
+        _char_offset: usize,
+        _reader_style: &ReaderStyle,
+    ) -> Result<Option<LinkTarget>, EpubError> {
+        Ok(None)
+    }
+    /// Where the element named by `fragment` is in a chapter, or the chapter's start.
+    fn find_place(
+        &self,
+        spine_index: usize,
+        fragment: Option<&str>,
+        _reader_style: &ReaderStyle,
+    ) -> Result<Place, EpubError> {
+        Ok(Place {
+            spine_index,
+            is_exact: fragment.is_none(),
+            ..Place::default()
+        })
+    }
     fn read_resource(&self, path: &str) -> Result<Vec<u8>, EpubError>;
     fn cover_image(&self) -> Result<Option<CoverImage>, EpubError>;
 

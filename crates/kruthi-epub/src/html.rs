@@ -1,5 +1,6 @@
 //! HTML5 DOM -> Book Document IR conversion with exact single-pass offset accounting.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::container::{parent_dir, resolve_relative_path, split_href};
@@ -10,6 +11,7 @@ use crate::ir::{
     Block, BlockKind, BreakBehavior, ChapterDocument, ComputedBlockStyle, ComputedInlineStyle,
     Inline, ReaderStyle, WhiteSpace,
 };
+use crate::links::{url_scheme, PlaceContent};
 use crate::limits::{
     MAX_CHAPTER_CHARS, MAX_LINE_BREAKS, MAX_LINKED_STYLESHEETS, MAX_LINK_BYTES, MAX_LINK_LEN,
     MAX_PARAGRAPH_COST, MAX_STYLE_COST, WIDE_CHAR_COST,
@@ -33,12 +35,113 @@ pub fn html_to_chapter_document<F>(
     chapter_href: &str,
     html: &str,
     reader_style: &ReaderStyle,
-    mut resolve_stylesheet: F,
+    resolve_stylesheet: F,
 ) -> Result<ChapterDocument, EpubError>
 where
     F: FnMut(&str) -> Option<Arc<Stylesheet>>,
 {
     let arena = parse_html(html)?;
+    let mut tracker = Tracker::default();
+    extract_document(&arena, spine_index, chapter_href, reader_style, &mut tracker, resolve_stylesheet)
+}
+
+/// What to find while the text of a chapter is extracted.
+#[derive(Default)]
+enum Wanted {
+    #[default]
+    Nothing,
+    /// The first content from these nodes, which are marked `true`.
+    ContentOf(Vec<bool>),
+    /// The text node with the character at this offset.
+    NodeAt(usize),
+}
+
+/// Relates elements to places in the text of their chapter.
+#[derive(Default)]
+pub(crate) struct Tracker {
+    wanted: Wanted,
+    found: Option<Content>,
+    /// Images since the last text.
+    images: usize,
+}
+
+/// A piece of a chapter's visible content.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Content {
+    pub node: NodeId,
+    pub char_offset: usize,
+    pub kind: PlaceContent,
+}
+
+impl Tracker {
+    /// Find the first visible content at or after `target`, which may itself be empty
+    /// or hidden.
+    pub fn content_from(arena: &DomArena, target: NodeId) -> Self {
+        let mut is_wanted = vec![false; arena.nodes.len()];
+        let mut reached = false;
+        for node in arena.descendants(arena.document) {
+            reached |= node == target;
+            is_wanted[node] = reached;
+        }
+        Self {
+            wanted: Wanted::ContentOf(is_wanted),
+            ..Self::default()
+        }
+    }
+
+    pub fn node_at(char_offset: usize) -> Self {
+        Self {
+            wanted: Wanted::NodeAt(char_offset),
+            ..Self::default()
+        }
+    }
+
+    pub fn found(&self) -> Option<Content> {
+        self.found
+    }
+
+    /// Note that a node added these characters, or an image if there are none.
+    fn visit(&mut self, node: NodeId, chars: Range<usize>, has_leading_space: bool) {
+        if self.found.is_some() {
+            return;
+        }
+        let kind = if chars.is_empty() {
+            self.images += 1;
+            PlaceContent::Image(self.images - 1)
+        } else {
+            self.images = 0;
+            PlaceContent::Text
+        };
+        let content_start = chars.start + usize::from(has_leading_space);
+        let is_match = match &self.wanted {
+            Wanted::Nothing => false,
+            Wanted::ContentOf(is_wanted) => {
+                is_wanted[node] && (chars.is_empty() || content_start < chars.end)
+            }
+            Wanted::NodeAt(offset) => chars.contains(offset),
+        };
+        if is_match {
+            self.found = Some(Content {
+                node,
+                char_offset: content_start,
+                kind,
+            });
+        }
+    }
+}
+
+/// Convert a parsed chapter, see [`html_to_chapter_document`].
+pub(crate) fn extract_document<F>(
+    arena: &DomArena,
+    spine_index: usize,
+    chapter_href: &str,
+    reader_style: &ReaderStyle,
+    tracker: &mut Tracker,
+    mut resolve_stylesheet: F,
+) -> Result<ChapterDocument, EpubError>
+where
+    F: FnMut(&str) -> Option<Arc<Stylesheet>>,
+{
     let chapter_dir = parent_dir(chapter_href);
 
     // 1. Collect <title>, <link rel="stylesheet">, and <style> elements in document order.
@@ -46,7 +149,7 @@ where
     let mut sheets = ChapterSheets::default();
 
     collect_head_assets(
-        &arena,
+        arena,
         arena.document,
         0,
         &mut head_title,
@@ -58,21 +161,22 @@ where
     let cascade = CascadeIndex::from_stylesheets(&sheet_refs);
 
     // 2. Find <body> (or fall back to document root).
-    let body_id = find_body(&arena, arena.document).unwrap_or(arena.document);
+    let body_id = find_body(arena, arena.document).unwrap_or(arena.document);
 
     // 3. Extract blocks with single-pass PlainTextBuilder.
     let root_block = root_block_style(reader_style);
     let root_inline = ComputedInlineStyle::from_block(&root_block);
-    let mut builder = PlainTextBuilder::new(html.len() / 2);
+    let mut builder = PlainTextBuilder::new(arena.text_len());
     let mut scratch = Vec::with_capacity(32);
 
     let mut ctx = ExtractCtx {
-        arena: &arena,
+        arena,
         cascade: &cascade,
         reader_style,
         chapter_dir,
         builder: &mut builder,
         scratch: &mut scratch,
+        tracker,
         first_heading_title: None,
     };
 
@@ -329,6 +433,7 @@ struct ExtractCtx<'a> {
     chapter_dir: &'a str,
     builder: &'a mut PlainTextBuilder,
     scratch: &'a mut Vec<usize>,
+    tracker: &'a mut Tracker,
     first_heading_title: Option<String>,
 }
 
@@ -583,11 +688,13 @@ impl<'a> ExtractCtx<'a> {
             }
             "img" => {
                 if let Some(img_block) = self.build_image_block(el, elem_id, style) {
+                    self.tracker.visit(node_id, img_block.char_offset..img_block.char_offset, false);
                     out_blocks.push(img_block);
                 }
             }
             "svg" => {
                 if let Some(img_block) = self.extract_svg_image_block(node_id, elem_id, style) {
+                    self.tracker.visit(node_id, img_block.char_offset..img_block.char_offset, false);
                     out_blocks.push(img_block);
                 }
             }
@@ -1060,7 +1167,15 @@ impl<'a> ExtractCtx<'a> {
         }
         match &self.arena.nodes[node_id].kind {
             NodeKind::Text(raw) => {
+                let (start, start_byte) = (self.builder.char_count, self.builder.buf.len());
                 self.push_text_run(raw, parent_inline, current_link, state, out_inlines);
+                let end = self.builder.char_count;
+                // The space before a word can come from an earlier element, and be on an
+                // earlier page.
+                if end > start {
+                    let has_space = self.builder.buf[start_byte..].starts_with(' ');
+                    self.tracker.visit(node_id, start..end, has_space);
+                }
             }
             NodeKind::Element(el) => {
                 if is_skipped_tag(el.tag()) || el.has_attr("hidden") {
@@ -1084,6 +1199,7 @@ impl<'a> ExtractCtx<'a> {
                         state.pending_space = false;
                         state.at_block_start = true;
                         let (char_offset, byte_offset) = self.builder.push_str("\n");
+                        self.tracker.visit(node_id, char_offset..char_offset + 1, false);
                         out_inlines.push(Inline::LineBreak {
                             char_offset,
                             byte_offset,
@@ -1098,6 +1214,7 @@ impl<'a> ExtractCtx<'a> {
                             let height = el.attr("height").and_then(|s| s.trim().parse().ok());
                             let char_offset = self.builder.char_count;
                             let byte_offset = self.builder.buf.len();
+                            self.tracker.visit(node_id, char_offset..char_offset, false);
                             out_inlines.push(Inline::Image {
                                 src: resolved,
                                 alt,
@@ -1122,6 +1239,7 @@ impl<'a> ExtractCtx<'a> {
                                     img_el.attr("height").and_then(|s| s.trim().parse().ok());
                                 let char_offset = self.builder.char_count;
                                 let byte_offset = self.builder.buf.len();
+                                self.tracker.visit(node_id, char_offset..char_offset, false);
                                 out_inlines.push(Inline::Image {
                                     src: resolved,
                                     alt: String::new(),
@@ -1302,11 +1420,7 @@ fn find_svg_image(arena: &DomArena, root: NodeId) -> Option<&ElementData> {
 
 fn resolve_link_href(chapter_dir: &str, raw_href: &str) -> String {
     let trimmed = raw_href.trim();
-    if trimmed.starts_with('#')
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("mailto:")
-    {
+    if trimmed.starts_with('#') || url_scheme(trimmed).is_some() {
         return trimmed.to_string();
     }
     let (path_part, frag) = split_href(trimmed);
@@ -1362,7 +1476,7 @@ fn collapse_ascii_ws(s: &str) -> String {
     out
 }
 
-fn is_skipped_tag(tag: &str) -> bool {
+pub(crate) fn is_skipped_tag(tag: &str) -> bool {
     matches!(
         tag,
         "head"
@@ -1388,7 +1502,7 @@ fn is_skipped_tag(tag: &str) -> bool {
     )
 }
 
-fn is_block_tag(tag: &str) -> bool {
+pub(crate) fn is_block_tag(tag: &str) -> bool {
     matches!(
         tag,
         "h1" | "h2"

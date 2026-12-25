@@ -60,6 +60,9 @@ pub const MAX_LINK_BYTES: usize = 16 * 1024 * 1024;
 /// Longest link target, far beyond what web servers accept.
 pub const MAX_LINK_LEN: usize = 16 * 1024;
 
+/// Longest text of a note shown on its own. The rest can be read in its place in the book.
+pub const MAX_NOTE_CHARS: usize = 20_000;
+
 /// Longest chapter title kept, in characters.
 pub const MAX_TITLE_CHARS: usize = 1_000;
 
