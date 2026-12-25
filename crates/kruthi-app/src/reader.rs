@@ -13,9 +13,9 @@ use kruthi_core::{
 pub(crate) use self::marks::{in_one_line, notes_by_mark};
 use self::marks::Marks;
 use crate::app::{Action, App, Key, Request, Screen, ScrollId, EDGE};
-use crate::canvas::{is_kannada, Face, Rect, Type};
+use crate::canvas::{families, is_kannada, Face, Rect, Type};
 use crate::covers::Cover;
-use crate::settings::{Paper, Size};
+use crate::settings::{Choice, Pages, Paper, Settings, Size};
 use crate::worker::{CountJob, Counts};
 
 /// Top of the text on a page.
@@ -24,6 +24,7 @@ const TOP: f32 = 76.0;
 const GUTTER: f32 = 96.0;
 /// Below this width one page is shown.
 const TWO_PAGES: f32 = 1080.0;
+const TWO_AT_LEAST: f32 = 920.0;
 /// How far one notch of a mouse wheel moves things.
 const NOTCH: f32 = 120.0;
 const T20: Type = Type::size(20.0);
@@ -57,7 +58,7 @@ pub(crate) struct Reader {
     /// The left page, or the only one.
     pub at: Leaf,
     /// First character of `at`, which stays when the page size or the type changes.
-    place: (u32, u32),
+    pub place: (u32, u32),
     /// [`Sheet::key`] that `at` belongs to.
     key: String,
     chapters: u32,
@@ -109,7 +110,12 @@ impl App {
         let (size, leading) = self.settings.size.measures();
         // Lines hold up to about 72 letters, and no more than are easy to follow.
         let widest = size * 25.5;
-        let is_double = w >= TWO_PAGES;
+        let is_double = match self.settings.pages {
+            Pages::One => false,
+            // As long as both can still be read.
+            Pages::Two => w >= TWO_AT_LEAST,
+            Pages::AsFit => w >= TWO_PAGES,
+        };
         let (width, x) = if is_double {
             let width = ((w - GUTTER) * 0.5 - 192.0).clamp(380.0, widest);
             let left = (w - GUTTER) * 0.5 - width;
@@ -133,13 +139,14 @@ impl App {
             ..Viewport::default()
         };
         let style = ReaderStyle {
-            font_family: Some(self.settings.face.family()),
+            font_family: Some(families(self.settings.face, self.settings.kannada)),
             line_height: Some(leading / size),
             text_align: Some(TextAlign::Justify),
             force_override: true,
             ..ReaderStyle::default()
         };
-        let key = format!("{width}/{lines}/{:?}/{:?}", self.settings.size, self.settings.face);
+        let Settings { size, face, kannada, .. } = self.settings;
+        let key = format!("{width}/{lines}/{size:?}/{face:?}/{kannada:?}");
         Sheet { is_double, x, top, width, leading, viewport, style, key }
     }
 
@@ -758,7 +765,7 @@ impl App {
 
     /// Pictures are dimmed at night.
     fn picture_opacity(&self) -> f32 {
-        if self.settings.paper == Paper::Night { 0.75 } else { 1.0 }
+        if self.paper() == Paper::Night { 0.75 } else { 1.0 }
     }
 
     /// The cover fills the left side of the window, as when a real book lies open.
@@ -773,7 +780,7 @@ impl App {
         let left = if sheet.is_double { 0.0 } else { (w - tall * ratio) * 0.5 };
         let r = Rect::new(left, 0.0, tall * ratio, tall);
         self.draw_cover(index, cover, r, r);
-        if self.settings.paper == Paper::Night {
+        if self.paper() == Paper::Night {
             self.cv.fill(r, self.palette().page.faded(0.25));
         }
     }
@@ -830,7 +837,8 @@ impl App {
     fn draw_type_panel(&mut self, area: Rect) {
         let palette = self.palette();
         let x = area.x + if area.x > 0.0 { 48.0 } else { EDGE };
-        let settings = self.settings;
+        let (settings, current) = (self.settings, self.paper());
+        self.button((x, 14.0, 44.0), "All settings", T20, palette.ink, Action::OpenSettings);
         let ink = |is_on: bool| if is_on { palette.ink } else { palette.quiet };
         // In a low window the names stand closer together.
         let papers = (area.h * 380.0 / 900.0).clamp(130.0, 420.0);
@@ -840,7 +848,7 @@ impl App {
             let widest = (area.x + area.w - x - EDGE) / 7.0;
             let size = if face == Face::Garamond { 68.0 } else { 58.0_f32 };
             let t = Type::size(size.min(row * 0.8).min(widest)).face(face).tracked(-0.02);
-            self.button((x, y, row), face.name(), t, ink(face == settings.face), Action::Face(face));
+            self.button((x, y, row), face.name(), t, ink(face == settings.face), Action::Choose(Choice::Face(face)));
             y += row;
         }
         y += 24.0;
@@ -850,7 +858,7 @@ impl App {
             // On one baseline, whatever their size.
             let top = y + 40.0 - self.cv.setter.baseline(t, 64.0);
             let color = ink(size == settings.size);
-            left += self.button((left, top, 64.0), size.name(), t, color, Action::Size(size)) + 52.0;
+            left += self.button((left, top, 64.0), size.name(), t, color, Action::Choose(Choice::Size(size))) + 52.0;
         }
         let start = area.x + if area.x > 0.0 { 30.0 } else { 0.0 };
         let width = (area.x + area.w - start) / Paper::ALL.len() as f32;
@@ -860,10 +868,10 @@ impl App {
             self.cv.fill(r, colors.page);
             let (x, top) = (r.x + 18.0_f32.min(width * 0.15), area.h - 28.0 - 28.0);
             let name_width = self.cv.text_in(x, top, 28.0, paper.name(), T20, colors.ink);
-            if paper == settings.paper {
+            if paper == current {
                 self.underline(x, top, 28.0, name_width, T20, colors.ink);
             }
-            self.zone(r, Action::Paper(paper));
+            self.zone(r, Action::Choose(Choice::Paper(paper)));
         }
     }
 

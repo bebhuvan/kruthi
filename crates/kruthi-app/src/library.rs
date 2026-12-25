@@ -123,10 +123,12 @@ impl Book {
         card: BookCard,
         progress: Option<ReadingProgress>,
         folders: &Folders,
+        is_plain: bool,
     ) -> Self {
         let author = record.authors.join(", ");
-        let own_cover = covers::ratio(&folders.cover_file(&record.id));
-        let chosen_cover = covers::ratio(&folders.chosen_cover_file(&record.id));
+        let own_cover = covers::ratio(&folders.cover_file(&record.id)).filter(|_| !is_plain);
+        let chosen_cover =
+            covers::ratio(&folders.chosen_cover_file(&record.id)).filter(|_| !is_plain);
         let cover = Cover::choose(&record.id, card.cover.as_deref(), own_cover, chosen_cover);
         Self {
             title: card.title.clone().unwrap_or(record.title),
@@ -192,7 +194,12 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn load(engine: &KruthiEngine, folders: &Folders) -> Result<Self, KruthiError> {
+    /// With `all_plain`, books are shown as if they had come without a cover.
+    pub fn load(
+        engine: &KruthiEngine,
+        folders: &Folders,
+        all_plain: bool,
+    ) -> Result<Self, KruthiError> {
         let mut cards: HashMap<String, BookCard> =
             engine.list_book_cards()?.into_iter().map(|c| (c.book_id.clone(), c)).collect();
         let mut books = Vec::new();
@@ -202,7 +209,7 @@ impl Library {
                 ..BookCard::default()
             });
             let progress = engine.get_reading_progress(&record.id)?;
-            books.push(Book::new(record, card, progress, folders));
+            books.push(Book::new(record, card, progress, folders, all_plain));
         }
         books.sort_by_cached_key(|b| (b.sort_key(), b.author.clone(), b.id.clone()));
         Ok(Self { books, shelves: engine.list_shelves()? })

@@ -88,6 +88,33 @@ impl Face {
     }
 }
 
+/// The typefaces for Kannada, which stand beside whichever [`Face`] is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Kannada {
+    #[default]
+    Tiro,
+    Benne,
+    Anek,
+}
+
+impl Kannada {
+    pub const ALL: [Kannada; 3] = [Kannada::Tiro, Kannada::Benne, Kannada::Anek];
+
+    /// The name the engine knows this face by.
+    fn name(self) -> &'static str {
+        match self {
+            Kannada::Tiro => "tiro kannada",
+            Kannada::Benne => "benne",
+            Kannada::Anek => "anek kannada",
+        }
+    }
+}
+
+/// `face`, and `kannada` for the letters that it does not have.
+pub fn families(face: Face, kannada: Kannada) -> FontFamily {
+    FontFamily::Custom(format!("{},{}", face.name().to_lowercase(), kannada.name()))
+}
+
 macro_rules! font {
     ($name:literal) => {
         include_bytes!(concat!("../fonts/", $name, ".ttf"))
@@ -110,9 +137,12 @@ const FONT_FILES: &[(&[u8], Face)] = &[
     (font!("HankenGrotesk_700Bold_Italic"), Face::Hanken),
 ];
 
-/// Stand in for whichever face is chosen when a book is in Kannada.
-const KANNADA_FILES: &[&[u8]] =
-    &[font!("TiroKannada_400Regular"), font!("TiroKannada_400Regular_Italic")];
+const KANNADA_FILES: &[(&[u8], Kannada)] = &[
+    (font!("TiroKannada_400Regular"), Kannada::Tiro),
+    (font!("TiroKannada_400Regular_Italic"), Kannada::Tiro),
+    (font!("Benne_400Regular"), Kannada::Benne),
+    (font!("AnekKannada_300Light"), Kannada::Anek),
+];
 
 /// The fonts that come with the app, for the engine or for the app's own text.
 pub fn font_set() -> FontSet {
@@ -122,7 +152,10 @@ pub fn font_set() -> FontSet {
         Face::Garamond => (data, FontFamily::Serif),
         _ => (data, face.family()),
     });
-    let kannada = KANNADA_FILES.iter().map(|&data| (data, FontFamily::Serif));
+    let kannada = KANNADA_FILES.iter().map(|&(data, face)| match face {
+        Kannada::Tiro => (data, FontFamily::Serif),
+        _ => (data, FontFamily::Custom(face.name().into())),
+    });
     for (data, family) in latin.chain(kannada) {
         set.add(data.to_vec(), 0, family).expect("the app's own fonts can be read");
     }
@@ -137,6 +170,7 @@ pub fn is_kannada(text: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Type {
     pub face: Face,
+    pub kannada: Kannada,
     pub size: f32,
     pub tracking: f32,
 }
@@ -145,7 +179,7 @@ impl Type {
     /// Never smaller than 1, however small the window is that it was worked out for.
     pub const fn size(size: f32) -> Self {
         let size = if size >= 1.0 { size } else { 1.0 };
-        Self { face: Face::Garamond, size, tracking: 0.0 }
+        Self { face: Face::Garamond, kannada: Kannada::Tiro, size, tracking: 0.0 }
     }
 
     pub const fn tracked(self, tracking: f32) -> Self {
@@ -156,8 +190,12 @@ impl Type {
         Self { face, ..self }
     }
 
+    pub const fn kannada(self, kannada: Kannada) -> Self {
+        Self { kannada, ..self }
+    }
+
     fn spec(&self) -> FontSpec {
-        FontSpec::new(self.face.family(), self.size, FontWeight::Normal, FontStyle::Normal)
+        FontSpec::new(families(self.face, self.kannada), self.size, FontWeight::Normal, FontStyle::Normal)
     }
 }
 
@@ -171,7 +209,7 @@ impl Default for Setter {
     fn default() -> Self {
         let latin = FONT_FILES.iter().map(|f| f.0);
         let files = latin
-            .chain(KANNADA_FILES.iter().copied())
+            .chain(KANNADA_FILES.iter().map(|f| f.0))
             .map(|data| FontData::new(Blob::new(Arc::new(data)), 0))
             .collect();
         Self { set: font_set(), files }

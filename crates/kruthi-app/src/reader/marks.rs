@@ -331,7 +331,7 @@ impl App {
     pub(crate) fn mark_passage(&mut self, colour: Colour) -> Option<String> {
         let reader = self.reader.as_ref()?;
         let (book_id, passage) = (reader.book_id.clone(), reader.marks.passage.clone()?);
-        self.set_type(|s| {
+        self.change_settings(|s| {
             s.colour = colour;
             // A new mark would seem to be lost if marks stayed hidden.
             s.hides_notes = false;
@@ -480,7 +480,7 @@ impl App {
         if let Some(marks) = self.marks() {
             marks.close();
         }
-        self.set_type(|s| s.hides_notes = !s.hides_notes);
+        self.change_settings(|s| s.hides_notes = !s.hides_notes);
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────────
@@ -503,7 +503,7 @@ impl App {
     pub(super) fn draw_marks(&mut self, (chapter, page): (u32, u32), side: usize, sheet: &Sheet) {
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
-        let is_night = self.settings.paper == Paper::Night;
+        let is_night = self.paper() == Paper::Night;
         let has_margin = Self::margin(sheet, side).is_some();
         let is_shown = !self.settings.hides_notes;
         let mut areas: Vec<(u32, u32, Ink, bool)> = reader
@@ -703,7 +703,7 @@ impl App {
         if mark.is_some() {
             words.push(("Remove", Action::RemoveMark));
         }
-        let is_night = self.settings.paper == Paper::Night;
+        let is_night = self.paper() == Paper::Night;
         let current = mark.map(|m| m.colour);
         let Some(margin) = Self::margin(sheet, side) else {
             let lines = self.cv.setter.wrap(&note, T18, sheet.width);

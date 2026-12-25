@@ -95,6 +95,17 @@ fn note_leading(text: &str) -> f32 {
     if is_kannada(text) { 38.0 } else { 32.0 }
 }
 
+impl Notebook {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.books.is_empty()
+    }
+
+    /// Notes of every colour again.
+    pub(crate) fn show_all(&mut self) {
+        self.colour = None;
+    }
+}
+
 impl App {
     /// Read the notes of all books again.
     pub(crate) fn load_notebook(&mut self) {
