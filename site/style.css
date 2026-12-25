@@ -29,7 +29,7 @@ img{display:block;width:100%;height:auto}
 
 header{display:flex;justify-content:space-between;align-items:center;height:92px;padding:0 var(--edge);font-size:20px}
 header .name{font-size:24px;text-decoration:none}
-nav{display:flex;gap:36px}
+nav{display:flex;gap:36px;white-space:nowrap}
 header a{padding:8px 0}
 
 /* What it is */
@@ -145,6 +145,7 @@ article .verse{text-align:left;line-height:39.5px}
 }
 @media(max-width:860px){
   header{height:72px;font-size:18px}nav{gap:18px}
+  nav a[href="#why"]{display:none}
   .shelf{--tall:300px}.row{gap:22px}
   .words,#type,#hello{grid-template-columns:minmax(0,1fr)}
   .sample{grid-row:auto;justify-self:start;margin:0 var(--edge);width:auto;min-height:0;padding:0 0 56px;order:2;text-align:left;hyphens:auto}
