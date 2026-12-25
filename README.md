@@ -114,3 +114,7 @@ These use estimated letter widths. With real fonts, laying out 10,000 words took
 ## Documentation
 
 - [Architecture & Engineering Specification](docs/ARCHITECTURE.md)
+
+## Licence
+
+Kruthi is free to use, change and share under either the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever suits you. The fonts in `crates/kruthi-app/fonts/` keep their own licence, the SIL Open Font License, which stands beside them.
