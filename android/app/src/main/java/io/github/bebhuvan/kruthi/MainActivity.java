@@ -1,5 +1,6 @@
 package io.github.bebhuvan.kruthi;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -394,8 +395,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
         engine.run(Native::back);
     }
 
-    /** Android 12 and earlier. */
+    /** Android 12 and earlier. Later ones use the callback above. */
     @Override
+    @SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (canGoBack) {

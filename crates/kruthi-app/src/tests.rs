@@ -10,6 +10,8 @@ use crate::app::{App, Input, Key, Screen};
 use crate::library::{Folders, ShelfKind};
 use crate::settings::{Paper, Size};
 
+mod phone;
+
 /// A folder of its own for each test, removed at the end.
 struct Home(PathBuf);
 

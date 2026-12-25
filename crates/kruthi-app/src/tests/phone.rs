@@ -1,0 +1,177 @@
+//! The app on a phone, used with a finger.
+
+use super::*;
+use crate::app::phone::{Insets, Touch};
+
+const WIDTH: u16 = 411;
+const HEIGHT: u16 = 914;
+
+fn draw(app: &mut App) -> Pixmap {
+    draw_at(app, WIDTH, HEIGHT)
+}
+
+fn tap(app: &mut App, x: f32, y: f32) {
+    draw(app);
+    app.touch(Touch::Down, x, y, 0.0);
+    app.touch(Touch::Up, x, y, 0.05);
+    draw(app);
+}
+
+/// Move a finger evenly, and lift it.
+fn swipe(app: &mut App, (x, y): (f32, f32), (to_x, to_y): (f32, f32), seconds: f32) {
+    draw(app);
+    app.touch(Touch::Down, x, y, 0.0);
+    for i in 1..=10 {
+        let part = i as f32 / 10.0;
+        app.touch(Touch::Move, x + (to_x - x) * part, y + (to_y - y) * part, part * seconds);
+    }
+    app.touch(Touch::Up, to_x, to_y, seconds);
+    draw(app);
+}
+
+/// The middle of the place that does something.
+fn place_of(app: &App, is_it: impl Fn(&crate::app::Action) -> bool) -> (f32, f32) {
+    let zone = app.zones.iter().rev().find(|z| is_it(&z.action)).expect("it is on the screen");
+    (zone.area.x + zone.area.w * 0.5, zone.area.y + zone.area.h * 0.5)
+}
+
+fn open(home: &Home) -> App {
+    let mut app = home.open();
+    app.set_insets(Insets { top: 24.0, bottom: 24.0, keyboard: 0.0 });
+    draw(&mut app);
+    app
+}
+
+fn receive(app: &mut App, path: PathBuf) {
+    app.receive(vec![path]);
+    while app.is_importing() {
+        assert!(app.wait_for_work(), "the import did not finish");
+    }
+    draw(app);
+}
+
+/// Open the only book on its first page.
+fn read(home: &Home) -> App {
+    let mut app = open(home);
+    receive(&mut app, home.long_book());
+    let id = app.lib.books[0].id.clone();
+    app.go(Screen::Book(id));
+    draw(&mut app);
+    let (x, y) = place_of(&app, |a| matches!(a, crate::app::Action::Read { .. }));
+    tap(&mut app, x, y);
+    assert_eq!(app.screen(), &Screen::Reading);
+    app
+}
+
+#[test]
+fn a_shelf_is_named_with_the_keyboard() {
+    use crate::app::Action;
+    let home = Home::new("phone-shelf");
+    let mut app = open(&home);
+    receive(&mut app, home.book());
+    assert_eq!(app.screen(), &Screen::Arrivals);
+    let (x, y) = place_of(&app, |a| *a == Action::NameShelf);
+    tap(&mut app, x, y);
+    assert_eq!(app.typing(), Some(("shelf", "")));
+    // The caret is counted as Java counts, where this smile is two.
+    app.set_typed("ಕನ್ನಡ 🙂!", 8);
+    let field = &app.fields[&crate::app::FieldId::ShelfName];
+    assert_eq!(&field.text[field.caret..], "!");
+    app.finish_typing();
+    assert_eq!(app.typing(), None);
+    assert_eq!(app.lib.rows()[0].name, "ಕನ್ನಡ 🙂!");
+    assert!(app.back());
+    assert_eq!(app.screen(), &Screen::Shelves);
+    assert!(!app.back(), "the system goes on from here");
+}
+
+#[test]
+fn pages_turn_by_touching_and_by_pulling() {
+    let home = Home::new("phone-pages");
+    let mut app = read(&home);
+    assert_eq!(app.reading_at(), Some((0, 0)));
+    tap(&mut app, 400.0, 500.0);
+    assert_eq!(app.reading_at(), Some((0, 1)));
+    swipe(&mut app, (350.0, 500.0), (60.0, 510.0), 0.2);
+    assert_eq!(app.reading_at(), Some((0, 2)));
+    swipe(&mut app, (60.0, 500.0), (350.0, 510.0), 0.2);
+    assert_eq!(app.reading_at(), Some((0, 1)));
+    // Pulled a little and slowly, the page goes back to where it was.
+    swipe(&mut app, (350.0, 500.0), (300.0, 500.0), 2.0);
+    assert_eq!(app.reading_at(), Some((0, 1)));
+    // Up and down does nothing.
+    swipe(&mut app, (200.0, 700.0), (210.0, 200.0), 0.2);
+    assert_eq!(app.reading_at(), Some((0, 1)));
+    tap(&mut app, 10.0, 500.0);
+    tap(&mut app, 10.0, 500.0);
+    swipe(&mut app, (60.0, 500.0), (350.0, 510.0), 0.2);
+    assert_eq!(app.reading_at(), Some((0, 0)), "there is nothing before the first page");
+}
+
+#[test]
+fn going_back_closes_one_thing_at_a_time() {
+    use crate::app::Action;
+    use crate::reader::Panel;
+    let home = Home::new("phone-back");
+    let mut app = read(&home);
+    assert!(app.is_reading());
+    tap(&mut app, 205.0, 450.0);
+    assert!(!app.is_reading(), "the buttons are shown");
+    let (x, y) = place_of(&app, |a| *a == Action::Panel(Panel::Type));
+    tap(&mut app, x, y);
+    assert!(app.has_panel());
+    app.back();
+    assert!(!app.has_panel());
+    assert_eq!(app.screen(), &Screen::Reading);
+    app.back();
+    assert!(matches!(app.screen(), Screen::Book(_)));
+    app.back();
+    assert_eq!(app.screen(), &Screen::Shelves);
+}
+
+#[test]
+fn a_thrown_list_comes_to_rest_inside_its_ends() {
+    use crate::app::ScrollId;
+    let home = Home::new("phone-scroll");
+    let mut app = read(&home);
+    app.back();
+    app.back();
+    // Short enough that the only shelf does not fit.
+    let draw = |app: &mut App| draw_at(app, WIDTH, 420);
+    draw(&mut app);
+    for (from, to) in [(380.0, 20.0), (20.0, 400.0)] {
+        app.touch(Touch::Down, 200.0, from, 0.0);
+        app.touch(Touch::Move, 200.0, (from + to) * 0.5, 0.02);
+        app.touch(Touch::Up, 200.0, to, 0.04);
+        draw(&mut app);
+        let (at, target) = app.scroll_of(&ScrollId::Shelves);
+        assert_eq!(at, target);
+        assert_eq!(at > 0.0, from > to, "{at}");
+    }
+}
+
+#[test]
+fn every_screen_can_be_drawn_on_any_phone() {
+    let home = Home::new("phone-sizes");
+    let mut app = read(&home);
+    let id = app.lib.books[0].id.clone();
+    let screens = [
+        Screen::Reading,
+        Screen::Shelves,
+        Screen::Book(id.clone()),
+        Screen::All,
+        Screen::Add,
+        Screen::Arrivals,
+        Screen::Edit(id.clone()),
+        Screen::Removed(id),
+    ];
+    for screen in screens {
+        app.go(screen);
+        for (w, h) in [(1, 1), (240, 320), (320, 480), (360, 200), (599, 1100), (411, 914)] {
+            for keyboard in [0.0, 300.0] {
+                app.set_insets(Insets { top: 48.0, bottom: 48.0, keyboard });
+                draw_at(&mut app, w, h);
+            }
+        }
+    }
+}

@@ -10,6 +10,8 @@ use crate::settings::{Paper, Size};
 /// Space at both sides of a page.
 const SIDE: f32 = 26.0;
 const T19: Type = Type::size(19.0);
+/// Height of the row of buttons above the page.
+const BUTTONS: f32 = 46.0;
 /// Height of the panel for type and paper, and of the papers in it.
 const PANEL: f32 = 408.0;
 const PAPERS: f32 = 146.0;
@@ -28,7 +30,8 @@ impl App {
         let (w, insets) = (self.cv.width, self.phone.insets);
         let (size, leading) = measures(self.settings.size);
         let width = (w - 2.0 * SIDE).clamp(120.0, size * 25.5).floor();
-        let top = (insets.top + 28.0).max(64.0);
+        // Clear of the buttons, which come and go.
+        let top = insets.top + BUTTONS + 2.0;
         let foot = self.foot() - 8.0;
         let lines = ((foot - top) / leading).floor().max(4.0);
         let size = size * self.settings.face.scale();
@@ -75,7 +78,7 @@ impl App {
         if self.close_what_covers_the_page() {
             return;
         }
-        if !self.phone.has_buttons || y > self.phone.insets.top + 56.0 {
+        if !self.phone.has_buttons || y > self.phone.insets.top + BUTTONS {
             // Fingers are less exact than a mouse, and links in books are small.
             const NEAR: [(f32, f32); 9] = [
                 (0.0, 0.0),
@@ -241,11 +244,11 @@ impl App {
         let palette = self.palette();
         let w = self.cv.width;
         let top = self.phone.insets.top;
-        let strip = Rect::new(0.0, 0.0, w, top + 52.0);
+        let strip = Rect::new(0.0, 0.0, w, top + BUTTONS);
         self.cv.fill(strip, palette.page);
         self.zone(strip, Action::Nothing);
         let can_go_back = self.reader.as_ref().is_some_and(|r| !r.history.is_empty());
-        let place = |x| (x, top + 4.0, 44.0);
+        let place = |x| (x, top + 1.0, 44.0);
         let x = SIDE + self.button(place(SIDE), "Close", T19, palette.ink, Action::Close) + 24.0;
         if can_go_back {
             self.button(place(x), "Back", T19, palette.ink, Action::GoBack);

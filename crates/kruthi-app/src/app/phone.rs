@@ -123,6 +123,12 @@ impl App {
         }
     }
 
+    /// How far something is scrolled, and where it is going.
+    #[cfg(test)]
+    pub(crate) fn scroll_of(&self, id: &ScrollId) -> (f32, f32) {
+        self.scrolls.get(id).map_or((0.0, 0.0), |s| (s.at, s.target))
+    }
+
     // ── Typing ───────────────────────────────────────────────────────────────
 
     /// The field that is being typed in, and its text.

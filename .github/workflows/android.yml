@@ -52,6 +52,7 @@ jobs:
           packaging/android/build-native.sh x86_64
           (cd android && ./gradlew --no-daemon :app:lintBeta :app:assembleBeta)
           cp android/app/build/outputs/apk/beta/app-beta.apk out/kruthi-emulator.apk
+          cat android/app/build/intermediates/lint_intermediate_text_report/beta/lintReportBeta/*.txt
           packaging/android/build-native.sh arm64-v8a armeabi-v7a
           (cd android && ./gradlew --no-daemon :app:assembleBeta)
           cp android/app/build/outputs/apk/beta/app-beta.apk out/kruthi-beta.apk
