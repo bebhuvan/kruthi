@@ -14,6 +14,8 @@ use crate::covers::Cover;
 use crate::settings::{Paper, Size};
 use crate::worker::CountJob;
 
+mod phone;
+
 /// Top of the text on a page.
 const TOP: f32 = 76.0;
 /// Between the text of two pages side by side.
@@ -74,6 +76,8 @@ pub(crate) struct Reader {
 #[derive(Debug, Clone)]
 struct Sheet {
     is_double: bool,
+    /// Top of the text.
+    top: f32,
     /// Left edges of the text of both pages.
     x: [f32; 2],
     width: f32,
@@ -94,6 +98,9 @@ fn flatten(entries: Vec<TocEntryDto>, depth: usize, out: &mut Vec<(usize, TocEnt
 
 impl App {
     fn sheet(&self) -> Sheet {
+        if self.is_phone() {
+            return self.phone_sheet();
+        }
         let (w, h) = (self.cv.width, self.cv.height);
         let (size, leading) = self.settings.size.measures();
         // Lines hold up to about 72 letters, and no more than are easy to follow.
@@ -128,7 +135,7 @@ impl App {
             ..ReaderStyle::default()
         };
         let key = format!("{width}/{lines}/{:?}/{:?}", self.settings.size, self.settings.face);
-        Sheet { is_double, x, width, leading, viewport, style, key }
+        Sheet { is_double, top: TOP, x, width, leading, viewport, style, key }
     }
 
     fn count_job(&self, index: usize, sheet: &Sheet, place: Option<(u32, u32)>) -> CountJob {
@@ -486,7 +493,7 @@ impl App {
         let leaf = if is_right { self.after(left, &sheet)? } else { left };
         let Leaf::Page { chapter, page } = leaf else { return None };
         let x = x - sheet.x[usize::from(is_right)];
-        let hit = self.engine.hit_test(&id, chapter, page, sheet.viewport, x, y - TOP).ok()??;
+        let hit = self.engine.hit_test(&id, chapter, page, sheet.viewport, x, y - sheet.top).ok()??;
         hit.link_href.is_some().then_some((leaf, hit.char_offset))
     }
 
@@ -503,10 +510,10 @@ impl App {
                 self.requests.push(Request::OpenAddress(url));
             }
             Ok(Some(LinkTargetDto::Place { place, note: Some(note) })) => {
-                let line = ((y - TOP) / sheet.leading).floor().max(0.0);
+                let line = ((y - sheet.top) / sheet.leading).floor().max(0.0);
                 let note = MarginNote {
                     leaf,
-                    y: TOP + line * sheet.leading + (sheet.leading - 22.0) * 0.5 + 1.0,
+                    y: sheet.top + line * sheet.leading + (sheet.leading - 22.0) * 0.5 + 1.0,
                     text: note.text,
                     place: (place.chapter_index, place.char_offset),
                 };
@@ -623,15 +630,18 @@ impl App {
                         matches!(item, DisplayItemDto::TextRun { link_href: Some(_), .. });
                     let ink = if is_link { palette.blue } else { palette.ink };
                     while let Some(run) = next.next_if(|r| r.item_index as usize <= i) {
-                        self.cv.glyph_run(run, x, TOP, ink);
+                        self.cv.glyph_run(run, x, sheet.top, ink);
                     }
                     self.draw_item(item, x, sheet);
                 }
             }
             Err(_) => {
                 let words = "This part of the book could not be read.";
-                self.cv.text_in(x, TOP, sheet.leading, words, T20, palette.quiet);
+                self.cv.text_in(x, sheet.top, sheet.leading, words, T20, palette.quiet);
             }
+        }
+        if self.is_phone() {
+            return;
         }
         if let Some(pages) = pages {
             let before: u32 = pages.iter().take(chapter as usize).sum();
@@ -648,25 +658,25 @@ impl App {
         match item {
             DisplayItemDto::TextRun { x, baseline, width, style, font_size_px, link_href, .. } => {
                 if style.underline && link_href.is_none() {
-                    let y = TOP + baseline + font_size_px * 0.14;
+                    let y = sheet.top + baseline + font_size_px * 0.14;
                     self.cv.rule(left + x, y, *width, palette.ink);
                 }
                 if style.strikethrough {
-                    let y = TOP + baseline - font_size_px * 0.24;
+                    let y = sheet.top + baseline - font_size_px * 0.24;
                     self.cv.rule(left + x, y, *width, palette.ink);
                 }
             }
             DisplayItemDto::Rule { x, y, width, .. } => {
-                self.cv.rule(left + x, TOP + y, *width, palette.ink);
+                self.cv.rule(left + x, sheet.top + y, *width, palette.ink);
             }
             // Bars beside quotations are left out: they are set in already.
             DisplayItemDto::Rect { x, y, width, height, .. } if *width > 6.0 => {
-                let r = Rect::new(left + x, TOP + y, *width, *height);
+                let r = Rect::new(left + x, sheet.top + y, *width, *height);
                 self.cv.fill(r, palette.ink.faded(0.06));
             }
             DisplayItemDto::Rect { .. } => {}
             DisplayItemDto::Image { x, y, width, height, src, alt, .. } => {
-                let r = Rect::new(left + x, TOP + y, *width, *height);
+                let r = Rect::new(left + x, sheet.top + y, *width, *height);
                 let file = self.current_index().map(|i| self.lib.books[i].file.clone());
                 let picture = file.and_then(|f| self.picture(f, Some(src.clone()), r));
                 match picture {

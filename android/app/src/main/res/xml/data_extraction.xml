@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- The library and its book files belong together, and are too large for a backup. -->
+    <cloud-backup>
+        <exclude domain="root" />
+    </cloud-backup>
+</data-extraction-rules>

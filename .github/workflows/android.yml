@@ -1,0 +1,93 @@
+name: Android
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - "crates/**"
+      - "packaging/android/**"
+      - "Cargo.*"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      KRUTHI_NDK_VERSION: 29.0.14206865
+      KRUTHI_VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            target
+          key: android-${{ hashFiles('Cargo.lock', 'android/**/*.kts') }}-${{ github.run_id }}
+          restore-keys: |
+            android-${{ hashFiles('Cargo.lock', 'android/**/*.kts') }}-
+            android-
+
+      - name: Rust for Android
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - name: Build
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$KRUTHI_NDK_VERSION"
+          mkdir -p out
+          packaging/android/build-native.sh x86_64
+          (cd android && ./gradlew --no-daemon :app:lintBeta :app:assembleBeta)
+          cp android/app/build/outputs/apk/beta/app-beta.apk out/kruthi-emulator.apk
+          packaging/android/build-native.sh arm64-v8a armeabi-v7a
+          (cd android && ./gradlew --no-daemon :app:assembleBeta)
+          cp android/app/build/outputs/apk/beta/app-beta.apk out/kruthi-beta.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -c -P 16 -v 4 out/kruthi-beta.apk | tail -1
+          "$tools/apksigner" verify --verbose out/kruthi-beta.apk | head -5
+          ls -l out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kruthi-beta
+          path: out/kruthi-beta.apk
+
+      - name: Try it on an emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          bin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-36;google_apis;x86_64"
+          (yes || true) | "$bin/sdkmanager" --install emulator platform-tools "$image" >/dev/null
+          echo no | "$bin/avdmanager" create avd --name phone --package "$image" --device medium_phone
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect >emulator.log 2>&1 &
+          timeout 400 adb wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          sleep 10
+          python3 packaging/android/sample_books.py samples
+          python3 packaging/android/try_on_emulator.py out/kruthi-emulator.apk samples pictures
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures

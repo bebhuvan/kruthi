@@ -11,6 +11,7 @@ pub mod library;
 mod library_screens;
 mod reader;
 pub mod settings;
+#[cfg(not(target_os = "android"))]
 pub mod window;
 pub mod worker;
 

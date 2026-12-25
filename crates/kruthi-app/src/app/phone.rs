@@ -1,0 +1,354 @@
+//! Kruthi on a phone: touch, going back, typing, and what the system around it needs to know.
+//!
+//! The library, the reader and everything they do are the same as on a computer. Only the
+//! screens and the input differ. The screens are in `library_screens/phone.rs` and
+//! `reader/phone.rs`.
+
+use std::path::PathBuf;
+
+use super::{Action, App, Field, FieldId, Input, Screen, ScrollId, Zone};
+use crate::settings::Paper;
+
+/// Windows narrower than this get the screens of a phone.
+const PHONE: f32 = 600.0;
+/// How far a finger moves before it is no longer a tap.
+const SLOP: f32 = 8.0;
+/// How quickly a list that was thrown slows down.
+const FRICTION: f32 = 3.2;
+/// Speeds in logical pixels a second.
+const FASTEST: f32 = 6000.0;
+const THROWN: f32 = 120.0;
+
+/// Parts of the screen that the system draws over, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Insets {
+    pub top: f32,
+    pub bottom: f32,
+    /// Height of the keyboard, from the bottom of the screen.
+    pub keyboard: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touch {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Gesture {
+    /// Not known yet. Ends as a tap if the finger does not move.
+    Open,
+    /// It stopped something that was moving, and does nothing else.
+    Caught,
+    Scroll { id: ScrollId, is_sideways: bool, from: f32 },
+    Page,
+    /// Nothing here can be moved that way.
+    Lost,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Finger {
+    start: (f32, f32),
+    last: (f32, f32),
+    at: f32,
+    speed: (f32, f32),
+    gesture: Gesture,
+}
+
+/// What only a phone needs to remember.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Phone {
+    pub insets: Insets,
+    finger: Option<Finger>,
+    /// A list that keeps moving after it was let go, and its speed.
+    thrown: Option<(ScrollId, bool, f32)>,
+    /// How far the page has been pulled to the side.
+    pub shift: f32,
+    /// Where the page is moving to by itself: 1 for the next one, -1 for the one before.
+    pub settling: Option<i32>,
+    /// The buttons above the page are shown.
+    pub has_buttons: bool,
+    /// The book was found in the list of all books.
+    from_all: bool,
+    /// Height of what scrolls, as it was last drawn.
+    pub below: f32,
+}
+
+impl App {
+    /// Whether the window is as narrow as a phone.
+    pub fn is_phone(&self) -> bool {
+        self.cv.width < PHONE
+    }
+
+    pub fn set_insets(&mut self, insets: Insets) {
+        self.phone.insets = insets;
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.screen == Screen::Reading && !self.phone.has_buttons && !self.has_panel()
+    }
+
+    /// Whether the screen is dark, so that the system's own signs should be light.
+    pub fn is_dark(&self) -> bool {
+        self.screen == Screen::Reading && self.settings.paper == Paper::Night
+    }
+
+    pub fn is_importing(&self) -> bool {
+        self.import.is_running
+    }
+
+    /// Add books that were chosen in the system's file picker or sent by another app.
+    pub fn receive(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        self.add(files);
+        if self.screen != Screen::Reading {
+            self.go(Screen::Add);
+        }
+    }
+
+    pub(crate) fn draw_phone(&mut self) {
+        match self.screen.clone() {
+            Screen::Shelves | Screen::Shelf(_) => self.draw_phone_shelves(),
+            Screen::Book(id) => self.draw_phone_book(&id),
+            Screen::All => self.draw_phone_all(),
+            Screen::Add => self.draw_phone_add(),
+            Screen::Arrivals => self.draw_phone_arrivals(),
+            Screen::Edit(id) => self.draw_phone_edit(&id),
+            Screen::Removed(id) => self.draw_phone_removed(&id),
+            Screen::Reading => self.draw_phone_reading(),
+        }
+    }
+
+    // ── Typing ───────────────────────────────────────────────────────────────
+
+    /// The field that is being typed in, and its text.
+    pub fn typing(&self) -> Option<(&'static str, &str)> {
+        let id = self.field?;
+        let name = match id {
+            FieldId::Find => "find",
+            FieldId::ShelfName => "shelf",
+            FieldId::Title => "title",
+            FieldId::Author => "author",
+        };
+        Some((name, self.field_text(id)))
+    }
+
+    /// Take the text from the system's keyboard, with the caret in UTF-16 units.
+    pub fn set_typed(&mut self, text: &str, caret: usize) {
+        let Some(id) = self.field else { return };
+        let mut before = String::new();
+        let mut after = String::new();
+        let mut units = 0;
+        for c in text.chars() {
+            let side = if units < caret { &mut before } else { &mut after };
+            units += c.len_utf16();
+            if !c.is_control() {
+                side.push(c);
+            }
+        }
+        let field = Field { caret: before.len(), text: before + &after };
+        if self.fields.insert(id, field.clone()).is_none_or(|old| old.text != field.text) {
+            self.field_changed(id);
+        }
+    }
+
+    /// The keyboard's own button was pressed.
+    pub fn finish_typing(&mut self) {
+        if self.field == Some(FieldId::ShelfName) {
+            self.do_action(Action::KeepShelf, None);
+        } else {
+            self.leave_field();
+        }
+    }
+
+    // ── Going back ───────────────────────────────────────────────────────────
+
+    pub fn can_go_back(&self) -> bool {
+        match self.screen {
+            Screen::Shelves => false,
+            Screen::Add => !self.lib.books.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Go back as far as the system's own way of going back should. Returns whether there was
+    /// anywhere to go.
+    pub fn back(&mut self) -> bool {
+        if self.field == Some(FieldId::ShelfName) {
+            self.do_action(Action::CancelShelf, None);
+            return true;
+        }
+        if !self.can_go_back() {
+            return false;
+        }
+        match self.screen.clone() {
+            Screen::Reading => {
+                if !self.close_what_covers_the_page() {
+                    self.phone.has_buttons = false;
+                    self.close_reader();
+                }
+            }
+            Screen::Book(_) if self.phone.from_all => {
+                // With what was being looked for.
+                let sought = self.fields.get(&FieldId::Find).cloned().unwrap_or_default();
+                self.go(Screen::All);
+                self.fields.insert(FieldId::Find, sought);
+                self.field = None;
+            }
+            Screen::Edit(id) => {
+                let back = self.before_edit(&id);
+                self.go(back);
+            }
+            _ => self.go(Screen::Shelves),
+        }
+        true
+    }
+
+    /// Where the page for putting a book right was opened from.
+    pub(crate) fn before_edit(&self, id: &str) -> Screen {
+        let is_new = self.lib.get(id).is_some_and(|b| b.card.shelf_id.is_none())
+            && self.import.new.iter().any(|n| n == id);
+        if is_new { Screen::Arrivals } else { Screen::Book(id.to_string()) }
+    }
+
+    // ── Touch ────────────────────────────────────────────────────────────────
+
+    /// A finger, at a place in logical pixels and a time in seconds.
+    pub fn touch(&mut self, touch: Touch, x: f32, y: f32, at: f32) {
+        match touch {
+            Touch::Down => {
+                let was_moving = self.phone.thrown.take().is_some();
+                // A page that was still on its way arrives at once.
+                self.settle_page();
+                let gesture = if was_moving { Gesture::Caught } else { Gesture::Open };
+                let start = (x, y);
+                self.phone.finger = Some(Finger { start, last: start, at, speed: (0.0, 0.0), gesture });
+            }
+            Touch::Move => self.drag(x, y, at),
+            Touch::Up => {
+                self.drag(x, y, at);
+                self.let_go(at);
+            }
+            Touch::Cancel => {
+                if let Some(Finger { gesture: Gesture::Page, .. }) = self.phone.finger.take() {
+                    self.phone.settling = Some(0);
+                }
+            }
+        }
+    }
+
+    fn drag(&mut self, x: f32, y: f32, at: f32) {
+        let Some(mut finger) = self.phone.finger.take() else { return };
+        let seconds = at - finger.at;
+        if seconds > 0.0 {
+            // Smoothed, as single movements are uneven.
+            let mix = |old: f32, step: f32| old * 0.4 + step / seconds * 0.6;
+            finger.speed = (
+                mix(finger.speed.0, x - finger.last.0),
+                mix(finger.speed.1, y - finger.last.1),
+            );
+            finger.at = at;
+            finger.last = (x, y);
+        }
+        let (dx, dy) = (x - finger.start.0, y - finger.start.1);
+        if matches!(finger.gesture, Gesture::Open | Gesture::Caught) && dx.hypot(dy) > SLOP {
+            finger.gesture = self.gesture(finger.start, dx, dy);
+            // It moves from here on, without a jump.
+            finger.start = (x, y);
+        }
+        match &finger.gesture {
+            Gesture::Scroll { id, is_sideways, from } => {
+                let moved = if *is_sideways { x - finger.start.0 } else { y - finger.start.1 };
+                let scroll = self.scrolls.entry(id.clone()).or_default();
+                scroll.at = from - moved;
+                scroll.target = scroll.at;
+            }
+            Gesture::Page => self.pull_page(x - finger.start.0),
+            _ => {}
+        }
+        self.phone.finger = Some(finger);
+    }
+
+    /// What a finger that starts to move does.
+    fn gesture(&mut self, (x, y): (f32, f32), dx: f32, dy: f32) -> Gesture {
+        let is_sideways = dx.abs() > dy.abs();
+        let under = self.scroll_areas.iter().rev().filter(|(area, ..)| area.has(x, y));
+        // The page around a row moves too, when it cannot move the way the finger does.
+        let found = under.clone().find(|(_, _, s)| *s == is_sideways);
+        if let Some((_, id, is_sideways)) = found.cloned() {
+            if self.screen == Screen::All {
+                self.field = None; // Makes room by putting the keyboard away.
+            }
+            let from = self.scrolls.get(&id).map_or(0.0, |s| s.at);
+            return Gesture::Scroll { id, is_sideways, from };
+        }
+        if self.screen == Screen::Reading && is_sideways && !self.has_panel() {
+            return Gesture::Page;
+        }
+        Gesture::Lost
+    }
+
+    fn let_go(&mut self, at: f32) {
+        let Some(finger) = self.phone.finger.take() else { return };
+        // A finger that rested before it was lifted throws nothing.
+        let is_resting = at - finger.at > 0.08;
+        let speed = |v: f32| if is_resting { 0.0 } else { v.clamp(-FASTEST, FASTEST) };
+        let (vx, vy) = (speed(finger.speed.0), speed(finger.speed.1));
+        match finger.gesture {
+            Gesture::Open => self.tap(finger.start.0, finger.start.1),
+            Gesture::Scroll { id, is_sideways, .. } => {
+                let v = if is_sideways { -vx } else { -vy };
+                if v.abs() > THROWN {
+                    self.phone.thrown = Some((id, is_sideways, v));
+                }
+            }
+            Gesture::Page => self.let_go_of_page(vx),
+            Gesture::Caught | Gesture::Lost => {}
+        }
+    }
+
+    fn tap(&mut self, x: f32, y: f32) {
+        let is_on_zone = self.zones.iter().any(|z: &Zone| z.area.has(x, y));
+        if self.is_phone() && self.screen == Screen::Reading && !is_on_zone {
+            return self.tap_page(x, y);
+        }
+        let before = self.screen.clone();
+        self.input(Input::Move(x, y));
+        self.input(Input::Press);
+        self.input(Input::Release);
+        // Nothing stays under a finger that has left. In the wide reader, the buttons at the
+        // top are found by touching near them.
+        if self.is_phone() || self.screen != Screen::Reading {
+            self.input(Input::Leave);
+        }
+        if self.screen != before {
+            match self.screen {
+                Screen::Book(_) => self.phone.from_all = before == Screen::All,
+                // The list comes first, and the keyboard when it is asked for.
+                Screen::All => self.field = None,
+                Screen::Reading => self.phone.has_buttons = false,
+                _ => {}
+            }
+        }
+    }
+
+    /// Move on what was thrown. Part of every frame.
+    pub(super) fn fling(&mut self) {
+        let Some((id, is_sideways, speed)) = self.phone.thrown.take() else { return };
+        let scroll = self.scrolls.entry(id.clone()).or_default();
+        if scroll.at != scroll.target {
+            return; // It has reached the end, and comes to rest there.
+        }
+        scroll.at += speed * self.seconds;
+        scroll.target = scroll.at;
+        let speed = speed * (-FRICTION * self.seconds).exp();
+        if speed.abs() > 12.0 {
+            self.phone.thrown = Some((id, is_sideways, speed));
+            self.is_moving = true;
+        }
+    }
+}

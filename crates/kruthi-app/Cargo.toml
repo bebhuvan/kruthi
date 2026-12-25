@@ -12,13 +12,16 @@ path = "src/main.rs"
 
 [dependencies]
 kruthi-core = { workspace = true }
-winit = { workspace = true }
-softbuffer = { workspace = true }
 vello_cpu = { workspace = true }
 image = { workspace = true }
-rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+# Android has its own window, in kruthi-android.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+winit = { workspace = true }
+softbuffer = { workspace = true }
+rfd = { workspace = true }
 
 [dev-dependencies]
 kruthi-epub = { workspace = true }

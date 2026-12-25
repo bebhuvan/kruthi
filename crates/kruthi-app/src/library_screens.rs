@@ -10,6 +10,8 @@ use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
 use crate::library::{Row, ShelfKind};
 
+mod phone;
+
 const RED: Ink = Ink::new(0xa3182c);
 
 const T18: Type = Type::size(18.0);

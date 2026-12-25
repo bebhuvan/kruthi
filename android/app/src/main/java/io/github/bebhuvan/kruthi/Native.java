@@ -1,0 +1,57 @@
+package io.github.bebhuvan.kruthi;
+
+import android.view.Surface;
+
+/**
+ * The app itself, in Rust (crates/kruthi-android). Everything here but {@link #wake} is called on
+ * the thread of {@link Engine}, and on no other.
+ */
+final class Native {
+    static final int DOWN = 0;
+    static final int MOVE = 1;
+    static final int UP = 2;
+    static final int CANCEL = 3;
+
+    static {
+        System.loadLibrary("kruthi");
+    }
+
+    private Native() {}
+
+    /** Open the library in {@code root}, and return a handle for the other calls. */
+    static native long open(String root);
+
+    /**
+     * Draw a frame. {@code insets} are the heights of the top bar, the bottom bar and the keyboard
+     * in pixels. Returns whether another frame should follow at once.
+     */
+    static native boolean draw(long app, Surface surface, float scale, float[] insets);
+
+    static native void touch(long app, int kind, float x, float y, float seconds);
+
+    /** Go back. Returns false if there is nowhere to go back to in the app. */
+    static native boolean back(long app);
+
+    static native void type(long app, String text, int caret);
+
+    static native void enter(long app);
+
+    /** Add books, with one path on each line. */
+    static native void add(long app, String files);
+
+    static native void cover(long app, String book, String file);
+
+    static native void pause(long app);
+
+    /** Take in finished work. Returns the milliseconds until the next call is due, or -1. */
+    static native int tick(long app);
+
+    /** What has changed about the screen and what the app asks for, as JSON, or null. */
+    static native String news(long app);
+
+    /** Called from other threads when some work has finished. */
+    @SuppressWarnings("unused")
+    private static void wake() {
+        Engine.wake();
+    }
+}

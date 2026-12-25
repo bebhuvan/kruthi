@@ -15,6 +15,8 @@ use crate::reader::{Leaf, Panel, Reader};
 use crate::settings::{Palette, Paper, Settings, Size};
 use crate::worker::{CountJob, Done, Refusal, Wake, Workers};
 
+pub mod phone;
+
 /// Space at both sides of the library.
 pub(crate) const EDGE: f32 = 64.0;
 /// Height of the row with the app's name and the main places.
@@ -215,6 +217,7 @@ pub(crate) enum ScrollId {
     Arrivals,
     Choices,
     Contents,
+    Edit,
 }
 
 /// What the last import brought.
@@ -274,6 +277,7 @@ pub struct App {
     pub(crate) is_over_link: bool,
     size: (u16, u16, f32),
     resized_at: Instant,
+    pub(crate) phone: phone::Phone,
 
     /// Pages of each chapter and of the reading position, by [`CountJob::key`].
     pub(crate) counts: HashMap<String, (Vec<u32>, Option<u32>)>,
@@ -317,6 +321,7 @@ impl App {
             is_over_link: false,
             size: (0, 0, 1.0),
             resized_at: now - SETTLE,
+            phone: phone::Phone::default(),
             counts: HashMap::new(),
             counts_asked: HashSet::new(),
             counts_wanted: Vec::new(),
@@ -360,7 +365,9 @@ impl App {
         let whole = self.cv.clip();
         let palette = self.palette();
         self.cv.fill(whole, palette.page);
+        self.fling();
         match self.screen.clone() {
+            _ if self.is_phone() => self.draw_phone(),
             Screen::Shelves => self.draw_shelves(),
             Screen::Shelf(name) => self.draw_shelf(&name),
             Screen::Book(id) => self.draw_book(&id),
