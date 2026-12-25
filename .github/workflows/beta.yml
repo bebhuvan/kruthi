@@ -1,0 +1,56 @@
+# Tests the desktop app on Windows and on a Mac, and builds the betas to download.
+name: Desktop betas
+
+on:
+  pull_request:
+    paths: ["crates/**", "packaging/**", "Cargo.*", ".github/workflows/beta.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: windows
+            runner: windows-latest
+            file: kruthi-beta-windows.zip
+          - system: mac
+            runner: macos-latest
+            file: kruthi-beta-mac.dmg
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Test
+        run: cargo test --locked -p kruthi-app -p kruthi-core -p kruthi-store -p kruthi-epub -p kruthi-layout
+      - name: Build
+        run: packaging/${{ matrix.system }}/package.sh
+      - name: Open the app and take a picture of it
+        run: packaging/${{ matrix.system }}/try.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kruthi-beta-${{ matrix.system }}
+          path: target/${{ matrix.file }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: picture-${{ matrix.system }}
+          path: target/window.png
