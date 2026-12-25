@@ -1,0 +1,363 @@
+//! The window: shows what [`App`] draws and tells it what the person does.
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use softbuffer::{Context, Surface};
+use vello_cpu::Pixmap;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, Fullscreen, Icon, Window, WindowId};
+
+use crate::app::{App, Input, Key, Request};
+use crate::library::Folders;
+
+type Error = Box<dyn std::error::Error>;
+
+/// Sent to the window from other threads.
+#[derive(Debug)]
+enum Message {
+    /// Some work has finished.
+    Work,
+    Add(Vec<PathBuf>),
+    Cover(String, PathBuf),
+}
+
+struct Shown {
+    window: Rc<Window>,
+    surface: Surface<OwnedDisplayHandle, Rc<Window>>,
+}
+
+struct Desk {
+    app: App,
+    context: Context<OwnedDisplayHandle>,
+    proxy: EventLoopProxy<Message>,
+    shown: Option<Shown>,
+    frame: Pixmap,
+    modifiers: ModifiersState,
+    /// Reported while a page could not be shown.
+    failure: Option<Error>,
+}
+
+/// Open the window and run until it is closed.
+pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
+    let events = EventLoop::<Message>::with_user_event().build()?;
+    let proxy = events.create_proxy();
+    let wake = {
+        let proxy = proxy.clone();
+        Arc::new(move || {
+            let _ = proxy.send_event(Message::Work);
+        })
+    };
+    let mut app = App::new(folders, wake)?;
+    app.can_drop = can_drop(&events);
+    app.add(files);
+    let context = Context::new(events.owned_display_handle())?;
+    let mut desk = Desk {
+        app,
+        context,
+        proxy,
+        shown: None,
+        frame: Pixmap::new(1, 1),
+        modifiers: ModifiersState::empty(),
+        failure: None,
+    };
+    events.run_app(&mut desk)?;
+    desk.app.finish();
+    desk.failure.map_or(Ok(()), Err)
+}
+
+/// Files cannot be dropped on a Wayland window yet.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn can_drop<T>(events: &EventLoop<T>) -> bool {
+    !winit::platform::wayland::EventLoopExtWayland::is_wayland(events)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn can_drop<T>(_: &EventLoop<T>) -> bool {
+    true
+}
+
+fn icon() -> Option<Icon> {
+    let picture = crate::covers::decode(include_bytes!("../assets/icon-256.png"))?.to_rgba8();
+    let (width, height) = picture.dimensions();
+    Icon::from_rgba(picture.into_raw(), width, height).ok()
+}
+
+impl Desk {
+    fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, Error> {
+        let attributes = Window::default_attributes()
+            .with_title("Kruthi")
+            .with_window_icon(icon())
+            .with_inner_size(LogicalSize::new(1440.0, 900.0))
+            .with_min_inner_size(LogicalSize::new(720.0, 560.0));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let attributes = {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            // The same name as the desktop file, which gives the window its icon.
+            attributes.with_name("kruthi", "kruthi")
+        };
+        let window = Rc::new(events.create_window(attributes)?);
+        window.set_ime_allowed(true);
+        let surface = Surface::new(&self.context, Rc::clone(&window))?;
+        Ok(Shown { window, surface })
+    }
+
+    fn draw(&mut self) -> Result<(), Error> {
+        let Some(shown) = &mut self.shown else { return Ok(()) };
+        let size = shown.window.inner_size();
+        let limit = u32::from(u16::MAX);
+        let (width, height) = (size.width.min(limit), size.height.min(limit));
+        let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+            return Ok(()); // Minimised.
+        };
+        let pixels = (width as u16, height as u16);
+        if (self.frame.width(), self.frame.height()) != pixels {
+            self.frame = Pixmap::new(pixels.0, pixels.1);
+        }
+        let again = self.app.draw(&mut self.frame, shown.window.scale_factor() as f32);
+        shown.surface.resize(w, h)?;
+        let mut buffer = shown.surface.buffer_mut()?;
+        for (to, from) in buffer.iter_mut().zip(self.frame.data()) {
+            *to = u32::from_be_bytes([0, from.r, from.g, from.b]);
+        }
+        shown.window.pre_present_notify();
+        buffer.present()?;
+        if again {
+            shown.window.request_redraw();
+        }
+        Ok(())
+    }
+
+    fn redraw(&self) {
+        if let Some(shown) = &self.shown {
+            shown.window.request_redraw();
+        }
+    }
+
+    fn input(&mut self, input: Input, events: &ActiveEventLoop) {
+        self.app.input(input);
+        for request in std::mem::take(&mut self.app.requests) {
+            self.answer(request, events);
+        }
+        self.redraw();
+    }
+
+    fn answer(&mut self, request: Request, events: &ActiveEventLoop) {
+        let Some(shown) = &self.shown else { return };
+        let dialog = rfd::FileDialog::new().set_parent(shown.window.as_ref());
+        let proxy = self.proxy.clone();
+        // Dialogs wait for the person, so they wait on a thread of their own. On a Mac they
+        // must be opened by this one.
+        let ask = |question: Box<dyn FnOnce() -> Option<Message> + Send>| {
+            let answer = move || {
+                if let Some(message) = question() {
+                    let _ = proxy.send_event(message);
+                }
+            };
+            if cfg!(target_os = "macos") {
+                answer();
+            } else {
+                std::thread::spawn(answer);
+            }
+        };
+        match request {
+            Request::PickFiles => {
+                let dialog = dialog.set_title("Add books").add_filter("Books", &["epub", "EPUB"]);
+                ask(Box::new(|| dialog.pick_files().map(Message::Add)));
+            }
+            Request::PickFolder => {
+                let dialog = dialog.set_title("Add the books in a folder");
+                ask(Box::new(|| dialog.pick_folder().map(|f| Message::Add(vec![f]))));
+            }
+            Request::PickPicture(id) => {
+                let kinds = &["jpg", "jpeg", "png", "webp", "gif"];
+                let dialog = dialog.set_title("Choose a cover").add_filter("Pictures", kinds);
+                ask(Box::new(|| dialog.pick_file().map(|f| Message::Cover(id, f))));
+            }
+            Request::OpenAddress(address) => open_address(&address),
+            Request::ToggleFullScreen => {
+                let is_full = shown.window.fullscreen().is_some();
+                shown.window.set_fullscreen((!is_full).then_some(Fullscreen::Borderless(None)));
+            }
+            Request::Quit => events.exit(),
+        }
+    }
+
+    fn update_cursor(&self) {
+        let Some(shown) = &self.shown else { return };
+        shown.window.set_cursor(if self.app.is_on_field() {
+            CursorIcon::Text
+        } else if self.app.is_on_button() {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Default
+        });
+    }
+}
+
+/// Open a web or mail address from a book in the app that is meant for it.
+///
+/// The engine only passes on addresses that are safe to open. This looks again, as they
+/// come from a file that anyone can have made.
+fn open_address(address: &str) {
+    let start = address.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    if !["http", "https", "mailto", "tel"].contains(&start.as_str()) {
+        return;
+    }
+    let (program, before): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(target_os = "windows") {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else {
+        ("xdg-open", &[])
+    };
+    // Waited for on another thread, so that it does not linger after it ends.
+    if let Ok(mut child) = std::process::Command::new(program).args(before).arg(address).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+fn named_key(key: &NamedKey, shift: bool) -> Option<Key> {
+    Some(match key {
+        NamedKey::ArrowLeft => Key::Left,
+        NamedKey::ArrowRight => Key::Right,
+        NamedKey::ArrowUp => Key::Up,
+        NamedKey::ArrowDown => Key::Down,
+        NamedKey::PageUp => Key::PageUp,
+        NamedKey::PageDown => Key::PageDown,
+        NamedKey::Home => Key::Home,
+        NamedKey::End => Key::End,
+        NamedKey::Enter => Key::Enter,
+        NamedKey::Escape => Key::Escape,
+        NamedKey::Backspace => Key::Backspace,
+        NamedKey::Delete => Key::Delete,
+        NamedKey::Tab if shift => Key::BackTab,
+        NamedKey::Tab => Key::Tab,
+        NamedKey::F11 => Key::FullScreen,
+        _ => return None,
+    })
+}
+
+impl ApplicationHandler<Message> for Desk {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.shown.is_some() {
+            return;
+        }
+        match self.open(events) {
+            Ok(shown) => self.shown = Some(shown),
+            Err(err) => {
+                self.failure = Some(err);
+                events.exit();
+            }
+        }
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            self.app.tick();
+            self.redraw();
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, message: Message) {
+        match message {
+            Message::Work => {
+                self.app.tick();
+            }
+            Message::Add(files) => self.app.add(files),
+            Message::Cover(id, file) => self.app.choose_cover(&id, &file),
+        }
+        self.redraw();
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let scale = self.shown.as_ref().map_or(1.0, |s| s.window.scale_factor());
+        match event {
+            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::RedrawRequested => {
+                if let Err(err) = self.draw() {
+                    self.failure = Some(err);
+                    events.exit();
+                }
+                self.update_cursor();
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                let at = position.to_logical::<f32>(scale);
+                self.input(Input::Move(at.x, at.y), events);
+                self.update_cursor();
+            }
+            WindowEvent::CursorLeft { .. } => self.input(Input::Leave, events),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let is_down = state == ElementState::Pressed;
+                self.input(if is_down { Input::Press } else { Input::Release }, events);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Back,
+                ..
+            } => self.input(Input::Key(Key::Escape), events),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (mut dx, mut dy, is_smooth) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 120.0, y * 120.0, false),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let p = p.to_logical::<f32>(scale);
+                        (p.x, p.y, true)
+                    }
+                };
+                if self.modifiers.shift_key() && dx == 0.0 {
+                    std::mem::swap(&mut dx, &mut dy);
+                }
+                self.input(Input::Wheel { dx, dy, is_smooth }, events);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let is_command = if cfg!(target_os = "macos") {
+                    self.modifiers.super_key()
+                } else {
+                    self.modifiers.control_key()
+                };
+                match &event.logical_key {
+                    WinitKey::Named(NamedKey::Space) => {
+                        self.input(Input::Text(" ".into()), events);
+                    }
+                    WinitKey::Named(name) => {
+                        if let Some(key) = named_key(name, self.modifiers.shift_key()) {
+                            self.input(Input::Key(key), events);
+                        }
+                    }
+                    WinitKey::Character(text) if is_command => {
+                        if let Some(c) = text.chars().next() {
+                            self.input(Input::Key(Key::Command(c.to_ascii_lowercase())), events);
+                        }
+                    }
+                    WinitKey::Character(_) if !self.modifiers.alt_key() => {
+                        if let Some(text) = event.text {
+                            self.input(Input::Text(text.to_string()), events);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Kannada and other scripts are often typed with the help of an input method.
+            WindowEvent::Ime(Ime::Commit(text)) => self.input(Input::Text(text), events),
+            WindowEvent::DroppedFile(path) => self.input(Input::Drop(path), events),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        events.set_control_flow(match self.app.wake_at() {
+            // Never in the past, which would keep the app awake.
+            Some(at) => ControlFlow::WaitUntil(at.max(Instant::now())),
+            None => ControlFlow::Wait,
+        });
+    }
+}

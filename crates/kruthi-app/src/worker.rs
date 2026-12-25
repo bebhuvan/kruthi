@@ -1,0 +1,186 @@
+//! Slow work, away from the window: reading files, fitting pictures and counting pages.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::thread;
+
+use kruthi_core::{CoreLocator, KruthiEngine, KruthiError, ReaderStyle, Viewport};
+use vello_cpu::Pixmap;
+
+use crate::canvas::font_set;
+use crate::covers::{self, PictureKey};
+use crate::library::{epubs_in, Folders};
+
+/// Pages of a book under one page size and type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CountJob {
+    pub book_id: String,
+    pub file: PathBuf,
+    pub key: String,
+    pub viewport: Viewport,
+    pub style: ReaderStyle,
+    /// Also find the page of this place.
+    pub place: Option<(u32, u32)>,
+}
+
+enum BookJob {
+    Import(Vec<PathBuf>),
+    Count(CountJob),
+}
+
+/// Why a file was not added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    CopyProtected,
+    Unreadable,
+}
+
+/// A file that was read, and copied into the library.
+#[derive(Debug, Clone)]
+pub struct Arrival {
+    /// Fingerprint of the contents, which the names of the files are made from.
+    pub id: String,
+    pub file: PathBuf,
+    pub opening: Option<String>,
+}
+
+pub enum Done {
+    Picture(PictureKey, Option<Pixmap>),
+    /// Pages of each chapter, and the page of [`CountJob::place`] in its chapter.
+    Counted { key: String, pages: Vec<u32>, page: Option<u32> },
+    Arrived { name: String, result: Result<Arrival, Refusal> },
+    /// All files of one import have been handled.
+    AllArrived,
+}
+
+/// Called after something was sent, so that the window looks for it.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+pub struct Workers {
+    books: Sender<BookJob>,
+    pictures: Sender<PictureKey>,
+    done: Receiver<Done>,
+}
+
+impl Workers {
+    pub fn start(folders: &Folders, wake: Wake) -> Self {
+        let (send, done) = channel();
+        let (books, book_jobs) = channel();
+        let (pictures, picture_jobs) = channel();
+        let reply = move |done| {
+            // The window may have closed in the meantime.
+            if send.send(done).is_ok() {
+                wake();
+            }
+        };
+        let folders = folders.clone();
+        let reply_books = reply.clone();
+        thread::spawn(move || run_books(&folders, &book_jobs, &reply_books));
+        thread::spawn(move || run_pictures(&picture_jobs, &reply));
+        Self { books, pictures, done }
+    }
+
+    pub fn import(&self, paths: Vec<PathBuf>) {
+        let _ = self.books.send(BookJob::Import(paths));
+    }
+
+    pub fn count(&self, job: CountJob) {
+        let _ = self.books.send(BookJob::Count(job));
+    }
+
+    pub fn picture(&self, key: PictureKey) {
+        let _ = self.pictures.send(key);
+    }
+
+    pub fn next(&self) -> Option<Done> {
+        self.done.try_recv().ok()
+    }
+
+    /// Wait for the next result. For tests.
+    pub fn wait(&self) -> Option<Done> {
+        self.done.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    }
+}
+
+fn run_pictures(jobs: &Receiver<PictureKey>, reply: &impl Fn(Done)) {
+    // The last book a picture was taken from, as a page can have several.
+    let mut open: Option<(PathBuf, KruthiEngine, String)> = None;
+    while let Ok(key) = jobs.recv() {
+        let picture = covers::prepare(&key, |file, address| {
+            if open.as_ref().is_none_or(|(path, ..)| path != file) {
+                let mut engine = KruthiEngine::open_in_memory()?;
+                let id = engine.open_book(&file.to_string_lossy())?.book_id;
+                open = Some((file.to_path_buf(), engine, id));
+            }
+            match &open {
+                Some((_, engine, id)) => engine.book_resource(id, address),
+                None => Err(KruthiError::BookNotOpen(address.to_string())),
+            }
+        });
+        reply(Done::Picture(key, picture));
+    }
+}
+
+fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done)) {
+    // Its own engine, which never touches the library file.
+    let Ok(engine) = KruthiEngine::open_in_memory() else { return };
+    let mut engine = engine.with_fonts(font_set()).with_cache_capacity(1);
+    while let Ok(job) = jobs.recv() {
+        match job {
+            BookJob::Import(paths) => {
+                for path in epubs_in(&paths) {
+                    let result = import(&mut engine, folders, &path);
+                    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned());
+                    reply(Done::Arrived { name: name.unwrap_or_default(), result });
+                }
+                reply(Done::AllArrived);
+            }
+            BookJob::Count(job) => {
+                if let Ok((pages, page)) = count(&mut engine, &job) {
+                    reply(Done::Counted { key: job.key, pages, page });
+                }
+            }
+        }
+    }
+}
+
+fn import(engine: &mut KruthiEngine, folders: &Folders, path: &Path) -> Result<Arrival, Refusal> {
+    let summary = engine.open_book(&path.to_string_lossy()).map_err(|err| match err {
+        KruthiError::DrmProtected => Refusal::CopyProtected,
+        _ => Refusal::Unreadable,
+    })?;
+    let id = summary.book_id;
+    let opening = engine.opening_words(&id).ok().flatten();
+    let cover = engine.book_cover(&id).ok().flatten();
+    engine.close_book(&id);
+    // Kept with the library, so that the book stays when its download is cleared away.
+    let file = folders.book_file(&id);
+    if !file.exists() {
+        let unfinished = file.with_extension("part");
+        std::fs::copy(path, &unfinished).map_err(|_| Refusal::Unreadable)?;
+        std::fs::rename(&unfinished, &file).map_err(|_| Refusal::Unreadable)?;
+    }
+    if let Some(cover) = cover {
+        let _ = covers::keep(&cover, &folders.cover_file(&id));
+    }
+    Ok(Arrival { id, file, opening })
+}
+
+fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<(Vec<u32>, Option<u32>), KruthiError> {
+    engine.set_reader_style(job.style.clone());
+    let id = engine.open_book(&job.file.to_string_lossy())?.book_id;
+    let chapters = engine.chapter_count(&id)?;
+    let mut pages = Vec::with_capacity(chapters as usize);
+    let mut page = None;
+    for chapter in 0..chapters {
+        let count = engine.paginate_chapter(&id, chapter, job.viewport).map_or(1, |c| c.page_count);
+        pages.push(count);
+        if let Some((_, offset)) = job.place.filter(|p| p.0 == chapter) {
+            let locator = CoreLocator::new(chapter, offset);
+            page = engine.resolve_locator(&id, locator, job.viewport).ok().map(|r| r.page_index);
+        }
+    }
+    engine.close_book(&id);
+    Ok((pages, page))
+}

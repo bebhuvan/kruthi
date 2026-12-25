@@ -1,0 +1,24 @@
+[package]
+name = "kruthi-app"
+description = "The Kruthi desktop reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kruthi"
+path = "src/main.rs"
+
+[dependencies]
+kruthi-core = { workspace = true }
+winit = { workspace = true }
+softbuffer = { workspace = true }
+vello_cpu = { workspace = true }
+image = { workspace = true }
+rfd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+kruthi-epub = { workspace = true }
