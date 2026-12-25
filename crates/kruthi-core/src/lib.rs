@@ -12,6 +12,7 @@ mod anchoring;
 pub mod cache;
 pub mod engine;
 pub mod error;
+mod opening;
 pub mod types;
 
 pub use cache::{DEFAULT_CHAPTER_CACHE_CAPACITY, MAX_CHAPTER_CACHE_CAPACITY};
@@ -36,9 +37,9 @@ pub use kruthi_epub::{
     StressConfig, TextAlign, STRESS_SENTINELS,
 };
 pub use kruthi_layout::{
-    FontError, FontFace, FontId, FontSet, GlyphRun, MonospaceMeasurer, PositionedGlyph,
-    ProportionalMeasurer, Rect, ResolutionTier, TextMeasurer, Viewport,
+    set_line, FontError, FontFace, FontId, FontSet, FontSpec, GlyphRun, MonospaceMeasurer,
+    PositionedGlyph, ProportionalMeasurer, Rect, ResolutionTier, SetLine, TextMeasurer, Viewport,
 };
 pub use kruthi_store::{
-    BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchHit, SyncOp,
+    BookCard, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchHit, Shelf, SyncOp,
 };

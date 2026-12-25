@@ -1490,3 +1490,81 @@ fn chapters_cannot_be_larger_than_the_archive_says() {
     assert_eq!(BookSource::chapter_file_size(&book, 0), 0);
     assert!(book.load_chapter(0, &ReaderStyle::default()).is_err());
 }
+
+#[test]
+fn books_keep_centred_lines_and_lists_without_bullets() {
+    let html = r#"<html><head><style>
+        .toc { list-style: none } .far { text-align: right }
+        .motto { text-align: center }
+    </style></head><body>
+        <h2>A Heading</h2><p>Running text.</p>
+        <p class="motto">For a friend</p><p class="far">The Author</p>
+        <ul class="toc"><li>One</li></ul><ul><li>Two</li></ul><ol><li>Three</li></ol>
+    </body></html>"#;
+    let reader = ReaderStyle {
+        text_align: Some(TextAlign::Justify),
+        force_override: true,
+        ..ReaderStyle::default()
+    };
+    let doc = html_to_chapter_document(0, "ch.xhtml", html, &reader, |_| None).unwrap();
+    let aligned: Vec<_> = doc.blocks[..4].iter().map(|b| b.style.text_align).collect();
+    let wanted = [TextAlign::Left, TextAlign::Justify, TextAlign::Center, TextAlign::Right];
+    assert_eq!(aligned, wanted);
+    let markers: Vec<_> = doc.blocks[4..]
+        .iter()
+        .map(|list| match &list.children[0].kind {
+            BlockKind::ListItem { marker } => marker.as_deref(),
+            other => panic!("not an item: {other:?}"),
+        })
+        .collect();
+    assert_eq!(markers, [None, Some("\u{2022}"), Some("1.")]);
+}
+
+#[test]
+fn styles_reach_the_paragraph_right_after_a_heading() {
+    let html = r#"<html><head><style>
+        p { text-indent: 1em } h2 + p { text-indent: 0 } div>h2 + p + p.x { text-indent: 3em }
+    </style></head><body><div>
+        <h2>One</h2>
+        <!-- here --> <p>First</p> text <p class="x">Second</p><p>Third</p>
+    </div></body></html>"#;
+    let doc = html_to_chapter_document(0, "ch.xhtml", html, &ReaderStyle::default(), |_| None);
+    let doc = doc.unwrap();
+    let blocks = if doc.blocks.len() == 1 { &doc.blocks[0].children } else { &doc.blocks };
+    let indents: Vec<f32> = blocks
+        .iter()
+        .filter(|b| matches!(b.kind, BlockKind::Paragraph))
+        .map(|b| b.style.text_indent_em)
+        .collect();
+    // The loose text is a paragraph too.
+    assert_eq!(indents, [0.0, 0.0, 3.0, 1.0]);
+}
+
+#[test]
+fn superscripts_stay_raised_in_books_that_shift_them_by_hand() {
+    let html = r#"<html><head><style>
+        sup, sub { vertical-align: baseline; position: relative; top: -0.5em }
+    </style></head><body><p>m<sup>2</sup> H<sub>2</sub>O</p></body></html>"#;
+    let doc = html_to_chapter_document(0, "ch.xhtml", html, &ReaderStyle::default(), |_| None);
+    let styles: Vec<_> = doc.unwrap().blocks[0]
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Text { style, .. } => Some((style.superscript, style.subscript)),
+            _ => None,
+        })
+        .collect();
+    let plain = (false, false);
+    assert_eq!(styles, [plain, (true, false), plain, (false, true), plain]);
+}
+
+#[test]
+fn styles_for_other_media_are_left_out() {
+    let is_used = |query: &str| !parse_stylesheet(&format!("@media {query} {{ p {{ margin: 0 }} }}")).rules.is_empty();
+    for query in ["screen", "all", "only screen and (min-width: 30em)", "print, screen", "not print", "(orientation: portrait)", "not amzn-mobi"] {
+        assert!(is_used(query), "{query}");
+    }
+    for query in ["print", "amzn-kf8", "amzn-mobi", "not screen", "screen and (max-width: 480px)", "(prefers-color-scheme: dark)", "speech, print"] {
+        assert!(!is_used(query), "{query}");
+    }
+}

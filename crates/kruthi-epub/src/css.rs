@@ -24,6 +24,8 @@ pub struct Specificity(pub u16, pub u16, pub u16);
 pub enum Combinator {
     Descendant,
     Child,
+    /// `+`: right after, with the same parent.
+    Next,
 }
 
 /// Supported simple pseudo-class matchers.
@@ -168,14 +170,14 @@ impl Selector {
     fn matches(&self, arena: &DomArena, node_id: NodeId, work_left: &Cell<usize>) -> bool {
         let last = self.parts.len() - 1;
         let Some((mut cur_top, mut seg_start)) =
-            self.match_child_chain(arena, node_id, last, work_left)
+            self.match_chain(arena, node_id, last, work_left)
         else {
             return false;
         };
 
         // Each preceding segment is separated from the current segment by
         // Combinator::Descendant. Greedily stopping at the first (deepest)
-        // matching ancestor for each contiguous Child chain is strictly O(d * k)
+        // matching ancestor for each contiguous Child or Next chain is strictly O(d * k)
         // and semantically identical to full backtracking, because the deepest
         // matching ancestor has a strictly maximal set of remaining ancestors.
         while seg_start > 0 {
@@ -183,7 +185,7 @@ impl Selector {
             let mut anc = arena.nodes[cur_top].parent;
             let mut matched_top = None;
             while let Some(anc_id) = anc {
-                matched_top = self.match_child_chain(arena, anc_id, seg_end, work_left);
+                matched_top = self.match_chain(arena, anc_id, seg_end, work_left);
                 if matched_top.is_some() {
                     break;
                 }
@@ -199,9 +201,9 @@ impl Selector {
         true
     }
 
-    /// Match the parts joined by [`Combinator::Child`] that end at `seg_end`. Returns the
+    /// Match the parts joined by anything but [`Combinator::Descendant`] that end at `seg_end`. Returns the
     /// topmost element matched and the index of its part.
-    fn match_child_chain(
+    fn match_chain(
         &self,
         arena: &DomArena,
         anchor_id: NodeId,
@@ -217,11 +219,15 @@ impl Selector {
             if !self.parts[idx].matches(arena, cur_id, el, work_left) {
                 return None;
             }
-            if idx == 0 || self.combinators[idx - 1] != Combinator::Child {
+            if idx == 0 {
                 return Some((cur_id, idx));
             }
+            cur_id = match self.combinators[idx - 1] {
+                Combinator::Descendant => return Some((cur_id, idx)),
+                Combinator::Child => arena.nodes[cur_id].parent?,
+                Combinator::Next => arena.previous_element(cur_id)?,
+            };
             idx -= 1;
-            cur_id = arena.nodes[cur_id].parent?;
         }
     }
 }
@@ -316,6 +322,8 @@ pub enum Property {
     Superscript(bool),
     Subscript(bool),
     WhiteSpace(WhiteSpace),
+    /// `list-style: none`, or any other kind of marker.
+    ListMarkers(bool),
 }
 
 /// A single CSS declaration with `!important` flag.
@@ -422,11 +430,13 @@ fn parse_media_at_rule(
     cost: &mut usize,
     depth: usize,
 ) {
-    let mut skip_media = depth >= MAX_STYLE_NESTING;
+    // Any of the queries between commas is enough.
+    let mut is_wanted = false;
+    let mut query = MediaQuery::default();
     loop {
         match parser.next() {
             Ok(Token::CurlyBracketBlock) => {
-                if !skip_media {
+                if (is_wanted || query.matches()) && depth < MAX_STYLE_NESTING {
                     let _ = parser.parse_nested_block(|nested| {
                         parse_rule_list_impl(nested, out, cost, depth + 1);
                         Ok::<(), cssparser::ParseError<()>>(())
@@ -435,13 +445,54 @@ fn parse_media_at_rule(
                 return;
             }
             Ok(Token::Semicolon) | Err(_) => return,
-            Ok(Token::Ident(ident)) => {
-                if ident.eq_ignore_ascii_case("print") || ident.eq_ignore_ascii_case("speech") {
-                    skip_media = true;
-                }
+            Ok(Token::Comma) => is_wanted |= std::mem::take(&mut query).matches(),
+            Ok(Token::Ident(ident)) => match ident.to_ascii_lowercase().as_str() {
+                "not" => query.is_negated = true,
+                "only" | "and" | "all" | "screen" => {}
+                // For paper, or for the apps of one shop, such as `amzn-kf8`.
+                _ => query.is_other = true,
+            },
+            Ok(Token::ParenthesisBlock) => {
+                let feature = parser.parse_nested_block(|nested| {
+                    let feature = nested.expect_ident()?.to_ascii_lowercase();
+                    let value = nested
+                        .expect_colon()
+                        .and_then(|()| nested.expect_ident())
+                        .map(|value| value.to_ascii_lowercase());
+                    Ok::<_, cssparser::ParseError<()>>((feature, value.unwrap_or_default()))
+                });
+                query.is_other |= match feature {
+                    Ok((name, value)) => !media_feature_matches(&name, &value),
+                    Err(_) => true,
+                };
             }
             Ok(_) => {}
         }
+    }
+}
+
+/// One of the queries of an `@media` rule.
+#[derive(Default)]
+struct MediaQuery {
+    is_negated: bool,
+    /// Asks for something that a page of a book on a screen is not.
+    is_other: bool,
+}
+
+impl MediaQuery {
+    fn matches(&self) -> bool {
+        self.is_negated == self.is_other
+    }
+}
+
+/// Styles do not depend on the size of the page, so it is taken to be an ordinary one:
+/// larger than what small screens need, and taller than wide.
+fn media_feature_matches(name: &str, value: &str) -> bool {
+    match name {
+        "orientation" => value == "portrait",
+        "prefers-color-scheme" => value == "light",
+        "color" => true,
+        _ => name.starts_with("min-"),
     }
 }
 
@@ -538,17 +589,20 @@ fn parse_single_selector(tokens: &[SelTok]) -> Option<Selector> {
                 }
                 i += 1;
             }
-            SelTok::Delim('>') => {
+            SelTok::Delim(joint @ ('>' | '+')) => {
                 if current.is_empty() && parts.is_empty() {
                     return None;
                 }
                 if !current.is_empty() {
                     parts.push(std::mem::take(&mut current));
                 }
-                pending_comb = Some(Combinator::Child);
+                pending_comb = Some(match joint {
+                    '>' => Combinator::Child,
+                    _ => Combinator::Next,
+                });
                 i += 1;
             }
-            SelTok::Delim('+') | SelTok::Delim('~') | SelTok::SquareBracket | SelTok::Function | SelTok::Other => {
+            SelTok::Delim('~') | SelTok::SquareBracket | SelTok::Function | SelTok::Other => {
                 // Unsupported selector feature: drop only this individual selector.
                 return None;
             }
@@ -975,6 +1029,10 @@ fn parse_property(name: &str, vals: &[ValTok], important: bool, out: &mut Vec<De
                 }
             }
         }
+        "list-style" | "list-style-type" => {
+            let is_none = |v: &ValTok| matches!(v, ValTok::Ident(s) if s.eq_ignore_ascii_case("none"));
+            push(Property::ListMarkers(!vals.iter().any(is_none)));
+        }
         _ => {}
     }
 }
@@ -1342,6 +1400,7 @@ impl<'a> CascadeIndex<'a> {
             orphans: parent_block.orphans,
             widows: parent_block.widows,
             white_space: parent_block.white_space,
+            list_markers: parent_block.list_markers,
         };
         let mut inline = parent_inline.clone();
         inline.background_color = None;
@@ -1480,6 +1539,13 @@ impl<'a> CascadeIndex<'a> {
             }
         }
 
+        // Many books put these on the baseline and then shift them, which is not understood.
+        match el.tag() {
+            "sup" => inline.superscript = !inline.subscript,
+            "sub" => inline.subscript = !inline.superscript,
+            _ => {}
+        }
+
         // Clamp font sizes and line height to sane bounds
         block.font_size_em = block.font_size_em.clamp(0.4, 4.0);
         inline.font_size_em = inline.font_size_em.clamp(0.4, 4.0);
@@ -1504,8 +1570,15 @@ impl<'a> CascadeIndex<'a> {
                 block.line_height = lh.clamp(1.0, 3.0);
             }
             if let Some(align) = reader_style.text_align {
-                if !(is_heading_or_figure && block.text_align == TextAlign::Center) {
-                    block.text_align = align;
+                // What the book sets apart, such as a dedication, keeps its place.
+                let is_text = matches!(block.text_align, TextAlign::Left | TextAlign::Justify);
+                if is_text {
+                    // The few words of a heading are never spread out.
+                    block.text_align = if is_heading_or_figure && align == TextAlign::Justify {
+                        TextAlign::Left
+                    } else {
+                        align
+                    };
                 }
             }
             if let Some(c) = reader_style.text_color {
@@ -1738,5 +1811,6 @@ fn apply_property(
         Property::Superscript(v) => inline.superscript = *v,
         Property::Subscript(v) => inline.subscript = *v,
         Property::WhiteSpace(ws) => block.white_space = *ws,
+        Property::ListMarkers(shown) => block.list_markers = *shown,
     }
 }

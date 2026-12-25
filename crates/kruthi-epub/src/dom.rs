@@ -31,6 +31,8 @@ pub type NodeId = usize;
 pub struct DomArena {
     pub nodes: Vec<DomNode>,
     pub document: NodeId,
+    /// For each node, the element before it with the same parent.
+    previous_elements: Vec<Option<NodeId>>,
 }
 
 impl DomArena {
@@ -38,6 +40,11 @@ impl DomArena {
     #[inline]
     pub fn node(&self, id: NodeId) -> &DomNode {
         &self.nodes[id]
+    }
+
+    /// The element before `id` with the same parent.
+    pub fn previous_element(&self, id: NodeId) -> Option<NodeId> {
+        self.previous_elements[id]
     }
 
     /// `root` and everything under it, in document order.
@@ -265,10 +272,18 @@ impl TreeSink for ArenaSink {
         Self: 'a;
 
     fn finish(self) -> Self::Output {
-        DomArena {
-            nodes: self.nodes.into_inner(),
-            document: 0,
+        let nodes = self.nodes.into_inner();
+        let mut previous_elements = vec![None; nodes.len()];
+        for node in &nodes {
+            let mut previous = None;
+            for &child in &node.children {
+                previous_elements[child] = previous;
+                if matches!(nodes[child].kind, NodeKind::Element(_)) {
+                    previous = Some(child);
+                }
+            }
         }
+        DomArena { nodes, document: 0, previous_elements }
     }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {}

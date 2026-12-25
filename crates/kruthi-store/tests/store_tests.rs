@@ -1727,7 +1727,10 @@ fn opening_waits_for_another_process_that_is_updating_the_library() {
     drop(Store::open(&path).unwrap());
     let raw = rusqlite::Connection::open(&path).unwrap();
     // As if this process were in the middle of a long update.
-    raw.execute_batch("PRAGMA user_version = 2; BEGIN IMMEDIATE; PRAGMA user_version = 3;").unwrap();
+    raw.execute_batch(&format!(
+        "PRAGMA user_version = 2; BEGIN IMMEDIATE; PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"
+    ))
+    .unwrap();
     let other = {
         let path = path.clone();
         std::thread::spawn(move || Store::open(&path).map(|s| s.schema_version().unwrap()))
@@ -1735,7 +1738,7 @@ fn opening_waits_for_another_process_that_is_updating_the_library() {
     // Longer than SQLite waits by itself.
     std::thread::sleep(std::time::Duration::from_millis(5_600));
     raw.execute_batch("COMMIT").unwrap();
-    assert_eq!(other.join().unwrap().unwrap(), 3);
+    assert_eq!(other.join().unwrap().unwrap(), CURRENT_SCHEMA_VERSION);
     drop(raw);
     std::fs::remove_file(&path).unwrap();
 }

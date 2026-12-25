@@ -749,7 +749,9 @@ impl<'a> ExtractCtx<'a> {
                             self.extract_nested_block(
                                 child_id,
                                 child_el.id.clone(),
-                                BlockKind::ListItem { marker },
+                                BlockKind::ListItem {
+                                    marker: marker.filter(|_| li_style.list_markers),
+                                },
                                 li_style,
                                 &li_inline,
                                 &mut item_blocks,
@@ -790,7 +792,7 @@ impl<'a> ExtractCtx<'a> {
                     node_id,
                     elem_id,
                     BlockKind::ListItem {
-                        marker: Some("\u{2022}".to_string()),
+                        marker: style.list_markers.then(|| "\u{2022}".to_string()),
                     },
                     style,
                     &inline_style,

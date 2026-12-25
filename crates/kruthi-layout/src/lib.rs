@@ -26,4 +26,7 @@ pub use metrics::{
     FontMetrics, FontSpec, MonospaceMeasurer, ProportionalMeasurer, TextMeasurer, MAX_FONT_SIZE_PX,
 };
 pub use paginate::{layout_chapter, layout_chapter_with_config, Viewport};
-pub use shaping::{Caret, FontError, FontFace, FontId, FontSet, HyphenPoint, ShapedGlyph, ShapedWord};
+pub use shaping::{
+    set_line, Caret, FontError, FontFace, FontId, FontSet, HyphenPoint, SetLine, ShapedGlyph,
+    ShapedWord,
+};
