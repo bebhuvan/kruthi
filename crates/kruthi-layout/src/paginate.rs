@@ -245,6 +245,8 @@ enum FlowContent {
     },
     Group {
         children: Vec<FlowItem>,
+        /// Total height, kept because nested groups would be measured many times over.
+        height: f32,
     },
     PageBreak,
 }
@@ -282,7 +284,7 @@ impl FlowItem {
             FlowContent::Rule { thickness, .. } => *thickness,
             FlowContent::Image { height, .. } => *height,
             FlowContent::TableRow { height, .. } => *height,
-            FlowContent::Group { children } => group_total_height(children, arena),
+            FlowContent::Group { height, .. } => *height,
             FlowContent::PageBreak => 0.0,
         }
     }
@@ -313,9 +315,9 @@ impl FlowItem {
                 let pad_top = decoration.map(|d| d.pad_top).unwrap_or(0.0);
                 h + pad_top
             }
-            FlowContent::Group { children } => {
+            FlowContent::Group { children, height } => {
                 if self.break_inside_avoid {
-                    group_total_height(children, arena)
+                    *height
                 } else {
                     children.first().map_or(0.0, |c| c.min_initial_height(arena))
                 }
@@ -1011,6 +1013,7 @@ fn lower_container_children(
             char_offset_start: block.char_offset,
             char_offset_end: block.char_offset + block.char_len,
             content: FlowContent::Group {
+                height: group_total_height(&children_flow, arena),
                 children: children_flow,
             },
         });
@@ -1080,7 +1083,7 @@ fn attach_list_marker(
                 }));
             }
         }
-        FlowContent::Group { children } => {
+        FlowContent::Group { children, .. } => {
             if let Some(first_child) = children.first_mut() {
                 attach_list_marker(
                     first_child,
@@ -1386,7 +1389,7 @@ fn emit_flow_item_unpaginated(
             }
             *cursor_y = start_y + height;
         }
-        FlowContent::Group { children } => {
+        FlowContent::Group { children, .. } => {
             let mut y = start_y;
             let mut prev_mb = 0.0_f32;
             for (idx, child) in children.into_iter().enumerate() {
@@ -1552,7 +1555,8 @@ fn build_typeset_line(
     let indent = if line_idx == 0 { first_line_indent } else { 0.0 };
     let line_avail = (available_width - indent).max(1.0);
     let justify = block_style.text_align == TextAlign::Justify
-        && !line.is_forced_or_last
+        // The last line is not stretched, but may have to be shrunk to fit.
+        && (!line.is_forced_or_last || line.adjustment_ratio < 0.0)
         && line.adjustment_ratio.abs() > 1e-4;
 
     // First pass: determine max line height & baseline metrics across fragments on this line.
@@ -2062,7 +2066,7 @@ impl PaginatorState {
             }
             // Item is taller than content_height or already on an empty page.
             match item.content {
-                FlowContent::Group { children } => {
+                FlowContent::Group { children, .. } => {
                     self.paginate_slice(children, arena);
                     return;
                 }
@@ -2081,7 +2085,7 @@ impl PaginatorState {
         }
 
         match item.content {
-            FlowContent::Group { children } => {
+            FlowContent::Group { children, .. } => {
                 self.paginate_slice(children, arena);
             }
             FlowContent::Lines {

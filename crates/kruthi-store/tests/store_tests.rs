@@ -1550,7 +1550,7 @@ fn library_from_schema_version_1_is_upgraded_in_place() {
 
 #[test]
 fn new_library_can_be_opened_by_several_processes_at_once() {
-    for round in 0..10 {
+    for round in 0..30 {
         let name = format!("kruthi-race-{}-{round}.sqlite", std::process::id());
         let path = std::env::temp_dir().join(name);
         let _ = std::fs::remove_file(&path);

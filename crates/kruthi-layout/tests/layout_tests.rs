@@ -1946,3 +1946,49 @@ fn words_of_one_link_share_its_target() {
     assert!(links.len() > 1_000);
     assert!(links.iter().all(|link| std::sync::Arc::ptr_eq(link, &links[0])));
 }
+
+#[test]
+fn text_stays_within_the_margin_after_many_line_breaks() {
+    let style = kruthi_epub::ReaderStyle::default();
+    // Short and long words, so that some lines need their spaces stretched a lot.
+    let prose = "so it is as we go on by an incomprehensibilities to me or ".repeat(20);
+    let breaks = "line<br/>".repeat(300);
+    let docs = ["justify", "left"].map(|align| {
+        let html = format!("<p style='text-align:{align}'>{breaks}{prose}</p>");
+        kruthi_epub::html::html_to_chapter_document(0, "c", &html, &style, |_| None).unwrap()
+    });
+    for (doc, width) in docs.iter().flat_map(|doc| (300..600).step_by(10).map(move |w| (doc, w))) {
+        let viewport = Viewport {
+            width: width as f32,
+            ..Viewport::default()
+        };
+        let right = viewport.width - viewport.margin_right;
+        let layout = layout_chapter(doc, &viewport, &ProportionalMeasurer);
+        for item in layout.pages.iter().flat_map(|page| &page.items) {
+            if let DisplayItem::TextRun { x, width, .. } = item {
+                assert!(x + width <= right + 0.5, "{} > {right}", x + width);
+            }
+        }
+    }
+}
+
+#[test]
+fn endless_places_to_break_do_not_take_quadratic_time() {
+    let word = "w".repeat(30);
+    let text = format!("{} {word} {word}", "\u{200B}\u{AD}".repeat(60_000));
+    let start = std::time::Instant::now();
+    assert!(!layout_html(&format!("<p>{text}</p>")).pages.is_empty());
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+#[test]
+fn deeply_nested_groups_are_measured_once() {
+    let mut body = "a<br/>".repeat(100_000);
+    for _ in 0..100 {
+        let headings = "<h6 style='font-size:0.05em;margin:0'>a</h6>".repeat(20);
+        body = format!("{headings}<div style='break-inside:avoid'>{body}</div>");
+    }
+    let start = std::time::Instant::now();
+    assert!(!layout_html(&body).pages.is_empty());
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}

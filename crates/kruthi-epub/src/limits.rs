@@ -109,7 +109,7 @@ pub fn check_namespaces(xml: &str) -> Result<(), EpubError> {
 /// Look at every `<` that could start a tag, even inside comments and quoted values,
 /// so that nothing can hide a tag from this check.
 fn has_too_many_attributes(text: &[u8]) -> bool {
-    // Tags are read once, and again only for each `<` inside a quoted value.
+    // Tags are read once, and again only for each `<` inside a tag.
     let mut work_left = text.len().saturating_mul(8).saturating_add(65_536);
     let mut ranges = vec![(0, text.len())];
     while let Some((mut at, range_end)) = ranges.pop() {
@@ -138,8 +138,9 @@ fn has_too_many_attributes(text: &[u8]) -> bool {
 }
 
 /// Find the end of the tag at `start`, or return `None` if it has too many attributes.
-/// Quoted values that contain `<` are added to `quoted`.
-fn scan_tag(text: &[u8], start: usize, quoted: &mut Vec<(usize, usize)>) -> Option<usize> {
+/// Parts of it where another tag could start, if this one is not really a tag, are added
+/// to `hidden`.
+fn scan_tag(text: &[u8], start: usize, hidden: &mut Vec<(usize, usize)>) -> Option<usize> {
     #[derive(PartialEq)]
     enum State {
         TagName,
@@ -152,15 +153,19 @@ fn scan_tag(text: &[u8], start: usize, quoted: &mut Vec<(usize, usize)>) -> Opti
     let mut state = State::TagName;
     let mut count = 0;
     let mut i = start;
+    let mut inner_tag = None;
     while let Some(&b) = text.get(i) {
+        if b == b'<' {
+            inner_tag.get_or_insert(i);
+        }
         match b {
-            b'>' => return Some(i + 1),
+            b'>' => break,
             b'"' | b'\'' if state == State::AfterEquals => {
                 let value = i + 1;
                 let len = text[value..].iter().position(|&c| c == b);
                 let end = len.map_or(text.len(), |len| value + len);
                 if text[value..end].contains(&b'<') {
-                    quoted.push((value, end));
+                    hidden.push((value, end));
                 }
                 i = end;
                 state = State::BeforeName;
@@ -189,7 +194,11 @@ fn scan_tag(text: &[u8], start: usize, quoted: &mut Vec<(usize, usize)>) -> Opti
         }
         i += 1;
     }
-    Some(text.len())
+    let end = text.len().min(i + 1);
+    if let Some(inner) = inner_tag {
+        hidden.push((inner, end));
+    }
+    Some(end)
 }
 
 #[cfg(test)]
@@ -207,6 +216,8 @@ mod tests {
             format!("<p '{many}>"),
             format!("<p{}>", many.replace(" a", " =")),
             format!("</p{many}>"),
+            format!("<_ x=1<p{}>", many.replace(' ', "/").replace("=1", "")),
+            format!("<!-- <a b=\" --> \" x=1<p{}>", many.replace(' ', "/").replace("=1", "")),
         ] {
             assert!(check_attributes(&markup).is_err(), "{markup:.40}");
         }

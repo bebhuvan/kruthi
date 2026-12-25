@@ -78,8 +78,12 @@ impl CompoundSelector {
         } else {
             0
         };
-        let steps = self.classes.len().saturating_mul(el.classes.len());
-        if !spend(work_left, steps.saturating_add(1 + attrs)) {
+        // Long names take longer to compare.
+        let compare = |name: &String| 1 + name.len() / 32;
+        let names: usize = self.tag.iter().chain(&self.id).map(compare).sum();
+        let classes: usize = self.classes.iter().map(compare).sum();
+        let steps = classes.saturating_mul(el.classes.len());
+        if !spend(work_left, steps.saturating_add(1 + names + attrs)) {
             return false;
         }
         if let Some(ref tag) = self.tag {
@@ -162,13 +166,10 @@ impl Selector {
     }
 
     fn matches(&self, arena: &DomArena, node_id: NodeId, work_left: &Cell<usize>) -> bool {
-        let mut seg_end = self.parts.len() - 1;
-        let mut seg_start = seg_end;
-        while seg_start > 0 && self.combinators[seg_start - 1] == Combinator::Child {
-            seg_start -= 1;
-        }
-
-        let Some(mut cur_top) = self.match_child_chain(arena, node_id, seg_start, seg_end, work_left) else {
+        let last = self.parts.len() - 1;
+        let Some((mut cur_top, mut seg_start)) =
+            self.match_child_chain(arena, node_id, last, work_left)
+        else {
             return false;
         };
 
@@ -178,39 +179,35 @@ impl Selector {
         // and semantically identical to full backtracking, because the deepest
         // matching ancestor has a strictly maximal set of remaining ancestors.
         while seg_start > 0 {
-            seg_end = seg_start - 1;
-            seg_start = seg_end;
-            while seg_start > 0 && self.combinators[seg_start - 1] == Combinator::Child {
-                seg_start -= 1;
-            }
-
+            let seg_end = seg_start - 1;
             let mut anc = arena.nodes[cur_top].parent;
             let mut matched_top = None;
             while let Some(anc_id) = anc {
-                if let Some(top_id) = self.match_child_chain(arena, anc_id, seg_start, seg_end, work_left) {
-                    matched_top = Some(top_id);
+                matched_top = self.match_child_chain(arena, anc_id, seg_end, work_left);
+                if matched_top.is_some() {
                     break;
                 }
                 anc = arena.nodes[anc_id].parent;
             }
 
-            let Some(next_top) = matched_top else {
+            let Some(next) = matched_top else {
                 return false;
             };
-            cur_top = next_top;
+            (cur_top, seg_start) = next;
         }
 
         true
     }
 
+    /// Match the parts joined by [`Combinator::Child`] that end at `seg_end`. Returns the
+    /// topmost element matched and the index of its part.
     fn match_child_chain(
         &self,
         arena: &DomArena,
         anchor_id: NodeId,
-        seg_start: usize,
         seg_end: usize,
         work_left: &Cell<usize>,
-    ) -> Option<NodeId> {
+    ) -> Option<(NodeId, usize)> {
         let mut cur_id = anchor_id;
         let mut idx = seg_end;
         loop {
@@ -220,8 +217,8 @@ impl Selector {
             if !self.parts[idx].matches(arena, cur_id, el, work_left) {
                 return None;
             }
-            if idx == seg_start {
-                return Some(cur_id);
+            if idx == 0 || self.combinators[idx - 1] != Combinator::Child {
+                return Some((cur_id, idx));
             }
             idx -= 1;
             cur_id = arena.nodes[cur_id].parent?;

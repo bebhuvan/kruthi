@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use kruthi_epub::limits::MAX_TEXT_BYTES;
 use kruthi_epub::{BookSource, ChapterDocument, ReaderStyle};
 use kruthi_layout::{
     resolve_anchor, AnchorResolution, HighlightAnchor, ResolutionTier, TextQuoteSelector,
@@ -91,17 +92,24 @@ impl Finder {
             None => None,
         };
 
-        let needles = needles(anchor);
+        let with_context = Needles::with_context(anchor);
+        let needles = if is_distinctive(anchor) {
+            Needles::Inside(vec![anchor.quote.exact.clone()])
+        } else {
+            with_context.clone()
+        };
         let mut elsewhere: Option<Location> = None;
         let mut count = 0;
-        let chapters = if needles.is_empty() {
+        let chapters = if needles == Needles::None {
             Vec::new()
         } else {
             search_order(own_index, source.chapter_count(), self.shift)
         };
         for chapter in chapters {
             // Cheap test first: loading and matching is too slow to do for every chapter.
-            if !self.chapter_contains(source, chapter, &needles) {
+            // Once a long passage is in several places, only its context can tell them apart.
+            let needles = if count > 1 { &with_context } else { &needles };
+            if !self.chapter_contains(source, chapter, needles) {
                 continue;
             }
             match resolve_in(source, anchor, chapter) {
@@ -141,11 +149,10 @@ impl Finder {
         &mut self,
         source: &dyn BookSource,
         chapter: usize,
-        needles: &[String],
+        needles: &Needles,
     ) -> bool {
-        let is_in = |text: &str| needles.iter().any(|needle| text.contains(needle));
         if let Some(text) = self.texts.get(&chapter) {
-            return is_in(text);
+            return needles.are_in(text);
         }
         // Reading the rest again for every highlight would take far too long.
         if self.cost > MAX_SEARCH_COST || source.is_repeated_chapter(chapter) {
@@ -156,7 +163,7 @@ impl Finder {
             .map(|doc| doc.plain_text)
             .unwrap_or_default();
         self.cost += reading_cost(source, chapter, text.len());
-        let found = is_in(&text);
+        let found = needles.are_in(&text);
         self.texts.insert(chapter, text);
         found
     }
@@ -165,8 +172,9 @@ impl Finder {
 /// What reading a chapter costs in memory and time, in bytes of text. A chapter with
 /// little or no text, or that cannot be read, still has to be parsed.
 pub fn reading_cost(source: &dyn BookSource, chapter: usize, text_len: usize) -> usize {
-    let file_size = usize::try_from(source.chapter_file_size(chapter)).unwrap_or(usize::MAX);
-    text_len.saturating_add(file_size / 4).saturating_add(1024)
+    // No more than this is read, however large the file is.
+    let file_size = source.chapter_file_size(chapter).min(MAX_TEXT_BYTES);
+    text_len.saturating_add(file_size as usize / 4).saturating_add(1024)
 }
 
 /// Build an anchor for a position from the text on both sides of it.
@@ -204,28 +212,49 @@ pub fn anchor_for_position(
     Some((anchor, behind))
 }
 
-/// Texts of which a chapter must contain at least one to be accepted in place of the
-/// chapter the anchor names. This mirrors the rules in [`resolve_in`].
-fn needles(anchor: &HighlightAnchor) -> Vec<String> {
-    let quote = &anchor.quote;
-    if is_distinctive(anchor) {
-        return vec![quote.exact.clone()];
+/// What the text of a chapter must have to be accepted in place of the chapter the anchor
+/// names. This mirrors the rules in [`resolve_in`].
+#[derive(Debug, Clone, PartialEq)]
+enum Needles {
+    /// At least one of these occurs in it.
+    Inside(Vec<String>),
+    /// It is exactly this.
+    Whole(String),
+    /// No other chapter can be accepted.
+    None,
+}
+
+impl Needles {
+    /// What [`context_matches`] needs.
+    fn with_context(anchor: &HighlightAnchor) -> Self {
+        let quote = &anchor.quote;
+        if !has_context(anchor) {
+            return Self::None;
+        }
+        let mut needles = Vec::new();
+        let prefix_chars = quote.prefix.chars().count();
+        if prefix_chars >= CONTEXT_CHARS {
+            let near = quote.prefix.chars().skip(prefix_chars - CONTEXT_CHARS);
+            needles.push(near.chain(quote.exact.chars()).collect());
+        }
+        if quote.suffix.chars().count() >= CONTEXT_CHARS {
+            let near = quote.suffix.chars().take(CONTEXT_CHARS);
+            needles.push(quote.exact.chars().chain(near).collect());
+        }
+        if needles.is_empty() {
+            // Little context was recorded because the chapter had no more text.
+            return Self::Whole([&*quote.prefix, &quote.exact, &quote.suffix].concat());
+        }
+        Self::Inside(needles)
     }
-    let mut needles = Vec::new();
-    let prefix_chars = quote.prefix.chars().count();
-    let suffix_chars = quote.suffix.chars().count();
-    if prefix_chars >= CONTEXT_CHARS {
-        let near = quote.prefix.chars().skip(prefix_chars - CONTEXT_CHARS);
-        needles.push(near.chain(quote.exact.chars()).collect());
+
+    fn are_in(&self, text: &str) -> bool {
+        match self {
+            Self::Inside(needles) => needles.iter().any(|needle| text.contains(needle)),
+            Self::Whole(whole) => text == whole,
+            Self::None => false,
+        }
     }
-    if suffix_chars >= CONTEXT_CHARS {
-        let near = quote.suffix.chars().take(CONTEXT_CHARS);
-        needles.push(quote.exact.chars().chain(near).collect());
-    }
-    if needles.is_empty() && has_context(anchor) {
-        needles.push([&*quote.prefix, &quote.exact, &quote.suffix].concat());
-    }
-    needles
 }
 
 /// All chapters except `own`: the expected one first, then by distance.
@@ -376,17 +405,18 @@ mod tests {
         let style = ReaderStyle::default();
         let doc = kruthi_epub::html::html_to_chapter_document(0, "c", html, &style, |_| None).unwrap();
         assert!(!context_matches(&anchor("", "Interlude", ""), &doc, 0, 9));
-        assert!(needles(&anchor("", "Interlude", "")).is_empty());
+        assert_eq!(Needles::with_context(&anchor("", "Interlude", "")), Needles::None);
     }
 
     #[test]
     fn chapters_are_loaded_only_if_the_context_occurs() {
         let long = "0123456789abcdefghij";
-        assert_eq!(needles(&anchor(long, "x", "")), ["456789abcdefghijx"]);
-        assert_eq!(needles(&anchor("a", "x", long)), ["x0123456789abcdef"]);
-        assert_eq!(needles(&anchor("a", "x", "b")), ["axb"]);
-        let quote = "q".repeat(DISTINCTIVE_CHARS);
-        assert_eq!(needles(&anchor(long, &quote, long)), std::slice::from_ref(&quote));
+        let needles = |prefix, suffix| Needles::with_context(&anchor(prefix, "x", suffix));
+        assert_eq!(needles(long, ""), Needles::Inside(vec!["456789abcdefghijx".into()]));
+        assert_eq!(needles("a", long), Needles::Inside(vec!["x0123456789abcdef".into()]));
+        assert_eq!(needles("a", "b"), Needles::Whole("axb".into()));
+        assert!(needles("a", "b").are_in("axb"));
+        assert!(!needles("a", "b").are_in("an axb"));
     }
 
     #[test]

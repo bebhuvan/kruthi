@@ -213,6 +213,7 @@ impl<R: Read + Seek> EpubBook<R> {
             if let Some((end, _)) = title.char_indices().nth(limits::MAX_TITLE_CHARS) {
                 title.truncate(end);
             }
+            title.shrink_to_fit();
         }
 
         Ok(doc)

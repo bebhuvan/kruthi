@@ -1389,6 +1389,12 @@ fn styles_stop_at_the_work_limit_within_one_rule() {
         ("@media{".repeat(100_000), "<p>x</p>".into()),
         (format!("p{{color:{}", "f(".repeat(100_000)), "<p>x</p>".into()),
         (format!("{}p{{color:red}}", "p,".repeat(500_000)), "<p>x</p>".into()),
+        // Long names that differ only at the end, and long chains of parents.
+        (
+            format!("#{}1 > p{{color:red}}", "a".repeat(5_000_000)),
+            format!("<div id=\"{}0\">{}x</div>", "a".repeat(5_000_000), "<p></p>".repeat(100_000)),
+        ),
+        (format!("{}p{{color:red}}", "a>".repeat(90_000)), "<p></p>".repeat(100_000) + "x"),
         (String::new(), format!("<p style=\"color:{}\">x</p>", "f(".repeat(30_000))),
     ] {
         let doc = load_body(&format!("<style>{css}</style>"), &body).unwrap();
@@ -1450,4 +1456,37 @@ fn attributes_found_only_by_the_xml_repair_are_counted() {
 fn very_long_titles_are_shortened() {
     let doc = load_body(&format!("<title>{}</title>", "é".repeat(5_000)), "<p>x</p>").unwrap();
     assert_eq!(doc.title.unwrap().chars().count(), 1_000);
+}
+
+#[test]
+fn child_and_descendant_selectors_combine() {
+    let css = "div > .a .b > i{color:#010203} .a > i{color:#040506}";
+    let body = "<div><div class='a'><p class='b'><i>x</i></p></div></div>";
+    let doc = load_body(&format!("<style>{css}</style>"), body).unwrap();
+    let text = format!("{:?}", doc.blocks);
+    assert!(text.contains("r: 1, g: 2, b: 3") && !text.contains("r: 4, g: 5, b: 6"), "{text}");
+}
+
+#[test]
+fn chapters_cannot_be_larger_than_the_archive_says() {
+    let html = chapter("", &format!("<p>x</p><!--{}-->", " ".repeat(500_000)));
+    let opf = package("Book", "", r#"<itemref idref="c1"/>"#);
+    let mut bytes = build_zip(&[
+        ("META-INF/container.xml", DAMAGED_CONTAINER.as_bytes()),
+        ("OEBPS/c1.xhtml", html.as_bytes()),
+        ("OEBPS/content.opf", opf.as_bytes()),
+    ]);
+    // Claim in the archive's directory that the chapter is empty.
+    let record = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"PK\x01\x02")
+        .map(|(at, _)| at)
+        .find(|&at| bytes[at + 46..].starts_with(b"OEBPS/c1.xhtml"))
+        .unwrap();
+    bytes[record + 24..record + 28].fill(0);
+    let book = EpubBook::from_bytes(bytes).unwrap();
+    // Limits on reading a whole book rely on the size being right.
+    assert_eq!(BookSource::chapter_file_size(&book, 0), 0);
+    assert!(book.load_chapter(0, &ReaderStyle::default()).is_err());
 }
