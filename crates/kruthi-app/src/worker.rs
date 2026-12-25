@@ -20,8 +20,16 @@ pub struct CountJob {
     pub key: String,
     pub viewport: Viewport,
     pub style: ReaderStyle,
-    /// Also find the page of this place.
-    pub place: Option<(u32, u32)>,
+    /// Also find the pages of these places.
+    pub places: Vec<(u32, u32)>,
+}
+
+/// Pages of each chapter, and the page of each of [`CountJob::places`] in the whole book,
+/// from 1.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Counts {
+    pub pages: Vec<u32>,
+    pub places: Vec<Option<u32>>,
 }
 
 /// Larger than any picture that people use as a cover, in bytes.
@@ -52,8 +60,7 @@ pub struct Arrival {
 
 pub enum Done {
     Picture(PictureKey, Option<Pixmap>),
-    /// Pages of each chapter, and the page of [`CountJob::place`] in its chapter.
-    Counted { key: String, pages: Vec<u32>, page: Option<u32> },
+    Counted { key: String, counts: Counts },
     Arrived { name: String, result: Result<Arrival, Refusal> },
     /// Whether a picture could be kept as the cover of a book.
     CoverKept { book_id: String, is_kept: bool },
@@ -155,8 +162,8 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
                 reply(Done::CoverKept { book_id, is_kept });
             }
             BookJob::Count(job) => {
-                if let Ok((pages, page)) = count(&mut engine, &job) {
-                    reply(Done::Counted { key: job.key, pages, page });
+                if let Ok(counts) = count(&mut engine, &job) {
+                    reply(Done::Counted { key: job.key, counts });
                 }
             }
         }
@@ -185,20 +192,24 @@ fn import(engine: &mut KruthiEngine, folders: &Folders, path: &Path) -> Result<A
     Ok(Arrival { id, file, opening })
 }
 
-fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<(Vec<u32>, Option<u32>), KruthiError> {
+fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<Counts, KruthiError> {
     engine.set_reader_style(job.style.clone());
     let id = engine.open_book(&job.file.to_string_lossy())?.book_id;
     let chapters = engine.chapter_count(&id)?;
     let mut pages = Vec::with_capacity(chapters as usize);
-    let mut page = None;
+    let mut places = vec![None; job.places.len()];
+    let mut before = 0;
     for chapter in 0..chapters {
         let count = engine.paginate_chapter(&id, chapter, job.viewport).map_or(1, |c| c.page_count);
         pages.push(count);
-        if let Some((_, offset)) = job.place.filter(|p| p.0 == chapter) {
+        let here = places.iter_mut().zip(&job.places).filter(|(_, p)| p.0 == chapter);
+        for (page, &(_, offset)) in here {
             let locator = CoreLocator::new(chapter, offset);
-            page = engine.resolve_locator(&id, locator, job.viewport).ok().map(|r| r.page_index);
+            let found = engine.resolve_locator(&id, locator, job.viewport);
+            *page = found.ok().map(|r| before + r.page_index + 1);
         }
+        before += count;
     }
     engine.close_book(&id);
-    Ok((pages, page))
+    Ok(Counts { pages, places })
 }

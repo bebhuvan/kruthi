@@ -175,3 +175,65 @@ fn every_screen_can_be_drawn_on_any_phone() {
         }
     }
 }
+
+/// Rest a finger on a place until it marks the word there, and move it on.
+fn hold(app: &mut App, (x, y): (f32, f32), to: (f32, f32)) {
+    draw(app);
+    app.touch(Touch::Down, x, y, 0.0);
+    let start = std::time::Instant::now();
+    while !app.take_caught_word() {
+        assert!(start.elapsed().as_secs() < 5, "no word was caught");
+        let due = app.wake_at().expect("it waits for the finger");
+        std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+        app.tick();
+    }
+    app.touch(Touch::Move, to.0, to.1, 0.6);
+    app.touch(Touch::Up, to.0, to.1, 0.7);
+    draw(app);
+}
+
+#[test]
+fn a_word_is_marked_by_holding_it_and_a_note_is_written() {
+    use crate::app::{Action, FieldId};
+    use crate::settings::Colour;
+    let home = Home::new("phone-marks");
+    let mut app = read(&home);
+    tap(&mut app, 380.0, 400.0);
+    let page = app.reading_at();
+    hold(&mut app, (120.0, 800.0), (260.0, 800.0));
+    assert!(!app.take_caught_word(), "it is felt once");
+    // The marked words moved up, clear of what can be done with them.
+    let (_, top) = place_of(&app, |a| matches!(a, Action::Mark(Colour::Pink)));
+    assert!(app.phone.raised > 0.0 && 800.0 - app.phone.raised < top);
+    let (x, y) = place_of(&app, |a| matches!(a, Action::WriteOnPassage));
+    tap(&mut app, x, y);
+    assert_eq!(app.typing(), Some(("note", "")));
+    app.set_typed("ಕಡಲು, the sea", 13);
+    let (x, y) = place_of(&app, |a| matches!(a, Action::Focus(FieldId::Note)));
+    tap(&mut app, x, y);
+    assert!(app.take_caret().is_some());
+    assert_eq!(app.typing().map(|t| t.0), Some("note"), "touching the note goes on writing");
+    app.finish_typing();
+    draw(&mut app);
+    assert_eq!(app.typing(), None);
+    assert_eq!(app.phone.raised, 0.0);
+    assert_eq!(app.reading_at(), page, "nothing turned the page");
+
+    // Its star opens it again, and going back closes it before the book.
+    tap(&mut app, 400.0, 800.0);
+    place_of(&app, |a| matches!(a, Action::RemoveMark));
+    assert!(app.back());
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert!(app.back());
+
+    app.go(Screen::Shelves);
+    draw(&mut app);
+    let (x, y) = place_of(&app, |a| matches!(a, Action::Go(Screen::Notes)));
+    tap(&mut app, x, y);
+    assert_eq!(app.typing(), None, "the keyboard waits until it is asked for");
+    let (x, y) = place_of(&app, |a| matches!(a, Action::OpenMark { .. }));
+    tap(&mut app, x, y);
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert!(app.back());
+    assert_eq!(app.screen(), &Screen::Notes);
+}

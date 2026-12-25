@@ -239,6 +239,43 @@ impl PageDisplayList {
         None
     }
 
+    /// The character nearest to a point, for a passage that is marked by dragging past the
+    /// ends of lines. `None` only if there is no text on the page.
+    pub fn nearest_char(&self, x: f32, y: f32, measurer: &dyn TextMeasurer) -> Option<usize> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let outside = |v: f32, from: f32, length: f32| (from - v).max(v - from - length).max(0.0);
+        let mut nearest: Option<((f32, f32), Rect)> = None;
+        for item in &self.items {
+            let DisplayItem::TextRun {
+                x: rx,
+                y: ry,
+                width,
+                height,
+                text,
+                char_offset_start,
+                char_offset_end,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            if *char_offset_end <= *char_offset_start || text.is_empty() {
+                continue;
+            }
+            // The line comes first, then the place in it.
+            let distance = (outside(y, *ry, *height), outside(x, *rx, *width));
+            if nearest.as_ref().is_none_or(|(known, _)| distance < *known) {
+                nearest = Some((distance, Rect { x: *rx, y: *ry, width: *width, height: *height }));
+            }
+        }
+        let (_, r) = nearest?;
+        let x = x.clamp(r.x, r.x + r.width);
+        let y = y.clamp(r.y, r.y + r.height);
+        self.hit_test(x, y, measurer).map(|hit| hit.char_offset)
+    }
+
     /// Glyphs to draw for the text on this page, in the order of [`Self::items`].
     ///
     /// Empty if `measurer` has no fonts. It must be the one the page was laid out with.

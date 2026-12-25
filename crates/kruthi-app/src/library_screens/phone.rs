@@ -79,8 +79,11 @@ impl App {
             }
             y += area.h;
         }
-        let places =
-            [("Add", Action::Request(Request::PickFiles)), ("All books", Action::Go(Screen::All))];
+        let places = [
+            ("Add", Action::Request(Request::PickFiles)),
+            ("Notes", Action::Go(Screen::Notes)),
+            ("All books", Action::Go(Screen::All)),
+        ];
         let top = self.down(50.0) - at;
         self.top_row(Some(("Kruthi", ink, Action::Nothing)), &places, top);
         if let Some(notice) = self.notice.clone() {

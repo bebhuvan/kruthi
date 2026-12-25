@@ -2,9 +2,9 @@
 //!
 //! `cargo run --release --example screens -- LIBRARY OUT.png [WxH@SCALE] STEP...`
 //!
-//! Steps: `add=PATH`, `click=X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
+//! Steps: `add=PATH`, `click=X,Y`, `drag=X,Y:X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
 //! the background, `sleep=MILLISECONDS`, `wheel=DX,DY`, and `shot=NAME.png`. For a phone:
-//! `insets=TOP,BOTTOM`, `tap=X,Y`, `drag=X,Y>X,Y` and `lift=X,Y`.
+//! `insets=TOP,BOTTOM`, `tap=X,Y`, `pull=X,Y>X,Y`, `lift=X,Y`, `hold=X,Y` and `keyboard=HEIGHT`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,6 +61,13 @@ fn main() {
                 app.input(Input::Press);
                 app.input(Input::Release);
             }
+            "drag" => {
+                let (from, to) = value.split_once(':').expect("two places");
+                app.input(Input::Move(at(from).0, at(from).1));
+                app.input(Input::Press);
+                app.input(Input::Move(at(to).0, at(to).1));
+                app.input(Input::Release);
+            }
             "wheel" => {
                 let (dx, dy) = pair(value);
                 app.input(Input::Wheel { dx, dy, is_smooth: false });
@@ -69,13 +76,17 @@ fn main() {
                 let (top, bottom) = pair(value);
                 app.set_insets(Insets { top, bottom, keyboard: 0.0 });
             }
+            "keyboard" => {
+                let keyboard = value.parse().unwrap();
+                app.set_insets(Insets { top: 24.0, bottom: 24.0, keyboard });
+            }
             "tap" => {
                 let (x, y) = at(value);
                 app.touch(Touch::Down, x, y, 0.0);
                 app.touch(Touch::Up, x, y, 0.05);
             }
             // The finger stays down.
-            "drag" => {
+            "pull" => {
                 let (from, to) = value.split_once('>').expect("two places");
                 let ((x, y), (to_x, to_y)) = (at(from), at(to));
                 app.touch(Touch::Down, x, y, 0.0);
@@ -84,6 +95,13 @@ fn main() {
                     let (x, y) = (x + (to_x - x) * part, y + (to_y - y) * part);
                     app.touch(Touch::Move, x, y, part * 0.2);
                 }
+            }
+            "hold" => {
+                let (x, y) = at(value);
+                app.touch(Touch::Down, x, y, 0.0);
+                std::thread::sleep(Duration::from_millis(450));
+                app.tick();
+                app.touch(Touch::Up, x, y, 0.45);
             }
             "lift" => {
                 let (x, y) = at(value);

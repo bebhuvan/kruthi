@@ -15,6 +15,18 @@ const BUTTONS: f32 = 46.0;
 /// Height of the panel for type and paper, and of the papers in it.
 const PANEL: f32 = 408.0;
 const PAPERS: f32 = 146.0;
+/// Fingers are less exact than a mouse, and links and marks in books can be small.
+pub(super) const NEAR: [(f32, f32); 9] = [
+    (0.0, 0.0),
+    (0.0, -10.0),
+    (0.0, 10.0),
+    (-10.0, 0.0),
+    (10.0, 0.0),
+    (-12.0, -12.0),
+    (12.0, -12.0),
+    (-12.0, 12.0),
+    (12.0, 12.0),
+];
 
 /// Type size in Garamond, and the distance from one line to the next.
 fn measures(size: Size) -> (f32, f32) {
@@ -27,12 +39,11 @@ fn measures(size: Size) -> (f32, f32) {
 
 impl App {
     pub(super) fn phone_sheet(&self) -> Sheet {
-        let (w, insets) = (self.cv.width, self.phone.insets);
+        let w = self.cv.width;
         let (size, leading) = measures(self.settings.size);
         let width = (w - 2.0 * SIDE).clamp(120.0, size * 25.5).floor();
-        // Clear of the buttons, which come and go.
-        let top = insets.top + BUTTONS + 2.0;
-        let foot = self.foot() - 8.0;
+        let top = self.page_top();
+        let foot = self.number_top() - 8.0;
         let lines = ((foot - top) / leading).floor().max(4.0);
         let size = size * self.settings.face.scale();
         let viewport = Viewport {
@@ -54,11 +65,16 @@ impl App {
         };
         let key = format!("phone/{width}/{lines}/{:?}/{:?}", self.settings.size, self.settings.face);
         let x = [((w - width) * 0.5).round(); 2];
-        Sheet { is_double: false, top, x, width, leading, viewport, style, key }
+        Sheet { is_double: false, top: top - self.phone.raised, x, width, leading, viewport, style, key }
+    }
+
+    /// Top of the text, clear of the buttons, which come and go.
+    pub(super) fn page_top(&self) -> f32 {
+        self.phone.insets.top + BUTTONS + 2.0
     }
 
     /// Top of the page number.
-    fn foot(&self) -> f32 {
+    fn number_top(&self) -> f32 {
         self.cv.height - (self.phone.insets.bottom + 34.0).max(56.0)
     }
 
@@ -68,6 +84,9 @@ impl App {
 
     /// Put away a panel or a note. Returns whether there was one.
     pub(crate) fn close_what_covers_the_page(&mut self) -> bool {
+        if self.close_marks() {
+            return true;
+        }
         let Some(reader) = &mut self.reader else { return false };
         reader.panel.take().is_some() || reader.note.take().is_some()
     }
@@ -75,22 +94,11 @@ impl App {
     // ── Touch ────────────────────────────────────────────────────────────────
 
     pub(crate) fn tap_page(&mut self, x: f32, y: f32) {
-        if self.close_what_covers_the_page() {
+        self.notice = None;
+        if self.tap_mark(x, y) || self.close_what_covers_the_page() {
             return;
         }
         if !self.phone.has_buttons || y > self.phone.insets.top + BUTTONS {
-            // Fingers are less exact than a mouse, and links in books are small.
-            const NEAR: [(f32, f32); 9] = [
-                (0.0, 0.0),
-                (0.0, -10.0),
-                (0.0, 10.0),
-                (-10.0, 0.0),
-                (10.0, 0.0),
-                (-12.0, -12.0),
-                (12.0, -12.0),
-                (-12.0, 12.0),
-                (12.0, 12.0),
-            ];
             for (dx, dy) in NEAR {
                 if self.link_at(x + dx, y + dy).is_some() {
                     return self.press_page(x + dx, y + dy);
@@ -118,6 +126,7 @@ impl App {
     pub(crate) fn pull_page(&mut self, by: f32) {
         self.phone.has_buttons = false;
         self.phone.settling = None;
+        self.close_marks();
         if let Some(reader) = &mut self.reader {
             reader.note = None;
         }
@@ -160,6 +169,7 @@ impl App {
             return self.go(Screen::Shelves);
         }
         self.move_page();
+        let covered = self.raise_page();
         let sheet = self.sheet();
         self.engine.set_reader_style(sheet.style.clone());
         let Some(reader) = &mut self.reader else { return };
@@ -178,7 +188,16 @@ impl App {
             return self.draw_phone_contents(pages.as_deref());
         }
         let (w, h, shift) = (self.cv.width, self.cv.height, self.phone.shift.round());
+        // Only whole lines are shown above what covers the page, and none behind the buttons.
+        if let Some(covered) = covered {
+            let top = self.page_top();
+            let lines = ((covered - 4.0 - top) / sheet.leading).floor().max(1.0);
+            self.cv.push_clip(Rect::new(0.0, top, w, lines * sheet.leading));
+        }
         self.draw_phone_leaf(at, shift, &sheet, pages.as_deref());
+        if covered.is_some() {
+            self.cv.pop_clip();
+        }
         if shift != 0.0 {
             if let Some(leaf) = self.beside(shift, &sheet) {
                 let from = if shift < 0.0 { shift + w } else { shift - w };
@@ -191,10 +210,11 @@ impl App {
         if panel == Some(Panel::Type) {
             self.draw_phone_type();
         } else {
-            self.draw_note(&sheet);
+            self.draw_footnote(&sheet);
             if self.phone.has_buttons {
                 self.draw_phone_buttons();
             }
+            self.draw_phone_marks();
         }
     }
 
@@ -229,6 +249,7 @@ impl App {
         };
         let moved = Sheet { x: sheet.x.map(|x| x + shift), ..sheet.clone() };
         self.draw_leaf(leaf, 0, &moved, None);
+        self.draw_stars((chapter, page), &moved);
         let Some(pages) = pages else { return };
         let before: u32 = pages.iter().take(chapter as usize).sum();
         let mut words = (before + page + 1).to_string();
@@ -237,7 +258,7 @@ impl App {
         }
         let t = Type::size(17.0);
         let x = shift + (w - self.text_width(&words, t)) * 0.5;
-        self.cv.text_in(x, self.foot(), 26.0, &words, t, palette.quiet);
+        self.cv.text_in(x, self.number_top(), 26.0, &words, t, palette.quiet);
     }
 
     fn draw_phone_buttons(&mut self) {
@@ -258,6 +279,16 @@ impl App {
             x -= self.text_width(words, T19);
             self.button(place(x), words, T19, palette.ink, Action::Panel(panel));
             x -= 24.0;
+        }
+        let place = place(x - self.text_width("Notes", T19));
+        // On a small phone it gives way to the way back.
+        if can_go_back && place.0 < SIDE + 130.0 {
+            return;
+        }
+        if self.settings.hides_notes {
+            self.button(place, "Notes", T19, palette.ink, Action::ToggleNotes);
+        } else {
+            self.link(place, "Notes", T19, palette.ink, Action::ToggleNotes);
         }
     }
 

@@ -5,6 +5,7 @@
 //! `reader/phone.rs`.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use super::{Action, App, Field, FieldId, Input, Screen, ScrollId, Zone};
 use crate::settings::Paper;
@@ -13,6 +14,8 @@ use crate::settings::Paper;
 const PHONE: f32 = 600.0;
 /// How far a finger moves before it is no longer a tap.
 const SLOP: f32 = 8.0;
+/// How long a finger rests on a word before it marks it.
+const HOLD: Duration = Duration::from_millis(400);
 /// How quickly a list that was thrown slows down.
 const FRICTION: f32 = 3.2;
 /// Speeds in logical pixels a second.
@@ -44,6 +47,8 @@ enum Gesture {
     Caught,
     Scroll { id: ScrollId, is_sideways: bool, from: f32 },
     Page,
+    /// It rested on a word, and marks from there on.
+    Marking,
     /// Nothing here can be moved that way.
     Lost,
 }
@@ -55,6 +60,8 @@ struct Finger {
     at: f32,
     speed: (f32, f32),
     gesture: Gesture,
+    /// Since when it rests on words of a book.
+    held_since: Option<Instant>,
 }
 
 /// What only a phone needs to remember.
@@ -74,6 +81,19 @@ pub(crate) struct Phone {
     from_all: bool,
     /// Height of what scrolls, as it was last drawn.
     pub below: f32,
+    /// How far the page has moved up, to keep a marked passage in sight above what covers it.
+    pub raised: f32,
+    /// A finger has just begun to mark words, which can be felt.
+    has_caught_word: bool,
+    /// Where the caret was put by touch, in UTF-16 units.
+    caret: Option<usize>,
+}
+
+impl Phone {
+    pub(super) fn hold_at(&self) -> Option<Instant> {
+        let finger = self.finger.as_ref().filter(|f| f.gesture == Gesture::Open)?;
+        finger.held_since.map(|at| at + HOLD)
+    }
 }
 
 impl App {
@@ -115,6 +135,7 @@ impl App {
             Screen::Shelves | Screen::Shelf(_) => self.draw_phone_shelves(),
             Screen::Book(id) => self.draw_phone_book(&id),
             Screen::All => self.draw_phone_all(),
+            Screen::Notes => self.draw_phone_notebook(),
             Screen::Add => self.draw_phone_add(),
             Screen::Arrivals => self.draw_phone_arrivals(),
             Screen::Edit(id) => self.draw_phone_edit(&id),
@@ -139,6 +160,8 @@ impl App {
             FieldId::ShelfName => "shelf",
             FieldId::Title => "title",
             FieldId::Author => "author",
+            FieldId::Note => "note",
+            FieldId::FindNotes => "find notes",
         };
         Some((name, self.field_text(id)))
     }
@@ -160,6 +183,16 @@ impl App {
         if self.fields.insert(id, field.clone()).is_none_or(|old| old.text != field.text) {
             self.field_changed(id);
         }
+    }
+
+    /// Where the system's keyboard should put its caret, once after it was moved by touch.
+    pub fn take_caret(&mut self) -> Option<usize> {
+        self.phone.caret.take()
+    }
+
+    /// Whether a finger has just begun to mark words. True once.
+    pub fn take_caught_word(&mut self) -> bool {
+        std::mem::take(&mut self.phone.has_caught_word)
     }
 
     /// The keyboard's own button was pressed.
@@ -196,6 +229,7 @@ impl App {
                 if !self.close_what_covers_the_page() {
                     self.phone.has_buttons = false;
                     self.close_reader();
+                    self.field = None;
                 }
             }
             Screen::Book(_) if self.phone.from_all => {
@@ -232,7 +266,14 @@ impl App {
                 self.settle_page();
                 let gesture = if was_moving { Gesture::Caught } else { Gesture::Open };
                 let start = (x, y);
-                self.phone.finger = Some(Finger { start, last: start, at, speed: (0.0, 0.0), gesture });
+                let speed = (0.0, 0.0);
+                let is_on_page = self.is_phone()
+                    && self.screen == Screen::Reading
+                    && !self.has_panel()
+                    && !self.is_writing()
+                    && self.zone_at(x, y).is_none();
+                let held_since = is_on_page.then(Instant::now);
+                self.phone.finger = Some(Finger { start, last: start, at, speed, gesture, held_since });
             }
             Touch::Move => self.drag(x, y, at),
             Touch::Up => {
@@ -240,11 +281,34 @@ impl App {
                 self.let_go(at);
             }
             Touch::Cancel => {
-                if let Some(Finger { gesture: Gesture::Page, .. }) = self.phone.finger.take() {
-                    self.phone.settling = Some(0);
+                match self.phone.finger.take().map(|f| f.gesture) {
+                    Some(Gesture::Page) => self.phone.settling = Some(0),
+                    Some(Gesture::Marking) => {
+                        self.end_drag();
+                    }
+                    _ => {}
                 }
             }
         }
+    }
+
+    /// Mark the word under a finger that has rested on it. Returns whether it did.
+    pub(super) fn hold(&mut self, now: Instant) -> bool {
+        if self.phone.hold_at().is_none_or(|at| at > now) {
+            return false;
+        }
+        let Some(mut finger) = self.phone.finger.take() else { return false };
+        finger.held_since = None;
+        let (x, y) = finger.start;
+        // Between two words, the nearest one is meant.
+        let is_word = [0.0, -7.0, 7.0, -14.0, 14.0].iter().any(|dx| self.choose_word(x + dx, y));
+        if is_word {
+            finger.gesture = Gesture::Marking;
+            self.phone.has_buttons = false;
+            self.phone.has_caught_word = true;
+        }
+        self.phone.finger = Some(finger);
+        is_word
     }
 
     fn drag(&mut self, x: f32, y: f32, at: f32) {
@@ -274,6 +338,7 @@ impl App {
                 scroll.target = scroll.at;
             }
             Gesture::Page => self.pull_page(x - finger.start.0),
+            Gesture::Marking => self.drag_to(x, y),
             _ => {}
         }
         self.phone.finger = Some(finger);
@@ -286,13 +351,14 @@ impl App {
         // The page around a row moves too, when it cannot move the way the finger does.
         let found = under.clone().find(|(_, _, s)| *s == is_sideways);
         if let Some((_, id, is_sideways)) = found.cloned() {
-            if self.screen == Screen::All {
+            if matches!(self.screen, Screen::All | Screen::Notes) {
                 self.field = None; // Makes room by putting the keyboard away.
             }
             let from = self.scrolls.get(&id).map_or(0.0, |s| s.at);
             return Gesture::Scroll { id, is_sideways, from };
         }
-        if self.screen == Screen::Reading && is_sideways && !self.has_panel() {
+        if self.screen == Screen::Reading && is_sideways && !self.has_panel() && !self.is_writing()
+        {
             return Gesture::Page;
         }
         Gesture::Lost
@@ -313,6 +379,9 @@ impl App {
                 }
             }
             Gesture::Page => self.let_go_of_page(vx),
+            Gesture::Marking => {
+                self.end_drag();
+            }
             Gesture::Caught | Gesture::Lost => {}
         }
     }
@@ -322,7 +391,7 @@ impl App {
         if self.is_phone() && self.screen == Screen::Reading && !is_on_zone {
             return self.tap_page(x, y);
         }
-        let before = self.screen.clone();
+        let (before, field) = (self.screen.clone(), self.field);
         self.input(Input::Move(x, y));
         self.input(Input::Press);
         self.input(Input::Release);
@@ -331,11 +400,15 @@ impl App {
         if self.is_phone() || self.screen != Screen::Reading {
             self.input(Input::Leave);
         }
+        if let Some(id) = self.field.filter(|_| self.field == field) {
+            let field = &self.fields[&id];
+            self.phone.caret = Some(field.text[..field.caret].encode_utf16().count());
+        }
         if self.screen != before {
             match self.screen {
                 Screen::Book(_) => self.phone.from_all = before == Screen::All,
                 // The list comes first, and the keyboard when it is asked for.
-                Screen::All => self.field = None,
+                Screen::All | Screen::Notes => self.field = None,
                 Screen::Reading => self.phone.has_buttons = false,
                 _ => {}
             }

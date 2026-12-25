@@ -59,6 +59,7 @@ class Phone:
         self.count += 1
         data = adb("exec-out", "screencap", "-p", binary=True)
         (self.pictures / f"{self.count:02}-{name}.png").write_bytes(data)
+        print(f"{name}: {len(data) // 1024} KB", flush=True)
         if not adb("shell", "pidof", PACKAGE, check=False).strip():
             print(adb("logcat", "-d", "-t", "300", "*:W"))
             raise SystemExit(f"Kruthi is no longer running at: {name}")
@@ -139,6 +140,18 @@ def main():
     phone.swipe(330, 500, 60, 500)
     phone.picture("second-page")
     phone.tap(phone.width - 30, 500)
+
+    # Mark a word by resting on it, and write a note.
+    phone.swipe(phone.width / 2, 300, phone.width / 2, 300, 900)
+    phone.picture("a-marked-word")
+    phone.tap(45, -55)
+    adb("shell", "input", "text", "Read%sthis%sagain")
+    time.sleep(1)
+    phone.picture("writing-a-note")
+    adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    time.sleep(1.5)
+    phone.picture("a-note-in-the-margin")
+
     phone.tap(phone.width / 2, 450)
     phone.picture("reading-with-buttons")
     phone.tap(-45, down(72))
@@ -160,6 +173,10 @@ def main():
     adb("shell", "input", "text", "moby")
     time.sleep(1.5)
     phone.picture("finding-a-book")
+    phone.back()
+    phone.back()
+    phone.tap(-80, down(72))
+    phone.picture("all-notes")
 
     log = adb("logcat", "-d", "*:E")
     (pictures / "errors.txt").write_text(log)

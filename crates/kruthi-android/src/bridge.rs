@@ -253,13 +253,16 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_tick<'a>(
     handle: jlong,
 ) -> jint {
     with(env, handle, |_, phone| {
-        phone.app.tick();
+        let has_changed = phone.app.tick();
         if !phone.app.is_importing() {
             for file in phone.incoming.drain(..) {
                 let _ = std::fs::remove_file(&file);
                 // Each came in a folder of its own.
                 let _ = file.parent().map(std::fs::remove_dir);
             }
+        }
+        if has_changed {
+            return Ok(0); // The next call comes after the app was drawn again.
         }
         let wait = phone.app.wake_at().map(|at| at.saturating_duration_since(Instant::now()));
         Ok(wait.map_or(-1, |w| jint::try_from(w.as_millis() + 1).unwrap_or(jint::MAX)))
@@ -276,7 +279,8 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
 ) -> JString<'a> {
     with(env, handle, |env, phone| {
         let app = &mut phone.app;
-        let requests: Vec<_> = std::mem::take(&mut app.requests)
+        let asked = std::mem::take(&mut app.requests);
+        let requests: Vec<_> = asked
             .into_iter()
             .filter_map(|request| match request {
                 Request::PickFiles | Request::PickFolder => Some(json!({"kind": "files"})),
@@ -284,8 +288,16 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
                 Request::OpenAddress(address) => {
                     Some(json!({"kind": "address", "address": address}))
                 }
+                Request::Copy(text) => Some(json!({"kind": "copy", "text": text})),
+                Request::SaveText { name, text } => {
+                    Some(json!({"kind": "save", "name": name, "text": text}))
+                }
+                // The system's own keyboard pastes.
+                Request::Paste => None,
                 Request::ToggleFullScreen | Request::Quit => None,
             })
+            .chain(app.take_caught_word().then(|| json!({"kind": "caught"})))
+            .chain(app.take_caret().map(|at| json!({"kind": "caret", "at": at})))
             .collect();
         let has_requests = !requests.is_empty();
         let news = json!({

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -11,9 +12,12 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -33,6 +37,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -41,7 +48,11 @@ import java.util.Objects;
 public final class MainActivity extends Activity implements Engine.Listener {
     private static final int PICK_BOOKS = 1;
     private static final int PICK_PICTURE = 2;
+    private static final int SAVE_TEXT = 3;
     private static final String KEY_BOOK = "book";
+
+    /** Waits for the person to choose a file, also while the activity is replaced by another. */
+    private static String textToSave;
 
     private Engine engine;
     private SurfaceView screen;
@@ -244,9 +255,44 @@ public final class MainActivity extends Activity implements Engine.Listener {
             case "address":
                 open(request.getString("address"));
                 break;
+            case "copy":
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                clipboard.setPrimaryClip(ClipData.newPlainText(null, request.getString("text")));
+                break;
+            case "save":
+                textToSave = request.getString("text");
+                Intent file = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/markdown")
+                        .putExtra(Intent.EXTRA_TITLE, request.getString("name"));
+                start(file, SAVE_TEXT);
+                break;
+            case "caught":
+                screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                break;
+            case "caret":
+                typing.moveCaret(request.getInt("at"));
+                break;
             default:
                 break;
         }
+    }
+
+    /** Write text to a file that the person has chosen, away from the main thread. */
+    private void save(Uri file, String text) {
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            try (OutputStream out = app.getContentResolver().openOutputStream(file, "wt")) {
+                if (out == null) {
+                    throw new IOException("nowhere to write to");
+                }
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException | RuntimeException e) {
+                new Handler(Looper.getMainLooper()).post(() ->
+                        Toast.makeText(app, R.string.not_saved, Toast.LENGTH_LONG).show());
+            }
+        }).start();
     }
 
     private void start(Intent intent, int code) {
@@ -297,6 +343,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
             Incoming.addBooks(this, files);
         } else if (code == PICK_PICTURE && !files.isEmpty() && pictureFor != null) {
             Incoming.addCover(this, pictureFor, files.get(0));
+        } else if (code == SAVE_TEXT && !files.isEmpty() && textToSave != null) {
+            save(files.get(0), textToSave);
+            textToSave = null;
         }
     }
 
@@ -452,8 +501,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
         void start(String field, String text) {
             isStarting = true;
             int kind = InputType.TYPE_CLASS_TEXT;
-            if (field.equals("find")) {
+            if (field.startsWith("find")) {
                 kind |= InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            } else if (field.equals("note")) {
+                kind |= InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                        | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
             } else {
                 kind |= InputType.TYPE_TEXT_FLAG_CAP_WORDS;
             }
@@ -462,6 +514,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
             setSelection(getText().length());
             isStarting = false;
             requestFocus();
+        }
+
+        void moveCaret(int at) {
+            setSelection(Math.min(at, getText().length()));
         }
 
         @Override

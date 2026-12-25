@@ -40,15 +40,19 @@ Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux (or 
 | :--- | :--- |
 | Right, Space, Page Down / Left, Page Up | Turn the page |
 | T / C | Type and paper / Contents |
+| N | Show or hide your notes beside the page |
+| Ctrl+C / Ctrl+V | Copy the chosen passage / Paste into a note |
 | Backspace | Back to where a link was followed |
 | Escape | Close what is open, then the book |
 | Ctrl+O | Add books |
 | F11 | Full screen |
 | Any letter in the library | Find a book |
 
+Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Notes in the library lists every mark from every book, and saves them as a text file.
+
 To look at the screens without a window, see `crates/kruthi-app/examples/screens.rs`.
 
-Not built yet: highlights and notes in the app, support for screen readers, and dropping files on the window under Wayland.
+Not built yet: support for screen readers, and dropping files on the window under Wayland.
 
 ## Build & Test
 
