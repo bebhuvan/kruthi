@@ -1,4 +1,4 @@
-# Vellum — Architecture & Engineering Specification
+# Kruthi — Architecture & Engineering Specification
 
 > **Ethos:** Extremely lean. Zero bloat, zero WebView shells, zero gimmicks. Pure performance and maintainable Rust muscle.
 
@@ -7,9 +7,9 @@
 ## 1. Strategic Decisions
 
 1. **No WebView / No Browser Shells:** No Electron, no Tauri, no Capacitor. Books do not need a full web browser—they need world-class typesetting, deterministic pagination, low memory usage, and instant search.
-2. **Shared Rust Core (`libvellum`) + Native Frontends:**
+2. **Shared Rust Core (`libkruthi`) + Native Frontends:**
    - The entire engine (EPUB parsing, CSS cascade, Knuth-Plass typesetting, pagination, full-text search, highlights/notes, local-first sync, and AI) lives in a platform-independent Rust workspace.
-   - Frontends (Linux GTK4 / Windows WinUI / macOS & iOS SwiftUI / Android Jetpack Compose / Web WASM+Canvas, or a pure Rust GPU UI) consume `vellum-core` via FFI (UniFFI / C ABI / WASM).
+   - Frontends (Linux GTK4 / Windows WinUI / macOS & iOS SwiftUI / Android Jetpack Compose / Web WASM+Canvas, or a pure Rust GPU UI) consume `kruthi-core` via FFI (UniFFI / C ABI / WASM).
 3. **EPUB First, Format-Agnostic Boundaries:**
    - v1 solves reflowable **EPUB 2 & EPUB 3** to perfection.
    - Core traits (`BookSource`, `Locator`, `HighlightAnchor`, `SearchDocument`) are format-agnostic so a separate PDF engine (e.g., PDFium/MuPDF) can be added in v2 without rewriting storage, sync, search, or AI.
@@ -18,7 +18,7 @@
 
 ## 2. Hard Performance Budgets
 
-Every milestone is verified against a generated stress-test EPUB (100 chapters, 4,100 pages / 1,002,043 words) via `./target/release/vellum-cli bench --chapters 100 --words-per-chapter 10000 --strict --json` built with the release profile (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`):
+Every milestone is verified against a generated stress-test EPUB (100 chapters, 4,100 pages / 1,002,043 words) via `./target/release/kruthi-cli bench --chapters 100 --words-per-chapter 10000 --strict --json` built with the release profile (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`):
 
 | Metric | Target | Measured (Release Median) |
 | :--- | :--- | :--- |
@@ -35,27 +35,27 @@ Every milestone is verified against a generated stress-test EPUB (100 chapters, 
 Keep the workspace minimal—6 focused crates with strict one-way dependencies and zero circular coupling:
 
 ```text
-vellum/
+kruthi/
 ├── Cargo.toml
 ├── README.md
 ├── docs/
 │   └── ARCHITECTURE.md
 └── crates/
-    ├── vellum-epub/      # EPUB 2 & 3 container, OPF, TOC, HTML5 -> clean Document IR, CSS cascade
-    ├── vellum-layout/    # Knuth-Plass line breaking, pagination, display lists, canonical locators
-    ├── vellum-store/     # SQLite + FTS5 full-text search, library, highlights, notes, sync op-log
-    ├── vellum-ai/        # Multi-provider BYOK/local AI, dynamic model IDs, spoiler-free context
-    ├── vellum-core/      # Unified engine facade (FFI / UniFFI / WASM ready)
-    └── vellum-cli/       # CLI inspector, stress-EPUB generator, and microsecond benchmark suite
+    ├── kruthi-epub/      # EPUB 2 & 3 container, OPF, TOC, HTML5 -> clean Document IR, CSS cascade
+    ├── kruthi-layout/    # Knuth-Plass line breaking, pagination, display lists, canonical locators
+    ├── kruthi-store/     # SQLite + FTS5 full-text search, library, highlights, notes, sync op-log
+    ├── kruthi-ai/        # Multi-provider BYOK/local AI, dynamic model IDs, spoiler-free context
+    ├── kruthi-core/      # Unified engine facade (FFI / UniFFI / WASM ready)
+    └── kruthi-cli/       # CLI inspector, stress-EPUB generator, and microsecond benchmark suite
 ```
 
 ### Dependency Graph
 
 ```text
-vellum-cli ──▶ vellum-core ──┬──▶ vellum-epub
-                             ├──▶ vellum-layout ──▶ vellum-epub (IR types)
-                             ├──▶ vellum-store
-                             └──▶ vellum-ai
+kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
+                             ├──▶ kruthi-layout ──▶ kruthi-epub (IR types)
+                             ├──▶ kruthi-store
+                             └──▶ kruthi-ai
 ```
 
 ---
@@ -74,55 +74,55 @@ vellum-cli ──▶ vellum-core ──┬──▶ vellum-epub
 - **CLI:** Hand-rolled `std::env::args()` parser + `serde_json` (no `clap`, no `anyhow`, no `tempfile`)
 
 ### What We Build & Maintain Ourselves (Core IP)
-1. **Clean Book Document IR (`vellum-epub`):**
+1. **Clean Book Document IR (`kruthi-epub`):**
    - Strips web-app noise while preserving semantic book structure: headings, paragraphs, inline spans (bold/italic/code/superscript/links), blockquotes, lists, tables, images, footnotes/asides, and chapter breaks.
    - Book-specific CSS cascade that cleanly merges publisher styles with user overrides (font family, size, line height, margins, themes).
-2. **Knuth-Plass Typesetting & Pagination Engine (`vellum-layout`):**
+2. **Knuth-Plass Typesetting & Pagination Engine (`kruthi-layout`):**
    - Optimal paragraph line breaking (Knuth-Plass dynamic programming with configurable glue/penalty/demerits and greedy fallback for pathological lines).
    - Widow/orphan control, `keep-with-next` for headings, clean page breaks, and deterministic page numbering across a viewport `(width, height, font_metrics)`.
    - Outputs a renderer-agnostic **Page Display List** (positioned text runs, rules, images, hit-testable character spans) so any native frontend (Metal, Vulkan, Direct2D, Skia, Vello, Canvas) can render at 120fps.
    - **Resilient Locators & Highlight Anchoring:** Byte/char offsets + chapter index + EPUB CFI string + text-quote context (`prefix`, `exact`, `suffix`) with 4-tier fallback resolution (`ExactOffset` -> `Cfi` -> `TextQuote` -> `Fuzzy`) so highlights never break on reflow or font-size changes.
-3. **Local-First Store & Sync Op-Log (`vellum-store`):**
+3. **Local-First Store & Sync Op-Log (`kruthi-store`):**
    - SQLite schema for `books`, `chapter_chunks`, `chapters_fts` (external-content FTS5 virtual table with BM25 ranking & snippet extraction), `reading_progress`, `highlights`, `notes`, and `sync_ops` (append-only, HLC-ordered operations with LWW + tombstone non-resurrection and deferred replay).
-4. **Book-Native, Future-Proof AI (`vellum-ai`):**
+4. **Book-Native, Future-Proof AI (`kruthi-ai`):**
    - Unified `AiProvider` trait supporting: **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, and **any OpenAI-compatible local/custom endpoint** (Ollama with `/api/tags` fallback, LM Studio, vLLM).
    - **Zero-hardcoded model lock-in:** Dynamic `/models` catalog fetching + free-text arbitrary model IDs so new models work immediately without app updates.
    - **Spoiler-Free Context Builder:** `SpoilerPolicy::StrictUpTo(ReadingPosition)` fails closed by default, strictly bounding chapter text, FTS5 search hits, and user highlights to `<= current_reading_locator` unless `AllowFullBook` is explicitly opted in.
-5. **Unified FFI-Ready Facade (`vellum-core`):**
-   - `Send` `VellumEngine` with flat owned `VellumError`, fixed-width `u32`/`u64`/`i64`/`f32`/`f64` DTOs (zero `usize` on FFI boundaries), a bounded `1..=6` chapter display-list LRU cache (default `5`), and streaming one-chapter-at-a-time FTS5 indexing.
+5. **Unified FFI-Ready Facade (`kruthi-core`):**
+   - `Send` `KruthiEngine` with flat owned `KruthiError`, fixed-width `u32`/`u64`/`i64`/`f32`/`f64` DTOs (zero `usize` on FFI boundaries), a bounded `1..=6` chapter display-list LRU cache (default `5`), and streaming one-chapter-at-a-time FTS5 indexing.
 
 ---
 
 ## 5. Backend Build Milestones (Complete)
 
-1. **M1 — Workspace & `vellum-epub` (Complete):**
+1. **M1 — Workspace & `kruthi-epub` (Complete):**
    - Cargo workspace setup with release optimization (`lto = "thin"`, `codegen-units = 1`).
    - Full EPUB 2 & 3 reader: `META-INF/container.xml`, OPF metadata/manifest/spine, NCX & EPUB3 Nav TOC, resource lookup, HTML5 `ArenaSink` -> `ChapterDocument` IR, book CSS cascade.
    - Synthetic EPUB generator (`generate_sample_epub`, `generate_stress_epub`, `write_stress_epub`).
-2. **M2 — `vellum-layout` (Complete):**
+2. **M2 — `kruthi-layout` (Complete):**
    - Pluggable `TextMeasurer` trait (`ProportionalMeasurer` and `MonospaceMeasurer` for headless layout & tests, ready for HarfBuzz/Parley shaping in native shells).
    - Knuth-Plass optimal line-breaking algorithm + pagination engine (widow/orphan control, heading `keep-with-next`).
    - Renderer-agnostic Display List + hit-testing + 4-tier resilient `Locator` / `HighlightAnchor` resolution.
-3. **M3 — `vellum-store` (Complete):**
+3. **M3 — `kruthi-store` (Complete):**
    - SQLite + chunked FTS5 library, streaming chapter indexing (`index_book_chapters_iter`), sub-millisecond full-text search with snippets, reading state, highlights/notes CRUD, and append-only HLC sync op-log export/merge.
-4. **M4 — `vellum-ai` (Complete):**
+4. **M4 — `kruthi-ai` (Complete):**
    - Provider-agnostic streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic model listing + custom model IDs, SSE streaming with early cancellation, and fail-closed spoiler-free book context assembly.
    - Comprehensive unit & local mock-HTTP tests requiring zero live API keys.
-5. **M5 — `vellum-core` & `vellum-cli` Verification (Complete):**
-   - Unified `VellumEngine` FFI-ready facade integrating all 4 library crates with bounded chapter LRU cache and streaming indexing.
-   - Zero-bloat `vellum-cli` (`inspect`, `paginate`, `search`, `bench`) verifying all 5 hard performance budgets on a generated 100-chapter / 4,100-page / 1M-word stress EPUB.
+5. **M5 — `kruthi-core` & `kruthi-cli` Verification (Complete):**
+   - Unified `KruthiEngine` FFI-ready facade integrating all 4 library crates with bounded chapter LRU cache and streaming indexing.
+   - Zero-bloat `kruthi-cli` (`inspect`, `paginate`, `search`, `bench`) verifying all 5 hard performance budgets on a generated 100-chapter / 4,100-page / 1M-word stress EPUB.
    - Zero warnings under `cargo clippy --workspace --all-targets -- -D warnings`, 100% passing `cargo test --workspace`.
 
 ---
 
-## 6. CLI Reference (`vellum-cli`)
+## 6. CLI Reference (`kruthi-cli`)
 
 | Command | Synopsis |
 | :--- | :--- |
-| `inspect` | `vellum-cli inspect <epub-path> [--json]` |
-| `paginate` | `vellum-cli paginate <epub-path> [--chapter 0] [--width 600] [--height 800] [--font-size 16] [--line-height 1.5] [--margin 40] [--page P] [--json]` |
-| `search` | `vellum-cli search <epub-path> <query> [--db <path>] [--limit 20] [--json]` |
-| `bench` | `vellum-cli bench [--chapters 100] [--words-per-chapter 10000] [--epub <path>] [--db <path>] [--iterations 10] [--strict] [--json]` |
+| `inspect` | `kruthi-cli inspect <epub-path> [--json]` |
+| `paginate` | `kruthi-cli paginate <epub-path> [--chapter 0] [--width 600] [--height 800] [--font-size 16] [--line-height 1.5] [--margin 40] [--page P] [--json]` |
+| `search` | `kruthi-cli search <epub-path> <query> [--db <path>] [--limit 20] [--json]` |
+| `bench` | `kruthi-cli bench [--chapters 100] [--words-per-chapter 10000] [--epub <path>] [--db <path>] [--iterations 10] [--strict] [--json]` |
 
 ### Exit Codes & Stream Hygiene
 - `0`: Success (including `-h`/`--help` and `-V`/`--version`).

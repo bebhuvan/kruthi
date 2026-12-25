@@ -1,4 +1,4 @@
-"""Contract-resilient assertion and JSON extraction helpers for Vellum E2E tests.
+"""Contract-resilient assertion and JSON extraction helpers for Kruthi E2E tests.
 
 Strictly enforces contracted CLI behavior (exit codes 0/1/2/3, zero panics,
 clean JSON stdout, determinism, monotonicity, and the 5 hard performance
@@ -559,7 +559,7 @@ def assert_performance_budgets(
     *,
     enforce_thresholds: bool = True,
 ) -> dict[str, float]:
-    """Validate `vellum-cli bench --json` payload and cross-check named metrics.
+    """Validate `kruthi-cli bench --json` payload and cross-check named metrics.
 
     Supports flat keys (`open_ms`), nested metric objects (`{"open": {"ms": ...}}`),
     and list-of-metrics objects (`{"benchmarks": [{"name": "open", "median_ms": ...}]}`),

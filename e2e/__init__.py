@@ -1,4 +1,4 @@
-"""Vellum opaque-box End-to-End (E2E) test suite.
+"""Kruthi opaque-box End-to-End (E2E) test suite.
 
 Zero external dependencies (Python 3 standard library only).
 Derived strictly from ORIGINAL_REQUEST.md, PROJECT.md, docs/ARCHITECTURE.md,

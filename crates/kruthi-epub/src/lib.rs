@@ -1,0 +1,243 @@
+//! `kruthi-epub`: Ultra-lean, high-performance EPUB 2 & 3 reader, HTML5 -> Document IR,
+//! book CSS cascade, format-agnostic `BookSource` trait, and synthetic/stress EPUB generator.
+
+pub mod container;
+pub mod css;
+pub mod dom;
+pub mod error;
+pub mod html;
+pub mod ir;
+pub mod opf;
+pub mod source;
+pub mod synth;
+pub mod toc;
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Cursor, Read, Seek};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+pub use error::EpubError;
+pub use ir::{
+    Block, BlockKind, BreakBehavior, ChapterDocument, Color, ComputedBlockStyle,
+    ComputedInlineStyle, FontFamily, FontStyle, FontWeight, Inline, ReaderStyle, TextAlign,
+    WhiteSpace,
+};
+pub use opf::{EpubVersion, ManifestItem, Metadata, OpfPackage, PageProgressionDirection, SpineItem};
+pub use source::{BookSource, CoverImage, SearchDocument};
+pub use synth::{
+    generate_sample_epub, generate_stress_epub, write_stress_epub, StressConfig, STRESS_SENTINELS,
+};
+pub use toc::TocEntry;
+
+use crate::container::{parent_dir, resolve_relative_path, EpubContainer};
+use crate::css::{parse_stylesheet, Stylesheet};
+use crate::html::html_to_chapter_document;
+use crate::opf::parse_opf;
+use crate::toc::parse_toc;
+
+/// An opened EPUB 2 or EPUB 3 book with lazy on-demand chapter loading and
+/// per-book cached CSS stylesheets.
+pub struct EpubBook<R: Read + Seek> {
+    container: EpubContainer<R>,
+    opf: OpfPackage,
+    toc: Vec<TocEntry>,
+    /// Lazily populated CSS stylesheet cache (`normalized archive path -> Arc<Stylesheet>`).
+    css_cache: Mutex<HashMap<String, Arc<Stylesheet>>>,
+}
+
+impl EpubBook<File> {
+    /// Open an EPUB file from disk lazily (< 20 ms even on 100-chapter books).
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, EpubError> {
+        let file = File::open(path)?;
+        Self::from_reader(file)
+    }
+}
+
+impl EpubBook<Cursor<Vec<u8>>> {
+    /// Open an EPUB from an in-memory byte buffer lazily.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, EpubError> {
+        Self::from_reader(Cursor::new(bytes))
+    }
+}
+
+impl<R: Read + Seek> EpubBook<R> {
+    /// Open an EPUB from any `Read + Seek` reader.
+    ///
+    /// Only the ZIP central directory, `mimetype`, `META-INF/container.xml`,
+    /// the OPF package, and the TOC (Nav/NCX) are read on open.
+    pub fn from_reader(reader: R) -> Result<Self, EpubError> {
+        let container = EpubContainer::new(reader)?;
+        container.validate_mimetype()?;
+        let opf_path = container.parse_container_xml()?;
+        let opf_xml = container.read_utf8(&opf_path)?;
+        let opf = parse_opf(&opf_path, &opf_xml)?;
+        let toc = parse_toc(&container, &opf)?;
+
+        Ok(Self {
+            container,
+            opf,
+            toc,
+            css_cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Book metadata extracted from OPF.
+    pub fn metadata(&self) -> &Metadata {
+        &self.opf.metadata
+    }
+
+    /// Parsed Table of Contents (EPUB 3 Nav -> EPUB 2 NCX -> spine fallback).
+    pub fn toc(&self) -> &[TocEntry] {
+        &self.toc
+    }
+
+    /// Reading-order spine items.
+    pub fn spine(&self) -> &[SpineItem] {
+        &self.opf.spine
+    }
+
+    /// Full OPF manifest keyed by item ID.
+    pub fn manifest(&self) -> &HashMap<String, ManifestItem> {
+        &self.opf.manifest
+    }
+
+    /// EPUB specification major version.
+    pub fn version(&self) -> EpubVersion {
+        self.opf.version
+    }
+
+    /// Page progression direction from `<spine>`.
+    pub fn page_progression_direction(&self) -> PageProgressionDirection {
+        self.opf.page_progression_direction
+    }
+
+    /// Number of chapters in the spine.
+    pub fn chapter_count(&self) -> usize {
+        self.opf.spine.len()
+    }
+
+    /// Archive-relative href for a spine chapter.
+    pub fn chapter_href(&self, spine_index: usize) -> Option<&str> {
+        self.opf.spine.get(spine_index).map(|s| s.href.as_str())
+    }
+
+    /// Read raw bytes of any resource inside the EPUB archive.
+    pub fn read_resource(&self, path: &str) -> Result<Vec<u8>, EpubError> {
+        self.container.read_bytes(path)
+    }
+
+    /// Read the resolved cover image if present.
+    pub fn cover_image(&self) -> Result<Option<CoverImage>, EpubError> {
+        let Some(ref href) = self.opf.metadata.cover_href else {
+            return Ok(None);
+        };
+        let data = self.container.read_bytes(href)?;
+        let media_type = self
+            .opf
+            .metadata
+            .cover_media_type
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        Ok(Some(CoverImage { media_type, data }))
+    }
+
+    /// Lazily parse and return the style-resolved [`ChapterDocument`] for `spine_index`.
+    pub fn load_chapter(
+        &self,
+        spine_index: usize,
+        reader_style: &ReaderStyle,
+    ) -> Result<ChapterDocument, EpubError> {
+        let len = self.opf.spine.len();
+        let spine_item = self
+            .opf
+            .spine
+            .get(spine_index)
+            .ok_or(EpubError::SpineIndexOutOfBounds {
+                index: spine_index,
+                len,
+            })?;
+
+        let html_text = self.container.read_utf8_lossy(&spine_item.href)?;
+        let chapter_dir = parent_dir(&spine_item.href);
+
+        let mut doc = html_to_chapter_document(
+            spine_index,
+            &spine_item.href,
+            &html_text,
+            reader_style,
+            |rel_href| self.load_cached_stylesheet(chapter_dir, rel_href),
+        );
+
+        if doc.title.is_none() {
+            doc.title = find_toc_title_for_spine(&self.toc, spine_index);
+        }
+
+        Ok(doc)
+    }
+
+    fn load_cached_stylesheet(&self, chapter_dir: &str, rel_href: &str) -> Option<Arc<Stylesheet>> {
+        let norm_path = resolve_relative_path(chapter_dir, rel_href).ok()?;
+
+        if let Ok(cache) = self.css_cache.lock() {
+            if let Some(sheet) = cache.get(&norm_path) {
+                return Some(Arc::clone(sheet));
+            }
+        }
+
+        let css_text = self.container.read_utf8_lossy(&norm_path).ok()?;
+        let parsed = Arc::new(parse_stylesheet(&css_text));
+
+        if let Ok(mut cache) = self.css_cache.lock() {
+            cache.insert(norm_path, Arc::clone(&parsed));
+        }
+        Some(parsed)
+    }
+}
+
+fn find_toc_title_for_spine(entries: &[TocEntry], spine_index: usize) -> Option<String> {
+    for entry in entries {
+        if entry.spine_index == Some(spine_index) && !entry.title.is_empty() {
+            return Some(entry.title.clone());
+        }
+        if let Some(found) = find_toc_title_for_spine(&entry.children, spine_index) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+impl<R: Read + Seek + Send> BookSource for EpubBook<R> {
+    fn metadata(&self) -> &Metadata {
+        EpubBook::metadata(self)
+    }
+
+    fn toc(&self) -> &[TocEntry] {
+        EpubBook::toc(self)
+    }
+
+    fn chapter_count(&self) -> usize {
+        EpubBook::chapter_count(self)
+    }
+
+    fn chapter_href(&self, spine_index: usize) -> Option<&str> {
+        EpubBook::chapter_href(self, spine_index)
+    }
+
+    fn load_chapter(
+        &self,
+        spine_index: usize,
+        reader_style: &ReaderStyle,
+    ) -> Result<ChapterDocument, EpubError> {
+        EpubBook::load_chapter(self, spine_index, reader_style)
+    }
+
+    fn read_resource(&self, path: &str) -> Result<Vec<u8>, EpubError> {
+        EpubBook::read_resource(self, path)
+    }
+
+    fn cover_image(&self) -> Result<Option<CoverImage>, EpubError> {
+        EpubBook::cover_image(self)
+    }
+}

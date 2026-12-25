@@ -1,8 +1,8 @@
-# Vellum
+# Kruthi
 
 **A lean, native, zero-bloat open-source e-book engine.**
 
-Vellum is built from the ground up in Rust to be the fastest, cleanest, most robust e-book reading engine across Desktop (Linux, Windows, macOS), Mobile (Android, iOS), and Web (WASM)—with **zero WebView shells**, **zero Electron/Tauri bloat**, and **zero gimmicks**.
+Kruthi is built from the ground up in Rust to be the fastest, cleanest, most robust e-book reading engine across Desktop (Linux, Windows, macOS), Mobile (Android, iOS), and Web (WASM)—with **zero WebView shells**, **zero Electron/Tauri bloat**, and **zero gimmicks**.
 
 ## Core Principles
 
@@ -14,16 +14,16 @@ Vellum is built from the ground up in Rust to be the fastest, cleanest, most rob
 
 ## Workspace Crates
 
-Strict one-way DAG (`vellum-cli -> vellum-core -> {vellum-epub, vellum-layout, vellum-store, vellum-ai}`):
+Strict one-way DAG (`kruthi-cli -> kruthi-core -> {kruthi-epub, kruthi-layout, kruthi-store, kruthi-ai}`):
 
 | Crate | Role |
 | :--- | :--- |
-| `vellum-epub` | Lazy EPUB 2 & 3 reader (`META-INF/container.xml`, OPF, NCX/Nav TOC), HTML5 `ArenaSink` -> Document IR, book CSS cascade, synthetic stress-EPUB generator |
-| `vellum-layout` | Pluggable `TextMeasurer`, Knuth-Plass optimal line breaking, widow/orphan & heading `keep-with-next` pagination, renderer-agnostic Display List + hit-testing, resilient 4-tier `Locator` / `HighlightAnchor` |
-| `vellum-store` | SQLite + external-content FTS5 (~750-word chunks, BM25 snippets), library catalog, reading progress, highlights/notes CRUD, append-only HLC sync op-log |
-| `vellum-ai` | Multi-provider streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic `/models` discovery + arbitrary custom model IDs, fail-closed spoiler-free context builder |
-| `vellum-core` | Unified `Send`, FFI-ready `VellumEngine` facade with bounded chapter display-list LRU cache (`1..=6` chapters) and streaming chapter-by-chapter FTS5 indexing |
-| `vellum-cli` | Zero-bloat CLI (`inspect`, `paginate`, `search`, `bench`) with hand-rolled argument parser and strict budget verification |
+| `kruthi-epub` | Lazy EPUB 2 & 3 reader (`META-INF/container.xml`, OPF, NCX/Nav TOC), HTML5 `ArenaSink` -> Document IR, book CSS cascade, synthetic stress-EPUB generator |
+| `kruthi-layout` | Pluggable `TextMeasurer`, Knuth-Plass optimal line breaking, widow/orphan & heading `keep-with-next` pagination, renderer-agnostic Display List + hit-testing, resilient 4-tier `Locator` / `HighlightAnchor` |
+| `kruthi-store` | SQLite + external-content FTS5 (~750-word chunks, BM25 snippets), library catalog, reading progress, highlights/notes CRUD, append-only HLC sync op-log |
+| `kruthi-ai` | Multi-provider streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic `/models` discovery + arbitrary custom model IDs, fail-closed spoiler-free context builder |
+| `kruthi-core` | Unified `Send`, FFI-ready `KruthiEngine` facade with bounded chapter display-list LRU cache (`1..=6` chapters) and streaming chapter-by-chapter FTS5 indexing |
+| `kruthi-cli` | Zero-bloat CLI (`inspect`, `paginate`, `search`, `bench`) with hand-rolled argument parser and strict budget verification |
 
 ## Build & Test
 
@@ -35,30 +35,30 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Build optimized release binary (opt-level = 3, lto = "thin", codegen-units = 1)
-cargo build --release -p vellum-cli
+cargo build --release -p kruthi-cli
 ```
 
-## CLI Usage (`vellum-cli`)
+## CLI Usage (`kruthi-cli`)
 
 ```bash
 # Inspect EPUB metadata, spine count, and nested TOC
-./target/release/vellum-cli inspect book.epub --json
+./target/release/kruthi-cli inspect book.epub --json
 
 # Paginate a chapter with custom viewport & inspect a specific page display list
-./target/release/vellum-cli paginate book.epub --chapter 0 --width 600 --height 800 --font-size 16 --page 0 --json
+./target/release/kruthi-cli paginate book.epub --chapter 0 --width 600 --height 800 --font-size 16 --page 0 --json
 
 # Index & search an EPUB (optionally reusing a persistent SQLite database)
-./target/release/vellum-cli search book.epub "search query" --db library.sqlite --limit 20 --json
+./target/release/kruthi-cli search book.epub "search query" --db library.sqlite --limit 20 --json
 
 # Run the full 100-chapter / 1M-word stress benchmark with strict budget enforcement
-./target/release/vellum-cli bench --chapters 100 --words-per-chapter 10000 --strict --json
+./target/release/kruthi-cli bench --chapters 100 --words-per-chapter 10000 --strict --json
 ```
 
 **Exit codes:** `0` = success, `1` = runtime error, `2` = CLI usage/argument error, `3` = `bench --strict` budget violation.
 
 ## Performance Benchmarks (Release)
 
-Measured via `./target/release/vellum-cli bench --chapters 100 --words-per-chapter 10000 --strict --json` on a generated 100-chapter, 4,100-page, 1,002,043-word stress EPUB:
+Measured via `./target/release/kruthi-cli bench --chapters 100 --words-per-chapter 10000 --strict --json` on a generated 100-chapter, 4,100-page, 1,002,043-word stress EPUB:
 
 | Metric | Target Budget | Measured (Release Median) | Status |
 | :--- | :--- | :--- | :--- |

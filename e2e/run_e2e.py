@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vellum opaque-box End-to-End (E2E) test runner.
+"""Kruthi opaque-box End-to-End (E2E) test runner.
 
 Zero external dependencies (Python 3 standard library only).
 
@@ -61,7 +61,7 @@ def _parse_tiers(raw: str) -> set[int]:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="run_e2e.py",
-        description="Vellum opaque-box E2E test runner (Python 3 stdlib only).",
+        description="Kruthi opaque-box E2E test runner (Python 3 stdlib only).",
     )
     parser.add_argument(
         "--tier",
@@ -72,12 +72,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--list",
         action="store_true",
-        help="List matching tests and exit 0 (does not require vellum-cli).",
+        help="List matching tests and exit 0 (does not require kruthi-cli).",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Resolve matching tests and fixture catalog without invoking vellum-cli; exit 0.",
+        help="Resolve matching tests and fixture catalog without invoking kruthi-cli; exit 0.",
     )
     parser.add_argument(
         "--self-test",
@@ -88,17 +88,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--bin",
         dest="binary",
         default=None,
-        help="Explicit path to vellum-cli binary (overrides auto-discovery and VELLUM_CLI_BIN).",
+        help="Explicit path to kruthi-cli binary (overrides auto-discovery and KRUTHI_CLI_BIN).",
     )
     parser.add_argument(
         "--release",
         action="store_true",
-        help="Strictly target target/release/vellum-cli (never silently fall back to debug).",
+        help="Strictly target target/release/kruthi-cli (never silently fall back to debug).",
     )
     parser.add_argument(
         "--build",
         action="store_true",
-        help="Run `cargo build [--release] --bin vellum-cli` before executing tests.",
+        help="Run `cargo build [--release] --bin kruthi-cli` before executing tests.",
     )
     parser.add_argument(
         "--json",
@@ -161,7 +161,7 @@ def _cmd_self_test(*, json_output: bool) -> int:
         }
         print(json.dumps(payload, indent=2))
     else:
-        print("=== Vellum E2E Harness Self-Test ===")
+        print("=== Kruthi E2E Harness Self-Test ===")
         for r in results:
             tag = "PASS" if r.passed else "FAIL"
             print(f"[{tag:4s}] {r.name} ({r.duration_ms:.1f} ms)")

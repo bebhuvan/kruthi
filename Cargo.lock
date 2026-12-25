@@ -327,6 +327,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "kruthi-ai"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "ureq",
+]
+
+[[package]]
+name = "kruthi-cli"
+version = "0.1.0"
+dependencies = [
+ "kruthi-core",
+ "serde_json",
+]
+
+[[package]]
+name = "kruthi-core"
+version = "0.1.0"
+dependencies = [
+ "kruthi-ai",
+ "kruthi-epub",
+ "kruthi-layout",
+ "kruthi-store",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "kruthi-epub"
+version = "0.1.0"
+dependencies = [
+ "cssparser",
+ "html5ever",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
+name = "kruthi-layout"
+version = "0.1.0"
+dependencies = [
+ "kruthi-epub",
+ "serde",
+]
+
+[[package]]
+name = "kruthi-store"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -850,69 +913,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "vellum-ai"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
- "ureq",
-]
-
-[[package]]
-name = "vellum-cli"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "vellum-core",
-]
-
-[[package]]
-name = "vellum-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
- "vellum-ai",
- "vellum-epub",
- "vellum-layout",
- "vellum-store",
-]
-
-[[package]]
-name = "vellum-epub"
-version = "0.1.0"
-dependencies = [
- "cssparser",
- "html5ever",
- "roxmltree",
- "serde",
- "serde_json",
- "thiserror",
- "zip",
-]
-
-[[package]]
-name = "vellum-layout"
-version = "0.1.0"
-dependencies = [
- "serde",
- "vellum-epub",
-]
-
-[[package]]
-name = "vellum-store"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "thiserror",
- "uuid",
-]
 
 [[package]]
 name = "wasi"

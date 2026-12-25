@@ -1,0 +1,947 @@
+use std::io::{Cursor, Write};
+use std::time::Instant;
+
+use kruthi_epub::css::{parse_stylesheet, CascadeIndex};
+use kruthi_epub::dom::parse_html;
+use kruthi_epub::html::html_to_chapter_document;
+use kruthi_epub::{
+    generate_sample_epub, generate_stress_epub, write_stress_epub, Block, BlockKind, BookSource,
+    BreakBehavior, ChapterDocument, Color, EpubBook, EpubError, EpubVersion, FontFamily,
+    FontStyle, FontWeight, Inline, PageProgressionDirection, ReaderStyle, StressConfig, TextAlign,
+    STRESS_SENTINELS,
+};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+/// Assert all hard offset invariants on every Block and Inline in a ChapterDocument.
+fn assert_chapter_invariants(doc: &ChapterDocument) {
+    assert_eq!(
+        doc.total_chars,
+        doc.plain_text.chars().count(),
+        "total_chars mismatch in {}",
+        doc.href
+    );
+    for block in &doc.blocks {
+        assert_block_invariants(doc, block);
+    }
+}
+
+fn assert_block_invariants(doc: &ChapterDocument, block: &Block) {
+    assert!(
+        doc.plain_text.is_char_boundary(block.byte_offset),
+        "block byte_offset {} not char boundary",
+        block.byte_offset
+    );
+    assert_eq!(
+        doc.plain_text[..block.byte_offset].chars().count(),
+        block.char_offset,
+        "block char_offset mismatch"
+    );
+    assert!(
+        block.char_offset + block.char_len <= doc.total_chars,
+        "block char_offset + char_len exceeds total_chars"
+    );
+
+    for inline in &block.inlines {
+        match inline {
+            Inline::Text {
+                text,
+                char_offset,
+                byte_offset,
+                ..
+            } => {
+                assert_eq!(
+                    &doc.plain_text[*byte_offset..*byte_offset + text.len()],
+                    text.as_str(),
+                    "Inline::Text slice mismatch at byte_offset={byte_offset}"
+                );
+                assert_eq!(
+                    doc.plain_text[..*byte_offset].chars().count(),
+                    *char_offset,
+                    "Inline::Text char_offset mismatch"
+                );
+            }
+            Inline::LineBreak {
+                char_offset,
+                byte_offset,
+            } => {
+                assert_eq!(&doc.plain_text[*byte_offset..*byte_offset + 1], "\n");
+                assert_eq!(
+                    doc.plain_text[..*byte_offset].chars().count(),
+                    *char_offset
+                );
+            }
+            Inline::Image {
+                char_offset,
+                byte_offset,
+                ..
+            } => {
+                assert!(doc.plain_text.is_char_boundary(*byte_offset));
+                assert_eq!(
+                    doc.plain_text[..*byte_offset].chars().count(),
+                    *char_offset
+                );
+            }
+        }
+    }
+
+    for child in &block.children {
+        assert_block_invariants(doc, child);
+    }
+}
+
+fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (i, (name, data)) in entries.iter().enumerate() {
+            let opts = if i == 0 && *name == "mimetype" {
+                stored
+            } else {
+                deflated
+            };
+            zip.start_file(*name, opts).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn epub_book_and_book_source_are_send() {
+    assert_send::<EpubBook<std::fs::File>>();
+    assert_send::<EpubBook<Cursor<Vec<u8>>>>();
+    assert_send::<Box<dyn BookSource>>();
+}
+
+#[test]
+fn sample_epub_v2_and_v3_full_pipeline() {
+    for version in [EpubVersion::V2, EpubVersion::V3] {
+        let bytes = generate_sample_epub(version).expect("generate sample epub");
+        let book = EpubBook::from_bytes(bytes).expect("open sample epub");
+
+        assert_eq!(book.version(), version);
+        assert_eq!(book.metadata().title, "The Kruthi Specimen");
+        assert_eq!(
+            book.metadata().authors,
+            vec!["Ada Lovelace".to_string(), "Donald Knuth".to_string()]
+        );
+        assert_eq!(book.metadata().language.as_deref(), Some("en"));
+        assert_eq!(book.metadata().publisher.as_deref(), Some("Kruthi Press"));
+        assert_eq!(
+            book.metadata().subjects,
+            vec!["Typography".to_string(), "Systems".to_string()]
+        );
+        assert_eq!(book.page_progression_direction(), PageProgressionDirection::Ltr);
+        assert_eq!(book.chapter_count(), 3);
+
+        // Cover image
+        let cover = book.cover_image().unwrap().expect("cover image");
+        assert_eq!(cover.media_type, "image/png");
+        assert!(cover.data.starts_with(&[0x89, 0x50, 0x4E, 0x47]));
+
+        // Nested TOC with #fragment and spine_index
+        let toc = book.toc();
+        assert_eq!(toc.len(), 3);
+        assert_eq!(toc[0].title, "Chapter 1: Foundations");
+        assert_eq!(toc[0].spine_index, Some(0));
+        assert_eq!(toc[0].children.len(), 1);
+        assert_eq!(toc[0].children[0].title, "Section 1.1: Craft");
+        assert_eq!(toc[0].children[0].fragment.as_deref(), Some("sec1-1"));
+        assert_eq!(toc[0].children[0].spine_index, Some(0));
+        assert_eq!(toc[2].spine_index, Some(2));
+
+        // Chapter 1: rich inlines, UTF-8 offsets, stripping, footnote
+        let ch1 = book.load_chapter(0, &ReaderStyle::default()).unwrap();
+        assert_chapter_invariants(&ch1);
+        assert_eq!(ch1.title.as_deref(), Some("Chapter 1: Foundations"));
+        assert!(ch1.plain_text.contains("café"));
+        assert!(ch1.plain_text.contains("日本語"));
+        assert!(ch1.plain_text.contains("📖"));
+        assert!(!ch1.plain_text.contains("must be stripped"));
+        assert!(!ch1.plain_text.contains("hidden CSS paragraph"));
+        assert!(!ch1.plain_text.contains("hidden-attribute paragraph"));
+        assert!(ch1
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Aside { is_footnote: true })));
+        assert!(ch1
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Blockquote)));
+
+        // Chapter 2: lists, table, figure/image, pre, hr
+        let ch2 = book.load_chapter(1, &ReaderStyle::default()).unwrap();
+        assert_chapter_invariants(&ch2);
+        assert!(ch2
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::List { ordered: false, .. })));
+        assert!(ch2
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::List { ordered: true, start: 3 })));
+        assert!(ch2
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Table)));
+        assert!(ch2
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Figure)));
+        assert!(ch2
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Preformatted)));
+        assert!(ch2
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::ThematicBreak)));
+
+        // Chapter 3: inline style override
+        let ch3 = book.load_chapter(2, &ReaderStyle::default()).unwrap();
+        assert_chapter_invariants(&ch3);
+        let callout = ch3
+            .blocks
+            .iter()
+            .find(|b| matches!(b.kind, BlockKind::Container))
+            .expect("callout container");
+        assert_eq!(callout.style.text_align, TextAlign::Right);
+        assert_eq!(callout.style.background_color, Some(Color::rgb(0xf4, 0xf1, 0xea)));
+
+        // BookSource search_document 100% parity
+        let src: &dyn BookSource = &book;
+        let sdoc = src.search_document(0).unwrap();
+        assert_eq!(sdoc.chapter_index, 0);
+        assert_eq!(sdoc.plain_text, ch1.plain_text);
+
+        // Out-of-bounds spine index
+        assert!(matches!(
+            book.load_chapter(99, &ReaderStyle::default()),
+            Err(EpubError::SpineIndexOutOfBounds { index: 99, len: 3 })
+        ));
+    }
+}
+
+#[test]
+fn container_error_and_hygiene_cases() {
+    // 1. Corrupt mimetype
+    let bad_mime = build_zip(&[("mimetype", b"text/plain")]);
+    assert!(matches!(
+        EpubBook::from_bytes(bad_mime),
+        Err(EpubError::InvalidMimetype(_))
+    ));
+
+    // 2. Missing container.xml
+    let no_container = build_zip(&[("mimetype", b"application/epub+zip")]);
+    assert!(matches!(
+        EpubBook::from_bytes(no_container),
+        Err(EpubError::MissingEntry(_))
+    ));
+
+    // 3. Path traversal in container.xml
+    let traversal = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            br#"<container><rootfiles><rootfile full-path="../../etc/passwd"/></rootfiles></container>"#,
+        ),
+    ]);
+    assert!(matches!(
+        EpubBook::from_bytes(traversal),
+        Err(EpubError::InvalidPath(_))
+    ));
+
+    // 4. Malformed XML in container.xml
+    let bad_xml = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", b"<container><unclosed>"),
+    ]);
+    assert!(matches!(
+        EpubBook::from_bytes(bad_xml),
+        Err(EpubError::XmlParse { .. })
+    ));
+
+    // 5. Missing mimetype tolerated when container.xml is valid + UTF-8 BOM + case-insensitive + percent-encoding
+    let bom = b"\xEF\xBB\xBF";
+    let mut container_with_bom = bom.to_vec();
+    container_with_bom.extend_from_slice(
+        br#"<container version="1.0"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+    );
+    let mut opf_with_bom = bom.to_vec();
+    opf_with_bom.extend_from_slice(
+        br#"<package version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Edge Case Book</dc:title>
+          </metadata>
+          <manifest>
+            <item id="nav" href="nav/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="c1" href="Text/Chapter%201%20caf%C3%A9.xhtml" media-type="application/xhtml+xml"/>
+            <item id="c2" href="Text/Bonus.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine>
+            <itemref idref="c1"/>
+            <itemref idref="c2" linear="no"/>
+          </spine>
+        </package>"#,
+    );
+    let nav_in_subdir = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+      <body>
+        <nav epub:type="toc">
+          <ol><li><a href="../Text/Chapter%201%20caf%C3%A9.xhtml#p1">Intro</a></li></ol>
+        </nav>
+      </body>
+    </html>"#;
+    let mut ch_with_bom = bom.to_vec();
+    ch_with_bom.extend_from_slice(b"<html><body><p id='p1'>Hello BOM!</p></body></html>");
+
+    // Store chapter under lowercase path to exercise case-insensitive lookup fallback
+    let edge_zip = build_zip(&[
+        ("META-INF/container.xml", &container_with_bom),
+        ("OEBPS/content.opf", &opf_with_bom),
+        ("OEBPS/nav/nav.xhtml", nav_in_subdir),
+        ("oebps/text/chapter 1 café.xhtml", &ch_with_bom),
+        ("oebps/text/bonus.xhtml", b"<html><body><p>Non-linear bonus</p></body></html>"),
+    ]);
+
+    let book = EpubBook::from_bytes(edge_zip).expect("open edge-case epub");
+    assert_eq!(book.metadata().title, "Edge Case Book");
+    assert_eq!(book.toc().len(), 1);
+    assert_eq!(book.toc()[0].spine_index, Some(0));
+    assert_eq!(book.toc()[0].fragment.as_deref(), Some("p1"));
+    assert!(book.spine()[0].linear);
+    assert!(!book.spine()[1].linear);
+
+    let ch0 = book.load_chapter(0, &ReaderStyle::default()).unwrap();
+    assert_eq!(ch0.plain_text, "Hello BOM!");
+    assert_chapter_invariants(&ch0);
+
+    // Path traversal via read_resource must be rejected
+    assert!(matches!(
+        book.read_resource("../../etc/passwd"),
+        Err(EpubError::InvalidPath(_))
+    ));
+}
+
+#[test]
+fn cover_three_step_resolution_and_spine_fallback_toc() {
+    let container = br#"<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#;
+
+    // Heuristic cover fallback + no nav/ncx -> spine fallback TOC
+    let opf = br#"<package version="2.0">
+      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Heuristic Cover</dc:title></metadata>
+      <manifest>
+        <item id="img1" href="images/my_cover_art.jpg" media-type="image/jpeg"/>
+        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest>
+      <spine><itemref idref="c1"/></spine>
+    </package>"#;
+
+    let bytes = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container),
+        ("content.opf", opf),
+        ("images/my_cover_art.jpg", b"\xFF\xD8\xFF"),
+        ("ch1.xhtml", b"<html><body><p>Body</p></body></html>"),
+    ]);
+    let book = EpubBook::from_bytes(bytes).unwrap();
+    assert_eq!(book.metadata().cover_href.as_deref(), Some("images/my_cover_art.jpg"));
+    assert_eq!(book.toc().len(), 1);
+    assert_eq!(book.toc()[0].title, "Chapter 1");
+    assert_eq!(book.toc()[0].spine_index, Some(0));
+}
+
+#[test]
+fn html5_arena_sink_malformed_and_svg_cover() {
+    // Malformed unclosed tags + adoption agency + <template> + SVG <image>
+    let html = "\u{FEFF}<html><body>\
+        <p>One<p>Two <b><i>nested</b></i></p>\
+        <template><p>Ignored template</p></template>\
+        <div><svg><image xlink:href=\"../images/cover.png\" width=\"600\" height=\"800\"/></svg></div>\
+        </body></html>";
+    let arena = parse_html(html);
+    assert!(!arena.nodes.is_empty());
+
+    let doc = html_to_chapter_document(0, "OEBPS/text/cover.xhtml", html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&doc);
+    assert!(doc.plain_text.contains("One"));
+    assert!(doc.plain_text.contains("Two nested"));
+    assert!(!doc.plain_text.contains("Ignored template"));
+    assert!(doc.blocks.iter().any(|b| matches!(
+        &b.kind,
+        BlockKind::Image { src, width: Some(600), height: Some(800), .. } if src == "OEBPS/images/cover.png"
+    )));
+}
+
+#[test]
+fn css_cascade_specificity_important_and_reader_overrides() {
+    let css = r#"
+        @page { margin: 2em; }
+        @media print { p { color: red; } }
+        @media screen { p.note { color: #008000; } }
+        p::before, p.ok { text-indent: 2em; }
+        p { text-align: left; color: #111111; margin: 1em 2em; }
+        .lead { text-align: justify; color: #222222; }
+        #hero { text-align: center; page-break-before: always; orphans: 3; widows: 4; }
+        div > p.imp { color: #ff0000 !important; }
+    "#;
+    let sheet = parse_stylesheet(css);
+    let _index = CascadeIndex::from_stylesheets(&[&sheet]);
+
+    let html = format!(
+        r#"<html><head><style>{css}</style></head><body>
+        <div>
+          <p id="hero" class="lead ok">Hero paragraph</p>
+          <p class="imp" style="color: #0000ff;">Important wins over inline</p>
+          <p class="note" style="font-size: 150%; font-weight: 700;">Inline style</p>
+          <h1>Centered Title</h1>
+          <pre>code()</pre>
+        </div>
+        </body></html>"#
+    );
+
+    let doc = html_to_chapter_document(0, "ch.xhtml", &html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&doc);
+
+    // #hero beats .lead and p
+    assert_eq!(doc.blocks[0].style.text_align, TextAlign::Center);
+    assert_eq!(doc.blocks[0].style.break_before, BreakBehavior::Always);
+    assert_eq!(doc.blocks[0].style.orphans, 3);
+    assert_eq!(doc.blocks[0].style.widows, 4);
+    assert!((doc.blocks[0].style.text_indent_em - 2.0).abs() < 1e-4);
+    assert!((doc.blocks[0].style.margin_top_em - 1.0).abs() < 1e-4);
+    assert!((doc.blocks[0].style.margin_left_em - 2.0).abs() < 1e-4);
+
+    // !important author beats normal inline style
+    assert_eq!(doc.blocks[1].style.color, Some(Color::rgb(255, 0, 0)));
+
+    // Inline style + @media screen
+    assert_eq!(doc.blocks[2].style.color, Some(Color::rgb(0, 0x80, 0)));
+    assert!((doc.blocks[2].style.font_size_em - 1.5).abs() < 1e-4);
+    assert_eq!(doc.blocks[2].style.font_weight, FontWeight::Bold);
+
+    // ReaderStyle with force_override = true
+    let reader = ReaderStyle {
+        font_family: Some(FontFamily::SansSerif),
+        font_size_scale: 1.0,
+        line_height: Some(1.8),
+        text_align: Some(TextAlign::Left),
+        margin_scale: 1.0,
+        text_color: Some(Color::rgb(240, 240, 240)),
+        background_color: Some(Color::rgb(20, 20, 20)),
+        force_override: true,
+    };
+    let doc_override = html_to_chapter_document(0, "ch.xhtml", &html, &reader, |_| None);
+    assert_eq!(doc_override.blocks[0].style.font_family, FontFamily::SansSerif);
+    assert!((doc_override.blocks[0].style.line_height - 1.8).abs() < 1e-4);
+    assert_eq!(doc_override.blocks[0].style.color, Some(Color::rgb(240, 240, 240)));
+    // Preformatted preserves Monospace even under force_override
+    let pre = doc_override
+        .blocks
+        .iter()
+        .find(|b| matches!(b.kind, BlockKind::Preformatted))
+        .unwrap();
+    assert_eq!(pre.style.font_family, FontFamily::Monospace);
+    assert_eq!(doc_override.blocks[0].style.font_style, FontStyle::Normal);
+}
+
+#[test]
+fn stress_epub_determinism_sentinels_and_lazy_open_performance() {
+    // 1. Determinism check on small config
+    let small_cfg = StressConfig {
+        chapters: 4,
+        words_per_chapter: 200,
+        seed: 42,
+        version: EpubVersion::V3,
+    };
+    let a = generate_stress_epub(&small_cfg).unwrap();
+    let b = generate_stress_epub(&small_cfg).unwrap();
+    assert_eq!(a, b, "stress EPUB generation must be deterministic");
+
+    // 2. Full-scale 100-chapter x 10,000-word (~1M words / ~3,000 pages) stress EPUB
+    let full_cfg = StressConfig::default();
+    let tmp_path = std::env::temp_dir().join(format!(
+        "kruthi_m1_stress_test_{}.epub",
+        std::process::id()
+    ));
+    write_stress_epub(&full_cfg, &tmp_path).expect("write stress epub");
+
+    let t_open = Instant::now();
+    let book = EpubBook::open(&tmp_path).expect("open stress epub");
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+
+    assert_eq!(book.chapter_count(), 100);
+    assert_eq!(book.toc().len(), 100);
+
+    // Load chapter 0 (cold CSS cache) and chapter 49 (warm CSS cache) + verify sentinels
+    let t_ch0 = Instant::now();
+    let ch0 = book.load_chapter(0, &ReaderStyle::default()).unwrap();
+    let ch0_ms = t_ch0.elapsed().as_secs_f64() * 1000.0;
+    assert_chapter_invariants(&ch0);
+    assert!(ch0.plain_text.contains(STRESS_SENTINELS[0].0));
+
+    let t_ch49 = Instant::now();
+    let ch49 = book.load_chapter(49, &ReaderStyle::default()).unwrap();
+    let ch49_ms = t_ch49.elapsed().as_secs_f64() * 1000.0;
+    assert_chapter_invariants(&ch49);
+    assert!(ch49.plain_text.contains(STRESS_SENTINELS[1].0));
+
+    let ch99 = book.load_chapter(99, &ReaderStyle::default()).unwrap();
+    assert!(ch99.plain_text.contains(STRESS_SENTINELS[2].0));
+
+    let _ = std::fs::remove_file(&tmp_path);
+
+    eprintln!(
+        "[stress 100ch x 10k words] open={open_ms:.2}ms, ch0(cold)={ch0_ms:.2}ms, ch49(warm)={ch49_ms:.2}ms"
+    );
+}
+
+#[test]
+fn reader_style_font_size_scale_does_not_compound_across_dom_depth() {
+    let html = r#"<!DOCTYPE html>
+    <html><body>
+      <div><div><p id="nested"><span>Nested text</span></p></div></div>
+      <h1 id="title">Heading One</h1>
+      <p id="abs_px" style="font-size: 16px;">Absolute sixteen px</p>
+      <p id="rel_em" style="font-size: 1.2em;">Relative em</p>
+    </body></html>"#;
+
+    let reader_15 = ReaderStyle {
+        font_size_scale: 1.5,
+        ..ReaderStyle::default()
+    };
+    let doc = html_to_chapter_document(0, "scale.xhtml", html, &reader_15, |_| None);
+    assert_chapter_invariants(&doc);
+
+    let find_block = |id: &str| -> &Block {
+        doc.blocks
+            .iter()
+            .find(|b| b.id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing block #{id}"))
+    };
+
+    // body > div > div > p > span must stay at 1.5 (not compound to 1.5^depth == 4.0)
+    let nested = find_block("nested");
+    assert!(
+        (nested.style.font_size_em - 1.5).abs() < 1e-4,
+        "expected nested block font_size_em=1.5, got {}",
+        nested.style.font_size_em
+    );
+    match &nested.inlines[0] {
+        Inline::Text { style, .. } => {
+            assert!(
+                (style.font_size_em - 1.5).abs() < 1e-4,
+                "expected nested inline font_size_em=1.5, got {}",
+                style.font_size_em
+            );
+        }
+        other => panic!("expected Inline::Text, got {other:?}"),
+    }
+
+    // UA <h1> is 1.8 * 1.5 = 2.7
+    let title = find_block("title");
+    assert!(
+        (title.style.font_size_em - 2.7).abs() < 1e-4,
+        "expected h1 font_size_em=2.7, got {}",
+        title.style.font_size_em
+    );
+
+    // Absolute 16px = 1.0em * 1.5 = 1.5
+    let abs_px = find_block("abs_px");
+    assert!(
+        (abs_px.style.font_size_em - 1.5).abs() < 1e-4,
+        "expected 16px font_size_em=1.5, got {}",
+        abs_px.style.font_size_em
+    );
+
+    // Relative 1.2em on scaled parent (1.5) = 1.8
+    let rel_em = find_block("rel_em");
+    assert!(
+        (rel_em.style.font_size_em - 1.8).abs() < 1e-4,
+        "expected 1.2em font_size_em=1.8, got {}",
+        rel_em.style.font_size_em
+    );
+
+    // Downscaling (0.8) also must not compound across nesting depth
+    let reader_08 = ReaderStyle {
+        font_size_scale: 0.8,
+        ..ReaderStyle::default()
+    };
+    let doc_small = html_to_chapter_document(0, "scale.xhtml", html, &reader_08, |_| None);
+    let nested_small = doc_small
+        .blocks
+        .iter()
+        .find(|b| b.id.as_deref() == Some("nested"))
+        .unwrap();
+    assert!(
+        (nested_small.style.font_size_em - 0.8).abs() < 1e-4,
+        "expected nested block font_size_em=0.8, got {}",
+        nested_small.style.font_size_em
+    );
+}
+
+#[test]
+fn table_sections_with_display_none_are_stripped() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head><style>.gone { display: none; }</style></head>
+      <body>
+        <table>
+          <thead style="display: none"><tr><th>SECRET_THEAD_HIDDEN</th></tr></thead>
+          <tbody class="gone"><tr><td>SECRET_TBODY_HIDDEN</td></tr></tbody>
+          <tbody><tr><td>VISIBLE_CELL_CONTENT</td></tr></tbody>
+          <tfoot style="display: none"><tr><td>SECRET_TFOOT_HIDDEN</td></tr></tfoot>
+        </table>
+      </body>
+    </html>"#;
+
+    let doc = html_to_chapter_document(0, "table.xhtml", html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&doc);
+    assert!(!doc.plain_text.contains("SECRET_THEAD_HIDDEN"));
+    assert!(!doc.plain_text.contains("SECRET_TBODY_HIDDEN"));
+    assert!(!doc.plain_text.contains("SECRET_TFOOT_HIDDEN"));
+    assert!(doc.plain_text.contains("VISIBLE_CELL_CONTENT"));
+}
+
+#[test]
+fn container_rejects_percent_encoded_traversal_entry() {
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">id-1</dc:identifier>
+    <dc:title>Traversal Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+    let ch1 = br#"<html><body><p>Safe chapter</p></body></html>"#;
+
+    let bytes = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/ch1.xhtml", ch1),
+        ("%2e%2e/escape.xhtml", b"SECRET_ENCODED"),
+    ]);
+
+    let book = EpubBook::from_bytes(bytes).expect("valid book should open");
+    let err = book
+        .read_resource("%2e%2e/escape.xhtml")
+        .expect_err("percent-encoded traversal entry must be rejected");
+    assert!(
+        matches!(err, EpubError::InvalidPath(_)),
+        "expected InvalidPath, got {err:?}"
+    );
+}
+
+#[test]
+fn container_resolves_literal_percent_encoded_zip_entry_from_opf() {
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">id-2</dc:identifier>
+    <dc:title>Encoded Entry Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="chap%201%20%C3%A9.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+    let ch1 = "<html><body><h1>Café Chapter</h1><p>Loaded from literal percent-encoded entry.</p></body></html>".as_bytes();
+
+    let bytes = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/chap%201%20%C3%A9.xhtml", ch1),
+    ]);
+
+    let book = EpubBook::from_bytes(bytes).expect("book should open");
+    let doc = book
+        .load_chapter(0, &ReaderStyle::default())
+        .expect("literal percent-encoded ZIP entry should resolve cleanly");
+    assert_chapter_invariants(&doc);
+    assert!(doc.plain_text.contains("Café Chapter"));
+    assert!(doc
+        .plain_text
+        .contains("Loaded from literal percent-encoded entry."));
+}
+
+#[test]
+fn adversarial_deeply_nested_html_and_spans_do_not_overflow_stack() {
+    // 1. <div> nested 3,000 times
+    let mut div_html = String::from("<!DOCTYPE html><html><body>");
+    for _ in 0..3_000 {
+        div_html.push_str("<div>");
+    }
+    div_html.push_str("<p>Deep div payload</p>");
+    for _ in 0..3_000 {
+        div_html.push_str("</div>");
+    }
+    div_html.push_str("</body></html>");
+
+    let div_doc = html_to_chapter_document(0, "divs.xhtml", &div_html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&div_doc);
+
+    // 2. <span> nested 10,000 times
+    let mut span_html = String::from("<!DOCTYPE html><html><body><p>Prefix ");
+    for _ in 0..10_000 {
+        span_html.push_str("<span>");
+    }
+    span_html.push_str("Deep span payload");
+    for _ in 0..10_000 {
+        span_html.push_str("</span>");
+    }
+    span_html.push_str("</p></body></html>");
+
+    let span_doc = html_to_chapter_document(0, "spans.xhtml", &span_html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&span_doc);
+    assert!(span_doc.plain_text.contains("Prefix"));
+
+    // 3. EPUB 3 Nav <ol><li> nested 3,000 times (with unclosed <meta> to exercise html5ever fallback)
+    let mut nav_html = String::from(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><nav epub:type=\"toc\">",
+    );
+    for i in 0..3_000 {
+        nav_html.push_str(&format!("<ol><li><a href=\"ch1.xhtml\">Level {i}</a>"));
+    }
+    for _ in 0..3_000 {
+        nav_html.push_str("</li></ol>");
+    }
+    nav_html.push_str("</nav></body></html>");
+
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">deep-nav</dc:identifier>
+    <dc:title>Deep Nav Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+    let ch1 = br#"<html><body><p>Chapter 1</p></body></html>"#;
+
+    let bytes = build_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav_html.as_bytes()),
+        ("OEBPS/ch1.xhtml", ch1),
+    ]);
+
+    let book = EpubBook::from_bytes(bytes).expect("deeply nested EPUB 3 Nav should open cleanly");
+    assert!(!book.toc().is_empty(), "top-level TOC entries should still parse");
+}
+
+#[test]
+fn adversarial_zip_bomb_entry_rejected_with_bounded_memory() {
+    use std::io::Write;
+    use kruthi_epub::container::MAX_ENTRY_BYTES;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let container_xml = br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">zip-bomb</dc:identifier>
+    <dc:title>Zip Bomb Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut cursor);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        zw.start_file("mimetype", stored).unwrap();
+        zw.write_all(b"application/epub+zip").unwrap();
+        zw.start_file("META-INF/container.xml", deflated).unwrap();
+        zw.write_all(container_xml).unwrap();
+        zw.start_file("OEBPS/content.opf", deflated).unwrap();
+        zw.write_all(opf).unwrap();
+
+        // Write a tiny deflated chapter that expands to MAX_ENTRY_BYTES + 1 MiB.
+        zw.start_file("OEBPS/ch1.xhtml", deflated).unwrap();
+        zw.write_all(b"<html><body><p>").unwrap();
+        let chunk = vec![b' '; 1024 * 1024];
+        let target_chunks = (MAX_ENTRY_BYTES as usize / chunk.len()) + 1;
+        for _ in 0..target_chunks {
+            zw.write_all(&chunk).unwrap();
+        }
+        zw.write_all(b"</p></body></html>").unwrap();
+        zw.finish().unwrap();
+    }
+
+    let bytes = cursor.into_inner();
+    assert!(
+        bytes.len() < 1024 * 1024,
+        "compressed zip bomb fixture should be tiny (<1 MiB), got {} bytes",
+        bytes.len()
+    );
+
+    let book = EpubBook::from_bytes(bytes).expect("lazy open should succeed without reading bomb");
+    let err = book
+        .read_resource("OEBPS/ch1.xhtml")
+        .expect_err("oversized deflated entry must be rejected");
+    assert!(
+        matches!(err, EpubError::EntryTooLarge { limit, .. } if limit == MAX_ENTRY_BYTES),
+        "expected EntryTooLarge, got {err:?}"
+    );
+
+    let ch_err = book
+        .load_chapter(0, &ReaderStyle::default())
+        .expect_err("load_chapter must also reject oversized entry");
+    assert!(
+        matches!(ch_err, EpubError::EntryTooLarge { limit, .. } if limit == MAX_ENTRY_BYTES),
+        "expected EntryTooLarge from load_chapter, got {ch_err:?}"
+    );
+}
+
+#[test]
+fn adversarial_css_descendant_selector_no_exponential_backtracking() {
+    let mut selector = String::from("span");
+    for _ in 0..20 {
+        selector.push_str(" div");
+    }
+    selector.push_str(" p");
+
+    let mut html = format!("<!DOCTYPE html><html><head><style>{selector} {{ color: #ff0000; }}</style></head><body>");
+    for _ in 0..40 {
+        html.push_str("<div>");
+    }
+    html.push_str("<p id=\"leaf\">No exponential hang</p>");
+    for _ in 0..40 {
+        html.push_str("</div>");
+    }
+    html.push_str("</body></html>");
+
+    let t0 = Instant::now();
+    let doc = html_to_chapter_document(0, "backtrack.xhtml", &html, &ReaderStyle::default(), |_| None);
+    let elapsed = t0.elapsed();
+
+    assert_chapter_invariants(&doc);
+    assert!(
+        elapsed.as_millis() < 50,
+        "pathological descendant selector took {:?} (expected < 50ms)",
+        elapsed
+    );
+    let leaf = doc
+        .blocks
+        .iter()
+        .find(|b| b.id.as_deref() == Some("leaf"))
+        .expect("leaf paragraph should exist");
+    assert_eq!(
+        leaf.style.color, None,
+        "non-matching span ancestor must not apply red color"
+    );
+}
+
+#[test]
+fn css_mixed_child_and_descendant_selectors_match_accurately() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          section > div p { font-style: italic; }
+          section > div > p { font-weight: bold; }
+          main > section div > article p { text-align: center; }
+        </style>
+      </head>
+      <body>
+        <main>
+          <section>
+            <div class="outer">
+              <article>
+                <div class="inner">
+                  <p id="nested_hit">Matched by outer section &gt; div, not section &gt; div &gt; p</p>
+                </div>
+              </article>
+              <p id="direct_hit">Matched by both section &gt; div p and section &gt; div &gt; p</p>
+            </div>
+          </section>
+          <article>
+            <div>
+              <p id="no_section">No section ancestor</p>
+            </div>
+          </article>
+        </main>
+      </body>
+    </html>"#;
+
+    let doc = html_to_chapter_document(0, "mixed.xhtml", html, &ReaderStyle::default(), |_| None);
+    assert_chapter_invariants(&doc);
+
+    let find_block = |id: &str| -> &Block {
+        doc.blocks
+            .iter()
+            .find(|b| b.id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing block #{id}"))
+    };
+
+    // #nested_hit: inner <div> does NOT have parent <section>, but outer <div> DOES.
+    // Must match `section > div p` (italic) and `main > section div > article p` (center),
+    // and must NOT match `section > div > p` (bold).
+    let nested = find_block("nested_hit");
+    assert_eq!(nested.style.font_style, FontStyle::Italic);
+    assert_eq!(nested.style.font_weight, FontWeight::Normal);
+    assert_eq!(nested.style.text_align, TextAlign::Center);
+
+    // #direct_hit: <section> > <div> > <p> matches both `section > div p` and `section > div > p`,
+    // and does NOT have an <article> ancestor.
+    let direct = find_block("direct_hit");
+    assert_eq!(direct.style.font_style, FontStyle::Italic);
+    assert_eq!(direct.style.font_weight, FontWeight::Bold);
+    assert_ne!(direct.style.text_align, TextAlign::Center);
+
+    // #no_section: no <section> ancestor at all -> none of the rules apply.
+    let no_sec = find_block("no_section");
+    assert_eq!(no_sec.style.font_style, FontStyle::Normal);
+    assert_eq!(no_sec.style.font_weight, FontWeight::Normal);
+    assert_ne!(no_sec.style.text_align, TextAlign::Center);
+}
+
+
+
