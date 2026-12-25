@@ -43,6 +43,22 @@ impl ChapterLayout {
     }
 }
 
+impl ChapterLayout {
+    /// Page with an image at this offset, after `skip` others. It can be on a page before
+    /// the text with the same offset.
+    pub fn page_for_image(&self, char_offset: usize, skip: usize) -> Option<usize> {
+        let is_there = |item: &&DisplayItem| {
+            matches!(item, DisplayItem::Image { char_offset_start, .. } if *char_offset_start == char_offset)
+        };
+        self.pages
+            .iter()
+            .enumerate()
+            .flat_map(|(index, page)| page.items.iter().filter(is_there).map(move |_| index))
+            .nth(skip)
+            .or_else(|| self.page_for_char_offset(char_offset))
+    }
+}
+
 /// Positioned display list for a single page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PageDisplayList {

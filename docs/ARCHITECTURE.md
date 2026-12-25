@@ -76,6 +76,7 @@ kruthi-cli ──▶ kruthi-core ──┬──▶ kruthi-epub
 ### What We Build & Maintain Ourselves (Core IP)
 1. **Clean Book Document IR (`kruthi-epub`):**
    - Strips web-app noise while preserving semantic book structure: headings, paragraphs, inline spans (bold/italic/code/superscript/links), blockquotes, lists, tables, images, footnotes/asides, and chapter breaks.
+   - Links lead to a chapter, character and page, including fragments and table of contents entries. A link to a footnote or endnote also returns the note's text. Notes are recognised by `epub:type`/`role`, or in books without those by the note's mark and the link back. Addresses other than `http`, `https`, `mailto` and `tel` are never opened.
    - Book-specific CSS cascade that cleanly merges publisher styles with user overrides (font family, size, line height, margins, themes).
 2. **Knuth-Plass Typesetting & Pagination Engine (`kruthi-layout`):**
    - Optimal paragraph line breaking (Knuth-Plass dynamic programming with configurable glue/penalty/demerits and greedy fallback for pathological lines).

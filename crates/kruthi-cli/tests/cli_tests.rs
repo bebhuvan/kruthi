@@ -54,6 +54,32 @@ fn cli_inspect_paginate_search_and_bench_json_roundtrip() {
     let epub_str = epub_path.to_str().unwrap();
     let db_str = db_path.to_str().unwrap();
 
+    // 0. links --json shows where a footnote link leads, and the note
+    let out = Command::new(cli_bin())
+        .args(["links", epub_str, "--chapter", "0", "--json"])
+        .output()
+        .expect("run links");
+    assert!(out.status.success());
+    let links: serde_json::Value = serde_json::from_slice(&out.stdout).expect("links json");
+    assert_eq!(links["link_count"], 1);
+    let target = &links["links"][0]["target"];
+    assert_eq!(target["kind"], "place");
+    assert_eq!(target["place"]["is_exact"], true);
+    assert_eq!(target["note"]["label"], "1");
+    assert_eq!(target["note"]["text"], "Footnote text for reference one.");
+
+    let out = Command::new(cli_bin())
+        .args(["links", epub_str])
+        .output()
+        .expect("run links");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("note 1: Footnote text for reference one."), "{text}");
+    let out = Command::new(cli_bin())
+        .args(["links", epub_str, "--limit", "0"])
+        .output()
+        .expect("run links");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No links"));
+
     // 1. inspect --json (must be byte-for-byte deterministic)
     let out = Command::new(cli_bin())
         .args(["inspect", epub_str, "--json"])

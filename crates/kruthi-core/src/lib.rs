@@ -19,7 +19,8 @@ pub use engine::KruthiEngine;
 pub use error::KruthiError;
 pub use types::{
     AskBookOptions, BookMetadataDto, BookSummary, ChapterLayoutSummary, CoreHighlightAnchor,
-    CoreLocator, DisplayItemDto, HitTestResultDto, IndexStatsDto, PageDto, PageSummaryDto,
+    CoreLocator, DisplayItemDto, HitTestResultDto, IndexStatsDto, LinkTargetDto, NoteTextDto, PageDto,
+    PageSummaryDto, PlaceDto,
     ResolvedHighlightDto, ResolvedLocatorDto, SpoilerFreeContextDto, TocEntryDto,
 };
 

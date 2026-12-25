@@ -9,6 +9,7 @@ pub mod fingerprint;
 pub mod html;
 pub mod ir;
 pub mod limits;
+pub mod links;
 pub mod opf;
 pub mod protection;
 pub mod source;
@@ -29,6 +30,7 @@ pub use ir::{
     ComputedInlineStyle, FontFamily, FontStyle, FontWeight, Inline, ReaderStyle, TextAlign,
     WhiteSpace,
 };
+pub use links::{LinkTarget, Note, Place, PlaceContent};
 pub use opf::{EpubVersion, ManifestItem, Metadata, OpfPackage, PageProgressionDirection, SpineItem};
 pub use source::{BookSource, CoverImage, SearchDocument};
 pub use synth::{
@@ -36,10 +38,12 @@ pub use synth::{
 };
 pub use toc::TocEntry;
 
-use crate::container::{parent_dir, resolve_relative_path, EpubContainer};
+use crate::container::{parent_dir, resolve_relative_path, split_href, EpubContainer};
 use crate::css::{parse_stylesheet, Stylesheet};
 use crate::fingerprint::content_fingerprint;
-use crate::html::html_to_chapter_document;
+use crate::dom::{parse_html, DomArena};
+use crate::html::{extract_document, html_to_chapter_document, Tracker};
+use crate::links::{find_fragment, link_around, missing, outside_target, Reference};
 use crate::opf::parse_opf;
 use crate::protection::{check_chapters, encrypted_files, is_encrypted};
 use crate::toc::parse_toc;
@@ -179,28 +183,150 @@ impl<R: Read + Seek> EpubBook<R> {
         Ok(Some(CoverImage { media_type, data }))
     }
 
+    /// Where the link at a character of a chapter leads. `None` if no link is there.
+    pub fn follow_link(
+        &self,
+        spine_index: usize,
+        char_offset: usize,
+        reader_style: &ReaderStyle,
+    ) -> Result<Option<LinkTarget>, EpubError> {
+        let source_href = self.spine_href(spine_index)?;
+        let source = self.parse_chapter(spine_index)?;
+        let mut tracker = Tracker::node_at(char_offset);
+        self.track(&source, spine_index, reader_style, &mut tracker)?;
+        let Some((link, raw_href)) = tracker
+            .found()
+            .and_then(|content| link_around(&source, content.node))
+        else {
+            return Ok(None);
+        };
+
+        if let Some(target) = outside_target(raw_href) {
+            return Ok(Some(target));
+        }
+        let Some((target_index, fragment)) = self.resolve_link(spine_index, raw_href) else {
+            return Ok(Some(missing(raw_href)));
+        };
+        let other_chapter = if target_index == spine_index {
+            None
+        } else {
+            Some(self.parse_chapter(target_index)?)
+        };
+        let chapter = other_chapter.as_ref().unwrap_or(&source);
+        let place = self.place_in(chapter, target_index, fragment, reader_style)?;
+        let note = fragment
+            .and_then(|fragment| find_fragment(chapter, fragment))
+            .and_then(|target| {
+                Reference::new(&source, link)?.find_note(chapter, target, |href| {
+                    let (index, fragment) = self.resolve_link(target_index, href)?;
+                    let is_source = self.spine_href(index).ok()? == source_href;
+                    fragment.filter(|_| is_source).map(str::to_owned)
+                })
+            });
+        Ok(Some(LinkTarget::Place { place, note }))
+    }
+
+    /// Where the element named by `fragment` is in a chapter, for example from
+    /// [`TocEntry::fragment`], which has no `#`. Without a fragment this is the start.
+    pub fn find_place(
+        &self,
+        spine_index: usize,
+        fragment: Option<&str>,
+        reader_style: &ReaderStyle,
+    ) -> Result<Place, EpubError> {
+        self.spine_href(spine_index)?;
+        let fragment = fragment.filter(|fragment| !fragment.is_empty());
+        if fragment.is_none() {
+            return Ok(chapter_start(spine_index, true));
+        }
+        let chapter = self.parse_chapter(spine_index)?;
+        self.place_in(&chapter, spine_index, fragment, reader_style)
+    }
+
+    fn place_in(
+        &self,
+        chapter: &DomArena,
+        spine_index: usize,
+        fragment: Option<&str>,
+        reader_style: &ReaderStyle,
+    ) -> Result<Place, EpubError> {
+        let Some(fragment) = fragment else {
+            return Ok(chapter_start(spine_index, true));
+        };
+        let Some(target) = find_fragment(chapter, fragment) else {
+            // By convention this is the start of the page.
+            return Ok(chapter_start(spine_index, fragment.eq_ignore_ascii_case("top")));
+        };
+        let mut tracker = Tracker::content_from(chapter, target);
+        let doc = self.track(chapter, spine_index, reader_style, &mut tracker)?;
+        let content = tracker.found();
+        Ok(Place {
+            spine_index,
+            char_offset: content.map_or(doc.total_chars, |content| content.char_offset),
+            content: content.map_or(PlaceContent::Text, |content| content.kind),
+            is_exact: true,
+        })
+    }
+
+    /// The chapter and fragment that a link in chapter `from` leads to.
+    fn resolve_link<'h>(&self, from: usize, raw_href: &'h str) -> Option<(usize, Option<&'h str>)> {
+        if outside_target(raw_href).is_some() {
+            return None;
+        }
+        let (path, fragment) = split_href(raw_href.trim());
+        let source_href = self.chapter_href(from)?;
+        if path.is_empty() {
+            return Some((from, fragment));
+        }
+        let path = resolve_relative_path(parent_dir(source_href), path).ok()?;
+        // The same file can be in the reading order more than once.
+        let index = if path == source_href {
+            from
+        } else {
+            self.opf.spine_index_for_href(&path)?
+        };
+        Some((index, fragment))
+    }
+
+    fn spine_href(&self, spine_index: usize) -> Result<&str, EpubError> {
+        self.chapter_href(spine_index)
+            .ok_or(EpubError::SpineIndexOutOfBounds {
+                index: spine_index,
+                len: self.opf.spine.len(),
+            })
+    }
+
+    fn parse_chapter(&self, spine_index: usize) -> Result<DomArena, EpubError> {
+        parse_html(&self.container.read_text(self.spine_href(spine_index)?)?)
+    }
+
+    /// Extract the text of a chapter to find something in it.
+    fn track(
+        &self,
+        chapter: &DomArena,
+        spine_index: usize,
+        reader_style: &ReaderStyle,
+        tracker: &mut Tracker,
+    ) -> Result<ChapterDocument, EpubError> {
+        let href = self.spine_href(spine_index)?;
+        extract_document(chapter, spine_index, href, reader_style, tracker, |rel_href| {
+            self.load_cached_stylesheet(parent_dir(href), rel_href)
+        })
+    }
+
     /// Lazily parse and return the style-resolved [`ChapterDocument`] for `spine_index`.
     pub fn load_chapter(
         &self,
         spine_index: usize,
         reader_style: &ReaderStyle,
     ) -> Result<ChapterDocument, EpubError> {
-        let len = self.opf.spine.len();
-        let spine_item = self
-            .opf
-            .spine
-            .get(spine_index)
-            .ok_or(EpubError::SpineIndexOutOfBounds {
-                index: spine_index,
-                len,
-            })?;
-
-        let html_text = self.container.read_text(&spine_item.href)?;
-        let chapter_dir = parent_dir(&spine_item.href);
+        let href = self.spine_href(spine_index)?;
+        let html_text = self.container.read_text(href)?;
+        let chapter_dir = parent_dir(href);
 
         let mut doc = html_to_chapter_document(
             spine_index,
-            &spine_item.href,
+            href,
             &html_text,
             reader_style,
             |rel_href| self.load_cached_stylesheet(chapter_dir, rel_href),
@@ -242,6 +368,14 @@ impl<R: Read + Seek> EpubBook<R> {
             }
         }
         parsed
+    }
+}
+
+fn chapter_start(spine_index: usize, is_exact: bool) -> Place {
+    Place {
+        spine_index,
+        is_exact,
+        ..Place::default()
     }
 }
 
@@ -300,6 +434,24 @@ impl<R: Read + Seek + Send> BookSource for EpubBook<R> {
         reader_style: &ReaderStyle,
     ) -> Result<ChapterDocument, EpubError> {
         EpubBook::load_chapter(self, spine_index, reader_style)
+    }
+
+    fn follow_link(
+        &self,
+        spine_index: usize,
+        char_offset: usize,
+        reader_style: &ReaderStyle,
+    ) -> Result<Option<LinkTarget>, EpubError> {
+        EpubBook::follow_link(self, spine_index, char_offset, reader_style)
+    }
+
+    fn find_place(
+        &self,
+        spine_index: usize,
+        fragment: Option<&str>,
+        reader_style: &ReaderStyle,
+    ) -> Result<Place, EpubError> {
+        EpubBook::find_place(self, spine_index, fragment, reader_style)
     }
 
     fn read_resource(&self, path: &str) -> Result<Vec<u8>, EpubError> {

@@ -10,7 +10,10 @@ use kruthi_ai::{
     build_provider, BuiltContext, ChapterContext, ChatResponse, ContextBuilder, ModelInfo,
     ProviderConfig, ReadingPosition, SpoilerPolicy, StreamEvent,
 };
-use kruthi_epub::{BookSource, EpubBook, PageProgressionDirection, ReaderStyle};
+use kruthi_epub::{
+    BookSource, EpubBook, LinkTarget, PageProgressionDirection, Place, PlaceContent,
+    ReaderStyle,
+};
 use kruthi_layout::{
     layout_chapter, resolve_cfi, HighlightAnchor as LayoutAnchor,
     ProportionalMeasurer, TextMeasurer, Viewport,
@@ -32,7 +35,8 @@ use crate::cache::{
 use crate::error::KruthiError;
 use crate::types::{
     AskBookOptions, BookMetadataDto, BookSummary, ChapterLayoutSummary, CoreLocator,
-    HitTestResultDto, IndexStatsDto, PageDto, ResolvedHighlightDto, ResolvedLocatorDto,
+    HitTestResultDto, IndexStatsDto, LinkTargetDto, NoteTextDto, PageDto, PlaceDto,
+    ResolvedHighlightDto, ResolvedLocatorDto,
     SpoilerFreeContextDto, TocEntryDto,
 };
 
@@ -577,6 +581,82 @@ impl KruthiEngine {
             page_index,
             cfi: locator.cfi,
             href,
+        })
+    }
+
+    /// Where the link at a character leads, such as [`HitTestResultDto::char_offset`].
+    ///
+    /// Returns `None` if there is no link. If the link refers to a footnote or endnote,
+    /// the result has its text too, so that it can be shown on the same page.
+    pub fn follow_link(
+        &mut self,
+        book_id: &str,
+        chapter_index: u32,
+        char_offset: u32,
+        viewport: Viewport,
+    ) -> Result<Option<LinkTargetDto>, KruthiError> {
+        let target = self.open_entry(book_id)?.source.follow_link(
+            chapter_index as usize,
+            char_offset as usize,
+            &self.reader_style,
+        )?;
+        Ok(match target {
+            None => None,
+            Some(LinkTarget::External(url)) => Some(LinkTargetDto::External { url }),
+            Some(LinkTarget::Missing(href)) => Some(LinkTargetDto::Missing { href }),
+            Some(LinkTarget::Place { place, note }) => Some(LinkTargetDto::Place {
+                place: self.find_page(book_id, place, &viewport)?,
+                note: note.map(|note| NoteTextDto {
+                    label: note.label,
+                    text: note.text,
+                    is_truncated: note.is_truncated,
+                }),
+            }),
+        })
+    }
+
+    /// Where an entry of [`KruthiEngine::book_toc`] leads, including the part of the
+    /// chapter it names. `None` if it does not lead to a chapter.
+    pub fn resolve_toc_entry(
+        &mut self,
+        book_id: &str,
+        entry: &TocEntryDto,
+        viewport: Viewport,
+    ) -> Result<Option<PlaceDto>, KruthiError> {
+        let source = &self.open_entry(book_id)?.source;
+        let Some(chapter_index) = entry.spine_index else {
+            return Ok(None);
+        };
+        let place = source.find_place(
+            chapter_index as usize,
+            entry.fragment.as_deref(),
+            &self.reader_style,
+        )?;
+        self.find_page(book_id, place, &viewport).map(Some)
+    }
+
+    fn find_page(
+        &mut self,
+        book_id: &str,
+        place: Place,
+        viewport: &Viewport,
+    ) -> Result<PlaceDto, KruthiError> {
+        let chapter_index = usize_to_u32(place.spine_index);
+        let page_index = if place.content == PlaceContent::ChapterStart {
+            // The chapter need not be laid out before the reader goes there.
+            Some(0)
+        } else {
+            let cached = self.get_or_layout_chapter(book_id, chapter_index, viewport)?;
+            match place.content {
+                PlaceContent::Image(skip) => cached.layout.page_for_image(place.char_offset, skip),
+                _ => cached.layout.page_for_char_offset(place.char_offset),
+            }
+        };
+        Ok(PlaceDto {
+            chapter_index,
+            char_offset: usize_to_u32(place.char_offset),
+            page_index: page_index.map_or(0, usize_to_u32),
+            is_exact: place.is_exact,
         })
     }
 

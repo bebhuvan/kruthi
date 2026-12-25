@@ -8,6 +8,7 @@ pub enum Command {
     Version,
     Inspect(InspectArgs),
     Paginate(PaginateArgs),
+    Links(LinksArgs),
     Search(SearchArgs),
     Bench(BenchArgs),
 }
@@ -15,6 +16,14 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectArgs {
     pub epub_path: String,
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinksArgs {
+    pub epub_path: String,
+    pub chapter: u32,
+    pub limit: u32,
     pub json: bool,
 }
 
@@ -99,6 +108,7 @@ where
         }
         "inspect" => parse_inspect(rest, pre_json),
         "paginate" => parse_paginate(rest, pre_json),
+        "links" => parse_links(rest, pre_json),
         "search" => parse_search(rest, pre_json),
         "bench" => parse_bench(rest, pre_json),
         other => Err(ArgError(format!("unknown subcommand '{other}'"))),
@@ -364,6 +374,68 @@ fn parse_search(args: &[String], mut json: bool) -> Result<Command, ArgError> {
     }))
 }
 
+fn parse_links(args: &[String], mut json: bool) -> Result<Command, ArgError> {
+    let mut positionals = Vec::new();
+    let mut after_sep = false;
+    let mut chapter = 0u32;
+    let mut limit = 100u32;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if !after_sep && arg == "--" {
+            after_sep = true;
+            i += 1;
+            continue;
+        }
+        if !after_sep && arg.starts_with('-') {
+            let (flag, inline) = split_flag(arg);
+            match flag {
+                "-h" | "--help" => {
+                    return Ok(Command::Help {
+                        topic: Some("links".to_string()),
+                    });
+                }
+                "--json" => {
+                    if inline.is_some() {
+                        return Err(ArgError("--json does not take a value".to_string()));
+                    }
+                    json = true;
+                }
+                "--chapter" => {
+                    let v = next_value(flag, inline, args, &mut i)?;
+                    chapter = parse_u32_flag(flag, v)?;
+                }
+                "--limit" => {
+                    let v = next_value(flag, inline, args, &mut i)?;
+                    limit = parse_u32_flag(flag, v)?;
+                }
+                other => return Err(ArgError(format!("unknown flag for links: '{other}'"))),
+            }
+        } else {
+            positionals.push(arg.clone());
+        }
+        i += 1;
+    }
+
+    if positionals.is_empty() {
+        return Err(ArgError("links requires <epub-path>".to_string()));
+    }
+    if positionals.len() > 1 {
+        return Err(ArgError(format!(
+            "unexpected extra argument for links: '{}'",
+            positionals[1]
+        )));
+    }
+
+    Ok(Command::Links(LinksArgs {
+        epub_path: positionals.remove(0),
+        chapter,
+        limit,
+        json,
+    }))
+}
+
 fn parse_bench(args: &[String], mut json: bool) -> Result<Command, ArgError> {
     let mut chapters = 100u32;
     let mut words_per_chapter = 10_000u32;
@@ -481,6 +553,14 @@ pub fn help_text(topic: Option<&str>) -> &'static str {
                --page <u32>          Inspect full display list for 0-based page index\n\
                --json                Emit valid JSON to stdout\n"
         }
+        Some("links") => {
+            "Usage: kruthi-cli links <epub-path> [--chapter <u32>] [--limit <u32>] [--json]\n\n\
+             List the links in a chapter, where they lead, and the text of footnotes.\n\n\
+             Options:\n\
+               --chapter <u32>       0-based spine chapter index (default: 0)\n\
+               --limit <u32>         Maximum links (default: 100)\n\
+               --json                Emit valid JSON to stdout\n"
+        }
         Some("search") => {
             "Usage: kruthi-cli search <epub-path> <query> [--db <path>] [--limit <u32>] [--json]\n\n\
              Options:\n\
@@ -506,6 +586,7 @@ pub fn help_text(topic: Option<&str>) -> &'static str {
                inspect   <epub-path> [--json]\n\
                paginate  <epub-path> [--chapter N] [--width W] [--height H] [--font-size S]\n\
                                      [--line-height L] [--margin M] [--page P] [--json]\n\
+               links     <epub-path> [--chapter N] [--limit N] [--json]\n\
                search    <epub-path> <query> [--db PATH] [--limit N] [--json]\n\
                bench     [--chapters N] [--words-per-chapter N] [--epub PATH] [--db PATH]\n\
                          [--iterations N] [--strict] [--json]\n\n\
@@ -524,6 +605,23 @@ pub fn help_text(topic: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_links() {
+        let cmd = parse_args(["links", "book.epub", "--chapter=2", "--limit", "5"]).unwrap();
+        assert_eq!(
+            cmd,
+            Command::Links(LinksArgs {
+                epub_path: "book.epub".to_string(),
+                chapter: 2,
+                limit: 5,
+                json: false,
+            })
+        );
+        assert!(parse_args(["links"]).is_err());
+        assert!(parse_args(["links", "a", "b"]).is_err());
+        assert!(parse_args(["links", "a", "--page", "1"]).is_err());
+    }
 
     #[test]
     fn parses_inspect_with_flag_before_and_after() {

@@ -40,6 +40,38 @@ impl DomArena {
         &self.nodes[id]
     }
 
+    /// `root` and everything under it, in document order.
+    pub fn descendants(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut stack = vec![root];
+        std::iter::from_fn(move || {
+            let id = stack.pop()?;
+            stack.extend(self.nodes[id].children.iter().rev());
+            Some(id)
+        })
+    }
+
+    /// `node`, its parent, and so on up to the document.
+    pub fn ancestors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(node), |&id| self.nodes[id].parent)
+    }
+
+    /// The element at `node`, if it is one.
+    pub fn element(&self, node: NodeId) -> Option<&ElementData> {
+        match &self.nodes[node].kind {
+            NodeKind::Element(el) => Some(el),
+            _ => None,
+        }
+    }
+
+    /// Size of all text, in bytes.
+    pub fn text_len(&self) -> usize {
+        let text = self.nodes.iter().map(|node| match &node.kind {
+            NodeKind::Text(text) => text.len(),
+            _ => 0,
+        });
+        text.sum()
+    }
+
     /// Collect all descendant text under `node_id` into `out` iteratively.
     pub fn collect_text(&self, node_id: NodeId, out: &mut String) {
         let mut stack = vec![node_id];

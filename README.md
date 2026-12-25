@@ -23,7 +23,7 @@ Strict one-way DAG (`kruthi-cli -> kruthi-core -> {kruthi-epub, kruthi-layout, k
 | `kruthi-store` | SQLite + external-content FTS5 (~750-word chunks, BM25 snippets), library catalog, reading progress, highlights/notes CRUD, append-only HLC sync op-log |
 | `kruthi-ai` | Multi-provider streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic `/models` discovery + arbitrary custom model IDs, fail-closed spoiler-free context builder |
 | `kruthi-core` | Unified `Send`, FFI-ready `KruthiEngine` facade with bounded chapter display-list LRU cache (`1..=6` chapters) and streaming chapter-by-chapter FTS5 indexing |
-| `kruthi-cli` | Zero-bloat CLI (`inspect`, `paginate`, `search`, `bench`) with hand-rolled argument parser and strict budget verification |
+| `kruthi-cli` | Zero-bloat CLI (`inspect`, `paginate`, `links`, `search`, `bench`) with hand-rolled argument parser and strict budget verification |
 
 ## Build & Test
 
@@ -46,6 +46,9 @@ cargo build --release -p kruthi-cli
 
 # Paginate a chapter with custom viewport & inspect a specific page display list
 ./target/release/kruthi-cli paginate book.epub --chapter 0 --width 600 --height 800 --font-size 16 --page 0 --json
+
+# List the links in a chapter, where they lead, and the text of footnotes
+./target/release/kruthi-cli links book.epub --chapter 0 --json
 
 # Index & search an EPUB (optionally reusing a persistent SQLite database)
 ./target/release/kruthi-cli search book.epub "search query" --db library.sqlite --limit 20 --json

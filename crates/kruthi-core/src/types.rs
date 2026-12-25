@@ -226,6 +226,8 @@ pub struct PageDto {
 pub struct HitTestResultDto {
     pub char_offset: u32,
     pub byte_offset: u32,
+    /// Address of the link, which can be unsafe to open.
+    /// [`crate::KruthiEngine::follow_link`] tells where it leads.
     pub link_href: Option<Arc<str>>,
     pub item_index: u32,
 }
@@ -238,6 +240,43 @@ pub struct ResolvedLocatorDto {
     pub page_index: u32,
     pub cfi: Option<String>,
     pub href: Option<String>,
+}
+
+/// Where a link leads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LinkTargetDto {
+    /// A web page, mail address or phone number, to be opened by another app.
+    External { url: String },
+    /// A place in the book.
+    Place {
+        place: PlaceDto,
+        /// The footnote or endnote there, to be shown without leaving the page.
+        note: Option<NoteTextDto>,
+    },
+    /// Nothing that can be opened: a file that is not a chapter, or an unsafe address.
+    Missing { href: String },
+}
+
+/// A place in an open book, under the viewport it was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceDto {
+    pub chapter_index: u32,
+    pub char_offset: u32,
+    pub page_index: u32,
+    /// False if the chapter does not have the exact place, so this is its start.
+    pub is_exact: bool,
+}
+
+/// Text of a footnote or endnote in the book.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteTextDto {
+    /// The text of the link, such as `1` or `*`.
+    pub label: String,
+    /// The note without its number and the link back. Paragraphs are separated by `\n`.
+    pub text: String,
+    /// Whether the end was left out because the note is very long.
+    pub is_truncated: bool,
 }
 
 /// Result of resolving a persisted highlight anchor against an open book.

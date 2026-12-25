@@ -1,15 +1,16 @@
-//! Subcommand implementations (`inspect`, `paginate`, `search`, `bench`).
+//! Subcommand implementations (`inspect`, `paginate`, `links`, `search`, `bench`).
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::json;
 use kruthi_core::{
     write_stress_epub, DisplayItemDto, EpubVersion, PageProgressionDirection, StressConfig,
-    TocEntryDto, KruthiEngine, Viewport, STRESS_SENTINELS,
+    LinkTargetDto, TocEntryDto, KruthiEngine, Viewport, STRESS_SENTINELS,
 };
 
-use crate::args::{BenchArgs, InspectArgs, PaginateArgs, SearchArgs};
+use crate::args::{BenchArgs, InspectArgs, LinksArgs, PaginateArgs, SearchArgs};
 use crate::metrics::{read_rss_mb, round3, TempFileGuard, TimingStats};
 
 pub const BUDGET_OPEN_MS: f64 = 20.0;
@@ -233,6 +234,100 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
         }
     }
 
+    Ok(CmdOutcome::Ok)
+}
+
+/// List the links of a chapter by following each one, as a tap on it would.
+pub fn run_links(args: &LinksArgs) -> Result<CmdOutcome, String> {
+    let mut engine = KruthiEngine::open_in_memory().map_err(|e| e.to_string())?;
+    let summary = engine
+        .open_book(&args.epub_path)
+        .map_err(|e| e.to_string())?;
+    let book_id = summary.book_id;
+    let viewport = Viewport::default();
+    let layout = engine
+        .paginate_chapter(&book_id, args.chapter, viewport)
+        .map_err(|e| e.to_string())?;
+
+    // A link is several text runs if it has several lines or styles.
+    let mut links: Vec<(u32, String, Arc<str>)> = Vec::new();
+    let mut last_end = None;
+    'pages: for page_index in 0..layout.page_count {
+        let page = engine
+            .get_page(&book_id, args.chapter, page_index, viewport)
+            .map_err(|e| e.to_string())?;
+        for item in page.items {
+            let DisplayItemDto::TextRun {
+                text,
+                char_offset_start: start,
+                char_offset_end: end,
+                link_href: Some(href),
+                ..
+            } = item
+            else {
+                last_end = None;
+                continue;
+            };
+            let is_full = links.len() >= args.limit as usize;
+            match links.last_mut() {
+                // A space is left out where a line ends.
+                Some((_, label, last)) if Arc::ptr_eq(last, &href) && last_end.is_some_and(|e| start <= e + 1) => {
+                    if last_end != Some(start) {
+                        label.push(' ');
+                    }
+                    label.push_str(&text);
+                }
+                _ if is_full => break 'pages,
+                _ => links.push((start, text, href)),
+            }
+            last_end = Some(end);
+        }
+    }
+
+    let mut results = Vec::new();
+    for (char_offset, text, href) in links {
+        let target = engine
+            .follow_link(&book_id, args.chapter, char_offset, viewport)
+            .map_err(|e| e.to_string())?;
+        if !args.json {
+            print!("  [{char_offset}] {text:?} -> ");
+            match &target {
+                Some(LinkTargetDto::External { url }) => println!("{url}"),
+                Some(LinkTargetDto::Place { place, note }) => {
+                    println!(
+                        "chapter {}, page {}{}",
+                        place.chapter_index,
+                        place.page_index,
+                        if place.is_exact { "" } else { " (the exact place is missing)" }
+                    );
+                    if let Some(note) = note {
+                        println!("      note {}: {}", note.label, note.text);
+                    }
+                }
+                Some(LinkTargetDto::Missing { .. }) | None => println!("nothing ({href})"),
+            }
+        }
+        results.push(json!({
+            "char_offset": char_offset,
+            "text": text,
+            "href": href,
+            "target": target,
+        }));
+    }
+    if args.json {
+        let out = json!({
+            "path": args.epub_path,
+            "chapter": args.chapter,
+            "link_count": results.len(),
+            "links": results,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else if results.is_empty() {
+        println!("No links in chapter {}.", args.chapter);
+    }
     Ok(CmdOutcome::Ok)
 }
 

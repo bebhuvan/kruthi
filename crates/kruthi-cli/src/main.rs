@@ -7,7 +7,7 @@ mod metrics;
 use std::process::ExitCode;
 
 use args::{help_text, parse_args, Command};
-use commands::{run_bench, run_inspect, run_paginate, run_search, CmdOutcome};
+use commands::{run_bench, run_inspect, run_links, run_paginate, run_search, CmdOutcome};
 
 fn main() -> ExitCode {
     let cli_args = std::env::args().skip(1);
@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         }
         Command::Inspect(ref a) => run_inspect(a),
         Command::Paginate(ref a) => run_paginate(a),
+        Command::Links(ref a) => run_links(a),
         Command::Search(ref a) => run_search(a),
         Command::Bench(ref a) => run_bench(a),
     };
