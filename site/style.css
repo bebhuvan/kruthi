@@ -1,0 +1,166 @@
+@font-face{font-family:Garamond;src:url(fonts/garamond.woff2);font-display:swap}
+@font-face{font-family:"Source Serif";src:url(fonts/source-serif.woff2);font-display:swap}
+@font-face{font-family:Hanken;src:url(fonts/hanken.woff2);font-display:swap}
+@font-face{font-family:"Tiro Kannada";src:url(fonts/tiro-kannada.woff2);font-display:swap;unicode-range:U+0C80-0CFF,U+200C-200D,U+0964-0965}
+
+/* The colours, sizes and spaces are those of the app: settings.rs and covers.rs. */
+:root{--page:#fff;--ink:#14161a;--quiet:#5a5f67;--blue:#1f3f9c;--edge:clamp(20px,4.45vw,64px);
+  --garamond:Garamond,"Tiro Kannada",Georgia,serif;--face:var(--garamond);--scale:1;color-scheme:light}
+[data-paper=mist]{--page:#eff0f1}
+[data-paper=sky]{--page:#dde7ef;--ink:#10202c;--quiet:#49596a;--blue:#1b3a94}
+[data-paper=lilac]{--page:#d9d5e3;--ink:#1d1830;--quiet:#565069}
+[data-paper=leaf]{--page:#d8e4db;--ink:#13211a;--quiet:#46584d;--blue:#1c3c8e}
+[data-paper=night]{--page:#14161b;--ink:#c9ccd2;--quiet:#8b9099;--blue:#93aef0;color-scheme:dark}
+[data-face=serif]{--face:"Source Serif","Tiro Kannada",Georgia,serif;--scale:.88}
+[data-face=hanken]{--face:Hanken,"Tiro Kannada",sans-serif;--scale:.88}
+
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:var(--page);-webkit-text-size-adjust:100%}
+body{color:var(--ink);background:var(--page);font:400 22px/32px var(--garamond);font-feature-settings:"onum","kern","liga";-webkit-font-smoothing:antialiased;overflow-x:clip}
+a{color:inherit;text-decoration:none}
+a:hover,.link,[aria-current]{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.28em}
+button{font:inherit;color:inherit;background:none;border:0;text-align:left;cursor:pointer}
+:focus-visible{outline:1.5px solid currentColor;outline-offset:4px}
+h1,h2{font-weight:400;letter-spacing:-.025em;text-wrap:balance}
+h2{font-size:clamp(38px,4.6vw,68px);line-height:1.03}
+img{display:block;width:100%;height:auto}
+.quiet{color:var(--quiet)}
+.skip{position:absolute;left:-999px}.skip:focus{left:var(--edge);top:4px;z-index:2}
+
+header{display:flex;justify-content:space-between;align-items:center;height:92px;padding:0 var(--edge);font-size:20px}
+header .name{font-size:24px;text-decoration:none}
+nav{display:flex;gap:36px;white-space:nowrap}
+header a{padding:8px 0}
+
+/* What it is */
+#hello{display:grid;grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);gap:28px 72px;align-items:end;padding:clamp(20px,3.4vw,56px) var(--edge) clamp(36px,4.4vw,64px)}
+h1{font-size:clamp(50px,7.7vw,132px);line-height:.98;letter-spacing:-.035em;margin-left:-.03em;text-wrap:balance}
+#hello p{font-size:clamp(21px,1.75vw,26px);line-height:1.36;max-width:24em}
+#hello p+p{margin-top:.7em}
+
+/* The shelf */
+.shelf{--tall:clamp(280px,29vw,480px);position:relative;overflow-x:auto;scrollbar-width:none}
+.shelf::-webkit-scrollbar{display:none}
+.shelf:focus-visible{outline-offset:-4px}
+.row{display:flex;gap:40px;list-style:none;width:max-content;min-width:100%;padding:0 var(--edge);position:relative}
+.row::before{content:"";position:absolute;left:0;right:0;top:var(--tall);height:1.25px;background:var(--ink)}
+.hint{padding:26px var(--edge) 0;font-size:20px}
+.book{display:block;width:calc(var(--tall)*2/3)}
+.book:focus-visible{outline-offset:-3px}
+.cover{position:relative;display:block;container-type:inline-size;aspect-ratio:2/3;width:100%;overflow:hidden;box-shadow:inset 0 0 0 1px #14161a21;font-family:var(--garamond)}
+.cover b,.cover i{position:absolute;font-weight:400;font-style:normal}
+.cover b{left:7.8%;top:4.6%;font-size:calc(var(--s)*1cqw);line-height:1;letter-spacing:-.03em}
+.cover i{left:8.2%;bottom:5.4%;font-size:7.2cqw;line-height:1.1}
+[lang=kn] .cover b,.cover[lang=kn] b{line-height:1.42}[lang=kn] .cover i,.cover[lang=kn] i{line-height:1.45}
+.blue{background:#1d3d8f;color:#dbe5fc}.green{background:#1f4f3d;color:#d5ebd6}.yellow{background:#f2b61f;color:#2c1e02}.red{background:#b8241d;color:#fbe2d8}
+.sky{background:#a9cbe0;color:#0e2c3b}.plum{background:#4a1d33;color:#f3d3dc}.orange{background:#e2702a;color:#2f1002}.lime{background:#bfc866;color:#24290a}
+.title,.author{display:block;font-size:20px;line-height:25px}
+.title{margin-top:15px}.author{font-size:18px;color:var(--quiet)}
+[lang=kn] .title,[lang=kn] .author{line-height:29px}
+.book:hover .title{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.28em}
+
+/* What the app does. Pictures of pages have the colour of the site.
+   A line around them shows where the app's window ends. The app's shelves are always white. */
+.words{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px 80px;padding:0 var(--edge);max-width:1440px;margin:auto}
+p{text-wrap:pretty}
+.words p{max-width:25em;font-size:clamp(20px,1.7vw,24px);line-height:1.42;padding-top:.35em}
+.words p+p{padding-top:.8em}
+#why,#books,#reading,#notes,#yours,#kannada{padding-top:clamp(90px,11vw,168px)}
+.app{display:block;width:calc(100% - var(--edge)*2);max-width:1312px;margin:clamp(32px,3.6vw,56px) auto 0;outline:1.25px solid var(--ink)}
+/* The marked lines of the same picture, from between two lines to between two others. */
+#notes .near{display:block;position:relative;overflow:hidden;max-width:1440px;margin:clamp(32px,3.6vw,56px) auto 0;aspect-ratio:1440/384}
+.near img{position:absolute;width:200%;left:-100%;top:-190.4%}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:0 clamp(20px,2.8vw,40px);max-width:1440px;margin:auto;padding:0 var(--edge)}
+.pair .app{width:100%;margin-top:clamp(20px,2.8vw,40px)}
+.pair p{margin-top:14px;font-size:20px;line-height:28px}
+
+/* Type and paper */
+#type{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto 1fr;margin-top:clamp(32px,4vw,60px);font-family:var(--face)}
+.sample{grid-row:1/3;justify-self:end;width:min(100% - var(--edge) - 72px,560px);margin-right:72px;padding:22px 0 80px;font-size:calc(var(--size,22px)*var(--scale));line-height:var(--lead,32px);text-align:justify;min-height:900px}
+.sample p+p:not(.from){text-indent:1.5em}
+.sample .from{margin-top:1.2em;font-size:18px}
+.panel{padding:0 var(--edge) 56px 18px}
+.faces{margin:0 0 24px}
+.faces button{display:block;font-size:clamp(40px,4.7vw,68px);line-height:1.36;letter-spacing:-.02em;color:var(--quiet)}
+.faces button:nth-child(1){font-family:Garamond}.faces button:nth-child(2){font-family:"Source Serif";font-size:clamp(34px,4vw,58px)}.faces button:nth-child(3){font-family:Hanken;font-size:clamp(34px,4vw,58px)}
+.sizes{display:flex;align-items:baseline;gap:clamp(28px,3.6vw,52px);color:var(--quiet)}
+.sizes button{min-height:44px}
+.sizes button:nth-child(1){font-size:20px}.sizes button:nth-child(2){font-size:26px}.sizes button:nth-child(3){font-size:34px}
+.panel button[aria-pressed=true],.panel button:hover{color:var(--ink)}
+.papers{display:grid;grid-template-columns:repeat(6,1fr);min-height:380px;font:20px/28px var(--garamond)}
+.papers button{--quiet:inherit;display:flex;align-items:flex-end;padding:0 0 28px clamp(8px,1.2vw,18px);background:var(--page);color:var(--ink)}
+.papers button[data-paper=white]{--page:#fff;--ink:#14161a}.papers button[data-paper=mist]{--ink:#14161a}
+.papers button:focus-visible{outline-offset:-6px}
+.papers [aria-pressed=true] span,.papers button:hover span{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.28em}
+
+/* The word itself, as a cover as wide as the window */
+.word{background:#b8241d;color:#fbe2d8;display:flex;align-items:flex-end;justify-content:space-between;gap:5vw;margin-top:clamp(40px,6vw,90px);padding:clamp(8px,1vw,16px) var(--edge) clamp(24px,3.4vw,54px)}
+.kruthi{font-size:min(31vw,62svh);line-height:1.42;letter-spacing:-.03em;margin-left:-.03em;padding-bottom:.05em}
+.meaning{font-size:clamp(28px,3.6vw,54px);line-height:1.12;letter-spacing:-.02em;max-width:10em;text-wrap:balance}
+.source{margin-top:.9em;font-size:clamp(19px,1.5vw,22px);line-height:1.4;letter-spacing:0}
+
+/* Contents */
+#contents{max-width:1440px;margin:auto;padding:clamp(70px,9vw,130px) var(--edge) clamp(90px,12vw,180px)}
+#contents>h2{max-width:900px;margin:0 auto .6em}#contents dl+h2{margin-top:1.5em}#contents>p{max-width:900px;margin:auto;font-size:24px;line-height:34px}#contents>p+p{margin-top:.7em}
+#contents dl{max-width:900px;margin:auto}
+#contents dl div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.4fr);gap:0 32px;align-items:baseline;padding:13px 0}
+#contents dt{font-size:30px;line-height:36px;letter-spacing:-.01em}
+#contents dd{color:var(--quiet);line-height:30px}
+
+/* The door */
+#download{position:relative;background:#33307a;color:#f6efff;overflow:hidden}
+#download picture img{height:clamp(780px,60vw,1100px);object-fit:cover;object-position:62% 50%}
+.get{position:absolute;left:var(--edge);top:clamp(48px,9vw,130px);width:min(46vw,640px)}
+.get h2{font-size:clamp(52px,7vw,112px);line-height:.98;margin-bottom:.32em}
+.get ul{list-style:none;margin-bottom:26px;font-size:clamp(19px,1.5vw,21px)}
+.get li{display:flex;align-items:baseline;gap:18px}
+.get li a{flex:none;width:4.2em;font-size:30px;line-height:46px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
+.get li a:hover{color:#ffd84a}
+.get p{max-width:min(23em,36vw);font-size:20px;line-height:28px}.get p+p{margin-top:.8em}
+footer{position:absolute;left:var(--edge);bottom:32px;width:min(40vw,30em);font-size:17px;line-height:24px}
+footer a{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
+
+/* A book from the shelf, open at its first page */
+dialog{border:0;width:100vw;max-width:none;height:100dvh;max-height:none;background:var(--page);color:var(--ink);overflow:hidden}
+dialog[open]{display:grid;grid-template-columns:min(66.667dvh,50vw) minmax(0,1fr)}
+dialog::backdrop{background:var(--page)}
+.front{align-self:start}
+.front .cover{view-transition-name:cover}
+article{overflow-y:auto;height:100dvh;padding:90px max(var(--edge),10%) 100px;display:grid;justify-items:center;align-content:start}
+article:focus{outline:0}
+article>div{max-width:560px;width:100%}
+article h2{font-size:32px;line-height:40px;text-align:center;letter-spacing:0;margin-bottom:38px}
+article p{text-align:justify}article p+p{text-indent:1.5em}
+article .verse{text-align:left;line-height:39.5px}
+.close,.turn button{position:absolute;font-size:20px;line-height:44px}
+.close{right:var(--edge);top:14px}
+.turn button{right:var(--edge);bottom:16px;background:var(--page)}.turn button:first-child{right:calc(var(--edge) + 80px)}
+.close:hover,.turn button:hover{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.28em}
+::view-transition-group(cover){animation-duration:.42s;animation-timing-function:cubic-bezier(.2,.7,.1,1)}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.25s}
+
+/* Where the words do not fit beside the door they stand above it, on the same wall. */
+@media(max-width:980px){
+  #download{display:flex;flex-direction:column;background:#303075}
+  .get{position:static;order:-1;width:auto;padding:clamp(44px,8vw,80px) var(--edge) 0;z-index:1}.get p{max-width:26em}
+  #download picture img{height:118vw;object-position:50% 100%;-webkit-mask:linear-gradient(#0000,#000 7%);mask:linear-gradient(#0000,#000 7%)}
+  footer{width:auto;right:var(--edge);bottom:22px;font-size:15px;line-height:20px}
+}
+@media(max-width:860px){
+  header{height:72px;font-size:18px}nav{gap:clamp(13px,4.6vw,18px)}
+  nav a[href="#why"]{display:none}
+  .shelf{--tall:300px}.row{gap:22px}
+  .words,#type,#hello{grid-template-columns:minmax(0,1fr)}
+  .sample{grid-row:auto;justify-self:start;margin:0 var(--edge);width:auto;min-height:0;padding:0 0 56px;order:2;text-align:left;hyphens:auto}
+  .panel{padding:0 var(--edge) 40px}.papers{order:1;min-height:210px;margin-bottom:48px;font-size:17px}
+  .app{width:100%;max-width:560px;outline:0}.pair{display:block;padding:0}.pair p{padding:0 var(--edge)}
+  .papers button{padding:0 0 18px 7px}.papers button:first-child{padding-left:var(--edge)}
+  .word{display:block}.kruthi{font-size:60vw}.meaning{margin-top:9vw}
+  .near{aspect-ratio:1270/384!important}.near img{width:226.8%;left:-116.5%}
+  #contents dl div{display:block;padding:11px 0}#contents dt{font-size:27px}
+  dialog[open]{display:block;overflow-y:auto}
+  .front{width:min(56vw,34dvh);margin:72px auto 0}
+  article{height:auto;padding:40px var(--edge) 110px;overflow:visible}article p{text-align:left}
+  .close{position:fixed}.turn{position:fixed;inset:auto 0 0;height:60px;background:var(--page);display:flex;justify-content:space-between;padding:8px var(--edge)}.turn button,.turn button:first-child{position:static}
+}
+@media(prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}

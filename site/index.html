@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en" data-paper="white">
+<head>
+<meta charset="utf-8">
+<title>Kruthi, a beautiful ebook reader</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Kruthi is a free, open source app for reading ebooks on Linux, Windows and Mac, in English and Kannada.">
+<meta name="theme-color" content="#ffffff">
+<meta property="og:title" content="Kruthi, a beautiful ebook reader">
+<meta property="og:description" content="Kruthi is a free, open source app for reading ebooks on Linux, Windows and Mac, in English and Kannada.">
+<meta property="og:image" content="img/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/icon.ico" sizes="any">
+<link rel="apple-touch-icon" href="img/icon-256.png">
+<link rel="preload" href="fonts/garamond.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#why">Skip the shelf</a>
+
+<header>
+  <a class="name" href="#top" aria-current="page">Kruthi</a>
+  <nav>
+    <a href="#why">Why</a>
+    <a href="#books">What it does</a>
+    <a href="https://github.com/bebhuvan/kruthi">GitHub</a>
+    <a href="#download">Download</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <section id="hello">
+    <h1>A beautiful reader for your ebooks</h1>
+    <div>
+      <p>Kruthi is a free app for reading ebooks on Linux, Windows and Mac. It gives them the care of a well-made printed book, in English and in Kannada, and keeps everything else out of the way.</p>
+      <p><a class="link" href="#download">Download the beta</a></p>
+    </div>
+  </section>
+
+  <section class="shelf" aria-label="Books to try" tabindex="0">
+    <ul class="row">
+        <li><button class="book" data-book="moby" aria-label="Moby-Dick, Herman Melville: read the first page">
+          <span class="cover blue" style="--s:20"><b>Moby-Dick</b><i>Herman Melville</i></span>
+          <span class="title">Moby-Dick</span><span class="author">Herman Melville</span></button></li>
+        <li><button class="book" data-book="vachana" lang="kn" aria-label="ವಚನಗಳು, ಬಸವಣ್ಣ: read the first page">
+          <span class="cover yellow" style="--s:15"><b>ವಚನಗಳು</b><i>ಬಸವಣ್ಣ</i></span>
+          <span class="title">ವಚನಗಳು</span><span class="author">ಬಸವಣ್ಣ</span></button></li>
+        <li><button class="book" data-book="pride" aria-label="Pride and Prejudice, Jane Austen: read the first page">
+          <span class="cover plum" style="--s:20"><b>Pride<br>and<br>Prejudice</b><i>Jane Austen</i></span>
+          <span class="title">Pride and Prejudice</span><span class="author">Jane Austen</span></button></li>
+        <li><button class="book" data-book="time" aria-label="The Time Machine, H. G. Wells: read the first page">
+          <span class="cover orange" style="--s:20"><b>The<br>Time<br>Machine</b><i>H. G. Wells</i></span>
+          <span class="title">The Time Machine</span><span class="author">H. G. Wells</span></button></li>
+        <li><button class="book" data-book="gitanjali" aria-label="Gitanjali, Rabindranath Tagore: read the first page">
+          <span class="cover green" style="--s:20"><b>Gitanjali</b><i>Rabindranath Tagore</i></span>
+          <span class="title">Gitanjali</span><span class="author">Rabindranath Tagore</span></button></li>
+        <li><button class="book" data-book="middlemarch" aria-label="Middlemarch, George Eliot: read the first page">
+          <span class="cover sky" style="--s:17.6"><b>Middlemarch</b><i>George Eliot</i></span>
+          <span class="title">Middlemarch</span><span class="author">George Eliot</span></button></li>
+        <li><button class="book" data-book="anna" aria-label="Anna Karenina, Leo Tolstoy: read the first page">
+          <span class="cover red" style="--s:20"><b>Anna<br>Karenina</b><i>Leo Tolstoy</i></span>
+          <span class="title">Anna Karenina</span><span class="author">Leo Tolstoy</span></button></li>
+        <li><button class="book" data-book="dubliners" aria-label="Dubliners, James Joyce: read the first page">
+          <span class="cover lime" style="--s:20"><b>Dubliners</b><i>James Joyce</i></span>
+          <span class="title">Dubliners</span><span class="author">James Joyce</span></button></li>
+    </ul>
+  </section>
+  <p class="quiet hint">Pick a book to read its first page.</p>
+
+  <section id="why" class="words">
+    <h2>Why Kruthi exists</h2>
+    <div>
+      <p>It began with a frustration. We could not find an ebook reader that was a pleasure to look at and ran on every kind of computer. So we are making one.</p>
+      <p>Kruthi is meant to be fast and clean, and looked after for years. It is <a class="link" href="https://github.com/bebhuvan/kruthi">open source</a>, so anyone can see how it works and help. It asks for no account, and your books, your notes and what you read stay on your computer.</p>
+    </div>
+  </section>
+
+  <section id="books">
+    <div class="words">
+      <h2>Add your books</h2>
+      <p>Kruthi opens EPUB files, like the free classics from <a class="link" href="https://standardebooks.org">Standard Ebooks</a> and <a class="link" href="https://www.gutenberg.org">Project Gutenberg</a>. Add one book or a whole folder. The books you are reading wait on the first shelf, and you can make and name shelves of your own.</p>
+    </div>
+    <picture class="app">
+      <source media="(max-width: 860px)" srcset="img/library-n.webp" width="1370" height="1060">
+      <img src="img/library-w.webp" width="2880" height="1200" loading="lazy" alt="The shelves in Kruthi. A shelf called Now holds Persuasion, Gitanjali, Anna Karenina and Pride and Prejudice, each with the page it is open at.">
+    </picture>
+    <div class="pair">
+      <div>
+    <picture class="app">
+      <img src="img/book-w.webp" width="2880" height="1800" loading="lazy" alt="One book in Kruthi: the cover of Moby-Dick, its title and author, its first sentence, Call me Ishmael, and a link that says Begin reading.">
+    </picture>
+        <p>Each book has a page of its own.</p>
+      </div>
+      <div>
+    <picture class="app">
+      <source media="(max-width: 860px)" srcset="img/all-n.webp" width="1408" height="1072">
+      <img src="img/all-w.webp" width="2880" height="1800" loading="lazy" alt="All books in Kruthi: thirteen titles in a list with their authors, a field to find a book or author, and the cover of the chosen one.">
+    </picture>
+        <p>All of them are in one list, to look through or search.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="reading">
+    <div class="words">
+      <h2>Read them</h2>
+      <p>The page fills the window, two at a time if there is room, with no buttons around it. Lines are spaced evenly, as a good printer would do it. Footnotes open in the margin, so you never lose your place.</p>
+    </div>
+    <picture class="app">
+      <source media="(max-width: 860px)" srcset="img/moby-n-white.webp" width="1170" height="2580">
+      <img data-shot="moby" src="img/moby-w-white.webp" width="2880" height="1800" loading="lazy" alt="Moby-Dick open in Kruthi: two pages, with one passage marked in blue and one in yellow, a reader’s note in red in the right margin, and a footnote in blue in the left.">
+    </picture>
+  </section>
+
+  <section id="notes">
+    <div class="words">
+      <h2>Write in them</h2>
+      <p>Drag over a passage to colour it, then write what you think in the margin. Every note from every book is also kept on one page, where you can search them and save them as a file.</p>
+    </div>
+    <picture class="near">
+      <source srcset="img/moby-w-white.webp">
+      <img data-shot="moby" data-shape="w" src="img/moby-w-white.webp" width="2880" height="1800" loading="lazy" alt="A closer look at the passage marked in yellow, with the note “Everyone at my office, by the window.” beside it.">
+    </picture>
+    <picture class="app">
+      <source media="(max-width: 860px)" srcset="img/notes-n.webp" width="1880" height="460">
+      <img src="img/notes-w.webp" width="2880" height="1800" loading="lazy" alt="The Notes page in Kruthi: marked passages from Pride and Prejudice and Anna Karenina in green and pink, with a note in red. They can be searched, filtered by colour, or saved as a file.">
+    </picture>
+  </section>
+
+  <section id="yours" class="words">
+    <h2>Make the page yours</h2>
+    <p>There are three typefaces for English and three for Kannada, three sizes, and six papers, one of them for the night. Try them here. The whole site changes with you.</p>
+  </section>
+  <section id="type" aria-label="Typeface, size and paper">
+    <div class="sample" aria-live="off">
+      <p>There was no possibility of taking a walk that day. We had been wandering, indeed, in the leafless shrubbery an hour in the morning; but since dinner (Mrs. Reed, when there was no company, dined early) the cold winter wind had brought with it clouds so sombre, and a rain so penetrating, that further out-door exercise was now out of the question.</p>
+      <p>I was glad of it: I never liked long walks, especially on chilly afternoons: dreadful to me was the coming home in the raw twilight, with nipped fingers and toes, and a heart saddened by the chidings of Bessie, the nurse, and humbled by the consciousness of my physical inferiority to Eliza, John, and Georgiana Reed.</p>
+      <p>The said Eliza, John, and Georgiana were now clustered round their mama in the drawing-room: she lay reclined on a sofa by the fireside, and with her darlings about her (for the time neither quarrelling nor crying) looked perfectly happy.</p>
+      <p class="quiet from">Jane Eyre</p>
+    </div>
+    <div class="panel">
+      <div class="faces" role="group" aria-label="Typeface">
+        <button data-face="garamond" aria-pressed="true">EB Garamond</button>
+        <button data-face="serif" aria-pressed="false">Source Serif</button>
+        <button data-face="hanken" aria-pressed="false">Hanken Grotesk</button>
+      </div>
+      <div class="sizes" role="group" aria-label="Size">
+        <button data-size="small" aria-pressed="false">Small</button>
+        <button data-size="medium" aria-pressed="true">Medium</button>
+        <button data-size="large" aria-pressed="false">Large</button>
+      </div>
+    </div>
+    <div class="papers" role="group" aria-label="Paper">
+      <button data-paper="white" aria-pressed="true"><span>White</span></button>
+      <button data-paper="mist" aria-pressed="false"><span>Mist</span></button>
+      <button data-paper="sky" aria-pressed="false"><span>Sky</span></button>
+      <button data-paper="lilac" aria-pressed="false"><span>Lilac</span></button>
+      <button data-paper="leaf" aria-pressed="false"><span>Leaf</span></button>
+      <button data-paper="night" aria-pressed="false"><span>Night</span></button>
+    </div>
+  </section>
+  <picture class="app">
+    <source media="(max-width: 860px)" srcset="img/settings-n.webp" width="1344" height="1580">
+    <img src="img/settings-w.webp" width="2880" height="1800" loading="lazy" alt="Settings in Kruthi: typeface, Kannada typeface, size, paper, night, pages, what to start with and covers, beside a page that shows the result.">
+  </picture>
+
+  <section id="kannada">
+    <div class="words">
+      <h2>In Kannada too</h2>
+      <p>Letters join as they should, long words break between syllables, and a book can move between Kannada and English in the middle of a line. The pages below are vachanas by Basavanna, from the twelfth century.</p>
+    </div>
+    <picture class="app">
+      <source media="(max-width: 860px)" srcset="img/vachana-n-white.webp" width="1440" height="1620">
+      <img data-shot="vachana" src="img/vachana-w-white.webp" width="2880" height="1160" loading="lazy" alt="Two Kannada vachanas open side by side in Kruthi, with the meaning of a word in the margin.">
+    </picture>
+    <div class="word">
+      <p class="kruthi" lang="kn">ಕೃತಿ</p>
+      <div class="meaning">
+        <p>Kruthi is a Kannada word for a literary work.</p>
+        <p class="source"><a class="link" href="https://alar.ink/dictionary/kannada/english/%E0%B2%95%E0%B3%83%E0%B2%A4%E0%B2%BF">See it in Alar, the Kannada dictionary</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="contents">
+    <h2>The small things</h2>
+    <dl>
+      <div><dt>Your place</dt><dd>Kruthi opens with the book you were reading, on the page where you stopped.</dd></div>
+      <div><dt>Search</dt><dd>Find a book by its title or author. Typing bronte finds Brontë.</dd></div>
+      <div><dt>Covers</dt><dd>Keep the one that came with the book, use a picture of your own, or have a plain one like those above.</dd></div>
+      <div><dt>Corrections</dt><dd>If a book arrives with a wrong title or author, type over it.</dd></div>
+      <div><dt>Night</dt><dd>Pages can turn dark by themselves every evening, between hours you choose.</dd></div>
+      <div><dt>Size</dt><dd>An 8 MB download on Linux, written in Rust, with no web browser inside.</dd></div>
+    </dl>
+    <h2>Not yet</h2>
+    <p>Kruthi is a beta. It does not work with screen readers yet, it has no dictionary, and it cannot open copy-protected books, which includes most of those sold by the big shops. An Android app is being tested.</p>
+    <p>The pictures here are a step ahead of the first beta. Its shelves are still pale grey, and its White and Snow papers will become Mist and White in the next one.</p>
+  </section>
+
+  <section id="download">
+    <picture>
+      <source media="(max-width: 980px)" srcset="img/door-tall.jpg" width="1200" height="1880">
+      <img src="img/door-wide.jpg" width="2880" height="1500" loading="lazy" alt="A book standing open like a doorway, with yellow light coming out and a small figure about to step in.">
+    </picture>
+    <div class="get">
+      <h2>Download the&nbsp;beta</h2>
+      <ul>
+        <li><a href="https://github.com/bebhuvan/kruthi/releases/download/beta/kruthi-linux-x86_64.tar.gz">Linux</a> 64-bit Intel and AMD</li>
+        <li><a href="https://github.com/bebhuvan/kruthi/releases/download/beta/kruthi-beta-windows.zip">Windows</a> 64-bit Intel and AMD</li>
+        <li><a href="https://github.com/bebhuvan/kruthi/releases/download/beta/kruthi-beta-mac.dmg">Mac</a> macOS 11 or later</li>
+      </ul>
+      <p>On Linux, unpack it and run ./install.sh in the folder. The Windows and Mac versions are newer and less tried. They are not signed yet, so your computer will warn you the first time you open one.</p>
+      <p><a class="link" href="https://github.com/bebhuvan/kruthi">Source code on GitHub</a></p>
+    </div>
+    <footer>
+      <p>Kruthi is free under the MIT or Apache 2.0 licence. Kannada meanings are from <a href="https://alar.ink">Alar</a>, the dictionary by V. Krishna, under the <a href="https://opendatacommons.org/licenses/odbl/summary/">Open Database License</a>.</p>
+    </footer>
+  </section>
+</main>
+
+<dialog id="open" aria-label="First page">
+  <div class="front"></div>
+  <article tabindex="-1" autofocus></article>
+  <form method="dialog"><button class="close">Close</button></form>
+  <div class="turn"><button data-turn="-1">Previous</button><button data-turn="1">Next</button></div>
+</dialog>
+
+  <template id="moby"><div>
+    <h2>Loomings</h2>
+    <p>Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people’s hats off—then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.</p>
+  </div></template>
+  <template id="vachana"><div lang="kn">
+    <h2>೧</h2><p class="verse">ಕಳಬೇಡ, ಕೊಲಬೇಡ, ಹುಸಿಯ ನುಡಿಯಲು ಬೇಡ,<br>ಮುನಿಯಬೇಡ, ಅನ್ಯರಿಗೆ ಅಸಹ್ಯಬಡಬೇಡ,<br>ತನ್ನ ಬಣ್ಣಿಸಬೇಡ, ಇದಿರ ಹಳಿಯಲು ಬೇಡ.<br>ಇದೇ ಅಂತರಂಗಶುದ್ಧಿ, ಇದೇ ಬಹಿರಂಗಶುದ್ಧಿ<br>ಇದೇ ನಮ್ಮ ಕೂಡಲಸಂಗಮದೇವರನೊಲಿಸುವ ಪರಿ.</p>
+  </div></template>
+  <template id="pride"><div>
+    <h2>Chapter 1</h2>
+    <p>It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.</p>
+    <p>However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered the rightful property of some one or other of their daughters.</p>
+    <p>“My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”</p>
+    <p>Mr. Bennet replied that he had not.</p>
+    <p>“But it is,” returned she; “for Mrs. Long has just been here, and she told me all about it.”</p>
+    <p>Mr. Bennet made no answer.</p>
+    <p>“Do you not want to know who has taken it?” cried his wife impatiently.</p>
+    <p>“You want to tell me, and I have no objection to hearing it.”</p>
+    <p>This was invitation enough.</p>
+  </div></template>
+  <template id="time"><div>
+    <h2>Introduction</h2>
+    <p>The Time Traveller (for so it will be convenient to speak of him) was expounding a recondite matter to us. His pale grey eyes shone and twinkled, and his usually pale face was flushed and animated. The fire burnt brightly, and the soft radiance of the incandescent lights in the lilies of silver caught the bubbles that flashed and passed in our glasses. Our chairs, being his patents, embraced and caressed us rather than submitted to be sat upon, and there was that luxurious after-dinner atmosphere, when thought runs gracefully free of the trammels of precision.</p>
+  </div></template>
+  <template id="gitanjali"><div>
+    <h2>1</h2>
+    <p>Thou hast made me endless, such is thy pleasure. This frail vessel thou emptiest again and again, and fillest it ever with fresh life.</p>
+    <p>This little flute of a reed thou hast carried over hills and dales, and hast breathed through it melodies eternally new.</p>
+    <p>At the immortal touch of thy hands my little heart loses its limits in joy and gives birth to utterance ineffable.</p>
+    <p>Thy infinite gifts come to me only on these very small hands of mine. Ages pass, and still thou pourest, and still there is room to fill.</p>
+  </div></template>
+  <template id="middlemarch"><div>
+    <h2>Miss Brooke</h2>
+    <p>Miss Brooke had that kind of beauty which seems to be thrown into relief by poor dress. Her hand and wrist were so finely formed that she could wear sleeves not less bare of style than those in which the Blessed Virgin appeared to Italian painters; and her profile as well as her stature and bearing seemed to gain the more dignity from her plain garments, which by the side of provincial fashion gave her the impressiveness of a fine quotation from the Bible,—or from one of our elder poets,—in a paragraph of to-day’s newspaper.</p>
+  </div></template>
+  <template id="anna"><div>
+    <h2>Chapter 1</h2>
+    <p>Happy families are all alike; every unhappy family is unhappy in its own way.</p>
+    <p>Everything was in confusion in the Oblonskys’ house. The wife had discovered that the husband was carrying on an intrigue with a French girl, who had been a governess in their family, and she had announced to her husband that she could not go on living in the same house with him. This position of affairs had now lasted three days, and not only the husband and wife themselves, but all the members of their family and household, were painfully conscious of it.</p>
+  </div></template>
+  <template id="dubliners"><div>
+    <h2>The Sisters</h2>
+    <p>There was no hope for him this time: it was the third stroke. Night after night I had passed the house (it was vacation time) and studied the lighted square of window: and night after night I had found it lighted in the same way, faintly and evenly. If he was dead, I thought, I would see the reflection of candles on the darkened blind for I knew that two candles must be set at the head of a corpse.</p>
+  </div></template>
+
+<script src="site.js"></script>
+</body>
+</html>
