@@ -11,4 +11,4 @@ Kruthi is an ebook reader for EPUB books, in English and Kannada. **This is a be
 - On Windows, choose *More info*, then *Run anyway*.
 - On a Mac, close the warning, open *System Settings*, then *Privacy & Security*, and choose *Open Anyway* near the end of the page.
 
-**If something goes wrong**, please [say so here](https://github.com/bebhuvan/vellum/issues/new), with your system, what you did and what happened. A picture of the window helps.
+**If something goes wrong**, please [say so here](https://github.com/bebhuvan/kruthi/issues/new), with your system, what you did and what happened. A picture of the window helps.
