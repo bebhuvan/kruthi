@@ -9,8 +9,9 @@ use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, Zone, EDGE, NA
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
 use crate::library::{Row, ShelfKind};
+use crate::settings::Paper;
 
-const RED: Ink = Ink::new(0xa3182c);
+const RED: Ink = Paper::White.palette().red;
 
 const T18: Type = Type::size(18.0);
 const T20: Type = Type::size(20.0);
@@ -426,7 +427,11 @@ impl App {
         let title = |id: &String| self.lib.get(id).map(|b| b.title.clone()).unwrap_or_default();
         match import.known.as_slice() {
             [] => {}
-            [one] => report.push(format!("{} was already here.", title(one))),
+            [one] => {
+                let has_notes = self.engine.list_highlights(one).is_ok_and(|h| !h.is_empty());
+                let notes = if has_notes { ", with your notes" } else { "" };
+                report.push(format!("{} was already here{notes}.", title(one)));
+            }
             many => report.push(format!("{} were already here.", capital(&in_words(many.len())))),
         }
         match import.protected {
@@ -697,7 +702,7 @@ impl App {
         }
         y += 36.0;
         let words = self.notice.clone().unwrap_or_else(|| {
-            "Removed. Your place is kept, and comes back with the book if you add it again."
+            "Removed. Your notes and your place are kept, and come back with the book if you add it again."
                 .into()
         });
         for text in self.cv.setter.wrap(&words, T26, room) {

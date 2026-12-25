@@ -28,6 +28,8 @@ enum Message {
     Work,
     Add(Vec<PathBuf>),
     Cover(String, PathBuf),
+    /// Something went wrong, in words for the person.
+    Notice(String),
     /// A dialog was closed.
     Answered,
 }
@@ -44,6 +46,8 @@ struct Desk {
     shown: Option<Shown>,
     frame: Pixmap,
     modifiers: ModifiersState,
+    /// Opened when it is first needed. It holds what was copied from here.
+    clipboard: Option<arboard::Clipboard>,
     /// A dialog is open. There is never more than one.
     is_asking: bool,
     /// Where the window of an input method was last placed.
@@ -73,6 +77,7 @@ pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
         shown: None,
         frame: Pixmap::new(1, 1),
         modifiers: ModifiersState::empty(),
+        clipboard: None,
         is_asking: false,
         caret_area: None,
         failure: None,
@@ -166,8 +171,14 @@ impl Desk {
 
     fn answer(&mut self, request: Request, events: &ActiveEventLoop) {
         let Some(shown) = &self.shown else { return };
-        let is_question =
-            matches!(request, Request::PickFiles | Request::PickFolder | Request::PickPicture(_));
+        let is_question = !matches!(
+            request,
+            Request::OpenAddress(_)
+                | Request::Copy(_)
+                | Request::Paste
+                | Request::ToggleFullScreen
+                | Request::Quit
+        );
         if is_question && std::mem::replace(&mut self.is_asking, true) {
             return;
         }
@@ -202,6 +213,25 @@ impl Desk {
                 let dialog = dialog.set_title("Choose a cover").add_filter("Pictures", kinds);
                 ask(Box::new(|| dialog.pick_file().map(|f| Message::Cover(id, f))));
             }
+            Request::SaveText { name, text } => {
+                let dialog = dialog.set_title("Save your notes").set_file_name(name);
+                ask(Box::new(move || {
+                    let err = std::fs::write(dialog.save_file()?, text).err()?;
+                    Some(Message::Notice(format!("The file could not be written ({err}).")))
+                }));
+            }
+            Request::Copy(text) => {
+                let copied = self.clipboard().map(|c| c.set_text(text));
+                if !matches!(copied, Some(Ok(()))) {
+                    self.app.notice("The words could not be copied.".into());
+                }
+            }
+            Request::Paste => {
+                // Nothing happens if there is no text to paste.
+                if let Some(Ok(text)) = self.clipboard().map(arboard::Clipboard::get_text) {
+                    self.app.input(Input::Text(text));
+                }
+            }
             Request::OpenAddress(address) => open_address(&address),
             Request::ToggleFullScreen => {
                 let is_full = shown.window.fullscreen().is_some();
@@ -209,6 +239,13 @@ impl Desk {
             }
             Request::Quit => events.exit(),
         }
+    }
+
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()
     }
 
     fn update_cursor(&self) {
@@ -294,6 +331,7 @@ impl ApplicationHandler<Message> for Desk {
             }
             Message::Add(files) => self.app.add(files),
             Message::Cover(id, file) => self.app.choose_cover(&id, &file),
+            Message::Notice(words) => self.app.notice(words),
             Message::Answered => self.is_asking = false,
         }
         self.redraw();

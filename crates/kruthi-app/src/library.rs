@@ -265,13 +265,20 @@ impl Library {
 
     /// Books whose title or author has all the words of `query`.
     pub fn find(&self, query: &str) -> Vec<usize> {
-        let words: Vec<String> = query.split_whitespace().map(plain_letters).collect();
-        let matches = |book: &Book| {
-            let text = plain_letters(&format!("{} {}", book.title, book.author));
-            words.iter().all(|w| text.contains(w.as_str()))
-        };
+        let words = search_words(query);
+        let matches = |book: &Book| has_words(&format!("{} {}", book.title, book.author), &words);
         (0..self.books.len()).filter(|&i| matches(&self.books[i])).collect()
     }
+}
+
+/// The words of a search, for [`has_words`].
+pub(crate) fn search_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(plain_letters).collect()
+}
+
+pub(crate) fn has_words(text: &str, words: &[String]) -> bool {
+    let text = plain_letters(text);
+    words.iter().all(|w| text.contains(w.as_str()))
 }
 
 /// Lower case and without the accents of European languages, so `bronte` finds Brontë.

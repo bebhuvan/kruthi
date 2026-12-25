@@ -17,6 +17,7 @@ softbuffer = { workspace = true }
 vello_cpu = { workspace = true }
 image = { workspace = true }
 rfd = { workspace = true }
+arboard = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
