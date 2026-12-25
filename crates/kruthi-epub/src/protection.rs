@@ -40,14 +40,16 @@ pub fn encrypted_files<R: Read + Seek>(
 ///
 /// Encrypted chapters decode to random characters, so opening such a book would
 /// show and index garbage. Encrypted non-chapter files only produce a warning.
-pub fn check_chapters(
+pub fn check_chapters<R: Read + Seek>(
+    container: &EpubContainer<R>,
     encrypted: &[String],
     opf: &OpfPackage,
     warnings: &mut Warnings,
 ) -> Result<(), EpubError> {
-    if encrypted
+    if opf
+        .spine
         .iter()
-        .any(|path| opf.spine_index_for_href(path).is_some())
+        .any(|item| is_encrypted(container, encrypted, &item.href))
     {
         return Err(EpubError::DrmProtected);
     }
@@ -55,6 +57,22 @@ pub fn check_chapters(
         warnings.push(&format!("{} encrypted file(s) cannot be shown", encrypted.len()));
     }
     Ok(())
+}
+
+/// Whether `path` names an encrypted file, found the same way as when reading it so
+/// that differences in case or encoding cannot hide the encryption.
+pub fn is_encrypted<R: Read + Seek>(
+    container: &EpubContainer<R>,
+    encrypted: &[String],
+    path: &str,
+) -> bool {
+    if encrypted.is_empty() {
+        return false;
+    }
+    let entry = container.resolve_entry_index(path).ok();
+    encrypted.iter().any(|other| {
+        other == path || (entry.is_some() && container.resolve_entry_index(other).ok() == entry)
+    })
 }
 
 fn encrypted_paths(doc: &roxmltree::Document<'_>) -> Vec<String> {

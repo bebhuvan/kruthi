@@ -120,7 +120,7 @@ impl<R: Read + Seek> EpubContainer<R> {
     }
 
     /// Resolve a path to a ZIP entry index with exact -> case-insensitive -> percent-decoded fallback.
-    fn resolve_entry_index(&self, path: &str) -> Result<usize, EpubError> {
+    pub fn resolve_entry_index(&self, path: &str) -> Result<usize, EpubError> {
         let norm = normalize_archive_path(path)?;
         let decoded_norm = if path.contains('%') {
             let decoded = percent_decode(&norm)?;

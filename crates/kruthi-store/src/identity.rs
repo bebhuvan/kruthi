@@ -5,6 +5,7 @@ use rusqlite::{params, OptionalExtension};
 use crate::error::{Result, StoreError};
 use crate::library::{row_to_book, BOOK_COLUMNS};
 use crate::models::BookRecord;
+use crate::sync::book_is_deleted;
 use crate::Store;
 
 /// What is known about a book file before it has a library record.
@@ -36,7 +37,7 @@ impl Store {
         let by_contents = self
             .conn
             .prepare_cached(&format!(
-                "SELECT {BOOK_COLUMNS} FROM books WHERE file_hash = ?1 OR id = ?1
+                "SELECT {BOOK_COLUMNS} FROM books WHERE file_hash = ?1 OR opened_edition = ?1 OR id = ?1
                  {PREFER_ACTIVE} LIMIT 1"
             ))?
             .query_row(params![identity.fingerprint], row_to_book)
@@ -47,8 +48,13 @@ impl Store {
 
         let same_work = |book: &BookRecord| {
             let title = normalize(identity.title);
-            !title.is_empty()
-                && normalize(&book.title) == title
+            let same_title = if title.is_empty() {
+                // Earlier versions saved the ID as the title of an untitled book.
+                book.file_hash.is_none() && book.title == book.id
+            } else {
+                normalize(&book.title) == title
+            };
+            same_title
                 && book.authors.len() == identity.authors.len()
                 && book
                     .authors
@@ -83,6 +89,31 @@ impl Store {
             .query_row(params![book_id], row_to_book)
             .optional()
             .map_err(StoreError::from)
+    }
+
+    /// Whether a book was deleted, even if only the deletion was synced to this
+    /// device and there is no record of the book itself.
+    pub fn is_book_deleted(&self, book_id: &str) -> Result<bool> {
+        book_is_deleted(&self.conn, book_id)
+    }
+
+    /// Fingerprint of the file last opened on this device. Unlike
+    /// [`BookRecord::file_hash`] it is never synced.
+    pub fn opened_edition(&self, book_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT opened_edition FROM books WHERE id = ?1")?
+            .query_row(params![book_id], |row| row.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// Record which file was opened, once the search index of any other is cleared.
+    pub fn set_opened_edition(&mut self, book_id: &str, edition: Option<&str>) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE books SET opened_edition = ?2 WHERE id = ?1")?
+            .execute(params![book_id, edition])?;
+        Ok(())
     }
 }
 

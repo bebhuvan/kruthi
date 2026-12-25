@@ -563,7 +563,7 @@ fn materialize_entity_tx(
     inserted_op_ids: Option<&BTreeSet<String>>,
 ) -> Result<MaterializeOutcome> {
     if entity_type == EntityType::ReadingProgress {
-        let latest = query_latest_op_tx(tx, entity_type, entity_id, OpKind::Upsert)?;
+        let latest = query_latest_op(tx, entity_type, entity_id, OpKind::Upsert)?;
         let Some(op) = latest else {
             return Ok(MaterializeOutcome::Superseded);
         };
@@ -577,8 +577,8 @@ fn materialize_entity_tx(
         return materialize_book_tx(tx, entity_id, inserted_op_ids);
     }
 
-    let latest_delete = query_latest_op_tx(tx, entity_type, entity_id, OpKind::Delete)?;
-    let latest_upsert = query_latest_op_tx(tx, entity_type, entity_id, OpKind::Upsert)?;
+    let latest_delete = query_latest_op(tx, entity_type, entity_id, OpKind::Delete)?;
+    let latest_upsert = query_latest_op(tx, entity_type, entity_id, OpKind::Upsert)?;
 
     match (latest_delete, latest_upsert) {
         (None, Some(u)) => {
@@ -609,11 +609,13 @@ fn materialize_book_tx(
     book_id: &str,
     inserted_op_ids: Option<&BTreeSet<String>>,
 ) -> Result<MaterializeOutcome> {
-    let latest = |kind| query_latest_op_tx(tx, EntityType::Book, book_id, kind);
+    let latest = |kind| query_latest_op(tx, EntityType::Book, book_id, kind);
     let delete = latest(OpKind::Delete)?;
     let restore = latest(OpKind::Restore)?;
     let details = newer(latest(OpKind::Upsert)?, restore.clone());
-    let deleted = delete.filter(|d| restore.is_none_or(|r| r.order() < d.order()));
+    let deleted = delete
+        .clone()
+        .filter(|d| restore.as_ref().is_none_or(|r| r.order() < d.order()));
 
     let Some(details) = details else {
         let Some(deleted) = deleted else {
@@ -628,6 +630,14 @@ fn materialize_book_tx(
     if deleted.is_some() {
         clear_book_chunks_tx(tx, book_id)?;
     }
+    if deleted.is_none() && delete.is_some() {
+        // A restore that just arrived counts even if a later update has the details.
+        if let (Some(restore), Some(inserted)) = (&restore, inserted_op_ids) {
+            if inserted.contains(&restore.op_id) {
+                return Ok(MaterializeOutcome::Applied);
+            }
+        }
+    }
     let winner = deleted.unwrap_or(details);
     Ok(outcome_for_winner(&winner.op_id, inserted_op_ids))
 }
@@ -640,12 +650,12 @@ fn newer(a: Option<StoredOpRow>, b: Option<StoredOpRow>) -> Option<StoredOpRow> 
 }
 
 /// Whether the known operations or the stored row say that a book is deleted.
-pub(crate) fn book_is_deleted_tx(tx: &Transaction<'_>, book_id: &str) -> Result<bool> {
-    if let Some(delete) = query_latest_op_tx(tx, EntityType::Book, book_id, OpKind::Delete)? {
-        let restore = query_latest_op_tx(tx, EntityType::Book, book_id, OpKind::Restore)?;
+pub(crate) fn book_is_deleted(conn: &Connection, book_id: &str) -> Result<bool> {
+    if let Some(delete) = query_latest_op(conn, EntityType::Book, book_id, OpKind::Delete)? {
+        let restore = query_latest_op(conn, EntityType::Book, book_id, OpKind::Restore)?;
         return Ok(restore.is_none_or(|r| r.order() < delete.order()));
     }
-    let row_is_deleted = tx
+    let row_is_deleted = conn
         .prepare_cached("SELECT deleted_at IS NOT NULL FROM books WHERE id = ?1")?
         .query_row(params![book_id], |row| row.get(0))
         .optional()?;
@@ -662,13 +672,13 @@ fn outcome_for_winner(
     }
 }
 
-fn query_latest_op_tx(
-    tx: &Transaction<'_>,
+fn query_latest_op(
+    conn: &Connection,
     entity_type: EntityType,
     entity_id: &str,
     op_kind: OpKind,
 ) -> Result<Option<StoredOpRow>> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = conn.prepare_cached(
         "SELECT op_id, payload, created_at, hlc_ts
          FROM sync_ops
          WHERE entity_type = ?1 AND entity_id = ?2 AND op_kind = ?3

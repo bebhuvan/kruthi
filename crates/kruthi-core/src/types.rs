@@ -61,10 +61,12 @@ pub struct BookSummary {
     /// The book had been deleted, and adding it again brought back its highlights.
     #[serde(default)]
     pub restored: bool,
-    /// The library held another edition. Its highlights carry over, and the book
-    /// needs indexing again before it can be searched.
+    /// This device had another edition. Its highlights carry over.
     #[serde(default)]
     pub edition_changed: bool,
+    /// The book can be searched. If not, it needs [`crate::KruthiEngine::index_book`].
+    #[serde(default)]
+    pub indexed: bool,
     /// Defects in the file that were worked around, for display or diagnostics.
     #[serde(default)]
     pub warnings: Vec<String>,

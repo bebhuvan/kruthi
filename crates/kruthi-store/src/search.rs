@@ -190,7 +190,8 @@ pub fn escape_fts5_query(raw: &str) -> Option<String> {
 impl Store {
     /// Up to `max_chars` of indexed text on each side of a position, as `(before, after)`.
     ///
-    /// Returns `None` if the chapter is not indexed or ends before the position.
+    /// Returns `None` if the chapter is not indexed. The text can be shorter than
+    /// asked for, because it comes from a single search chunk.
     pub fn indexed_text_around(
         &self,
         book_id: &str,
@@ -201,7 +202,10 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT char_offset, body FROM chapter_chunks
-                 WHERE book_id = ?1 AND chapter_index = ?2 AND char_offset <= ?3
+                 WHERE book_id = ?1 AND chapter_index = ?2 AND char_offset <= MAX(?3, (
+                     -- Whitespace at the start of a chapter is not stored.
+                     SELECT MIN(char_offset) FROM chapter_chunks
+                     WHERE book_id = ?1 AND chapter_index = ?2))
                  ORDER BY char_offset DESC LIMIT 1",
             )?
             .query_row(
@@ -209,16 +213,33 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        Ok(chunk.and_then(|(chunk_start, body)| {
-            let at = (position.char_offset - chunk_start) as usize;
-            let (split, _) = body.char_indices().nth(at)?;
+        Ok(chunk.map(|(chunk_start, body)| {
+            let at = position.char_offset.saturating_sub(chunk_start) as usize;
+            // Whitespace between chunks is not stored, so a position there is clamped.
+            let split = body.char_indices().nth(at).map_or(body.len(), |(byte, _)| byte);
             let (before, after) = body.split_at(split);
-            let skipped = at.saturating_sub(max_chars);
-            Some((
+            let skipped = before.chars().count().saturating_sub(max_chars);
+            (
                 before.chars().skip(skipped).collect(),
                 after.chars().take(max_chars).collect(),
-            ))
+            )
         }))
+    }
+
+    /// Whether this device has a search index for the book.
+    pub fn is_indexed(&self, book_id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM chapter_chunks WHERE book_id = ?1)")?
+            .query_row(params![book_id], |row| row.get(0))?)
+    }
+
+    /// Remove a book from the search index.
+    pub fn clear_index(&mut self, book_id: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        clear_book_chunks_tx(&tx, book_id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Index (or re-index) all chapters of a book into `chapter_chunks` and `chapters_fts`.

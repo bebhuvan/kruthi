@@ -40,7 +40,7 @@ use crate::css::{parse_stylesheet, Stylesheet};
 use crate::fingerprint::content_fingerprint;
 use crate::html::html_to_chapter_document;
 use crate::opf::parse_opf;
-use crate::protection::{check_chapters, encrypted_files};
+use crate::protection::{check_chapters, encrypted_files, is_encrypted};
 use crate::toc::parse_toc;
 use crate::warnings::Warnings;
 
@@ -82,12 +82,12 @@ impl<R: Read + Seek> EpubBook<R> {
         let opf_path = container.parse_container_xml(&mut warnings)?;
 
         let encrypted = encrypted_files(&container, &mut warnings);
-        if encrypted.iter().any(|p| p.eq_ignore_ascii_case(&opf_path)) {
+        if is_encrypted(&container, &encrypted, &opf_path) {
             return Err(EpubError::DrmProtected);
         }
         let opf_xml = container.read_text(&opf_path)?;
         let opf = parse_opf(&opf_path, &opf_xml, &mut warnings)?;
-        check_chapters(&encrypted, &opf, &mut warnings)?;
+        check_chapters(&container, &encrypted, &opf, &mut warnings)?;
         let toc = parse_toc(&container, &opf, &mut warnings);
 
         Ok(Self {

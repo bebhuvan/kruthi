@@ -247,15 +247,7 @@ pub fn run_search(args: &SearchArgs) -> Result<CmdOutcome, String> {
         .map_err(|e| e.to_string())?;
     let book_id = summary.book_id.clone();
 
-    // If using a persistent DB and the book already has indexed words, skip re-indexing.
-    let already_indexed = args.db.is_some()
-        && engine
-            .get_book_record(&book_id)
-            .map_err(|e| e.to_string())?
-            .map(|r| r.word_count > 0)
-            .unwrap_or(false);
-
-    let (indexed, index_ms) = if already_indexed {
+    let (indexed, index_ms) = if summary.indexed {
         (false, 0.0)
     } else {
         let start = Instant::now();

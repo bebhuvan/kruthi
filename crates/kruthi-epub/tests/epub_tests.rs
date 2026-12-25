@@ -1178,6 +1178,13 @@ fn copy_protection_is_found_behind_key_info_and_on_the_package_file() {
         damaged_book(&[("META-INF/encryption.xml", Some(entry("OEBPS/c1.xhtml").as_bytes()))]),
         Err(EpubError::DrmProtected)
     ));
+    // The list may spell a path differently from the package file.
+    for uri in ["OEBPS/%631.xhtml", "oebps/C1.XHTML"] {
+        assert!(matches!(
+            damaged_book(&[("META-INF/encryption.xml", Some(entry(uri).as_bytes()))]),
+            Err(EpubError::DrmProtected)
+        ));
+    }
     assert!(matches!(
         damaged_book(&[
             ("META-INF/encryption.xml", Some(entry("OEBPS/content.opf").as_bytes())),

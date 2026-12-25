@@ -120,6 +120,9 @@ pub struct ReadingProgress {
     pub locator: Locator,
     pub percentage: f64,
     pub updated_at: i64,
+    /// Fingerprint of the edition that `locator` refers to, if known.
+    #[serde(default)]
+    pub edition: Option<String>,
 }
 
 /// User highlight record with resilient anchor and soft-delete tombstone.

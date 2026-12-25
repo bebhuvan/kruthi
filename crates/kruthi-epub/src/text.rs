@@ -30,7 +30,8 @@ const RAW_TEXT_TAGS: [&str; 8] = [
 /// Decode XML, XHTML, or CSS bytes to a string without ever failing.
 ///
 /// Order: byte order mark, UTF-16 without a mark, valid UTF-8, the declared
-/// encoding, then a guess between damaged UTF-8 and Windows-1252.
+/// encoding, then a guess between damaged UTF-8 and Windows-1252. A file that
+/// declares UTF-8 and mostly is UTF-8 counts as damaged UTF-8 whatever else it says.
 pub fn decode_text(bytes: Vec<u8>) -> String {
     if let Some((encoding, bom_len)) = Encoding::for_bom(&bytes) {
         return encoding
@@ -49,39 +50,57 @@ pub fn decode_text(bytes: Vec<u8>) -> String {
         Ok(text) => return text,
         Err(err) => err.into_bytes(),
     };
-    if let Some(encoding) = declared_encoding(&bytes) {
-        return encoding.decode(&bytes).0.into_owned();
-    }
     let as_utf8 = String::from_utf8_lossy(&bytes);
     // Damaged UTF-8 still has mostly intact characters, while Windows-1252 text only
     // looks like UTF-8 by accident, for example in `É”`.
     let damaged = as_utf8.matches(char::REPLACEMENT_CHARACTER).count();
     let intact = as_utf8.chars().filter(|c| !c.is_ascii()).count() - damaged;
-    if intact > damaged {
+    let looks_like_utf8 = intact > damaged;
+
+    let declared = declared_encodings(&bytes);
+    let says_utf8 = declared.first() == Some(&UTF_8);
+    // `REPLACEMENT` stands for obsolete encodings and would erase the whole text, and
+    // a readable declaration proves that the bytes are not UTF-16.
+    let unusable = [UTF_8, UTF_16LE, UTF_16BE, REPLACEMENT];
+    let usable = declared.into_iter().find(|enc| !unusable.contains(enc));
+    if let Some(encoding) = usable.filter(|_| !(says_utf8 && looks_like_utf8)) {
+        return encoding.decode(&bytes).0.into_owned();
+    }
+    if looks_like_utf8 {
         return as_utf8.into_owned();
     }
     WINDOWS_1252.decode(&bytes).0.into_owned()
 }
 
-/// Find `encoding="..."` or `charset=...` near the start. UTF-8 is ignored because
-/// callers only ask once the bytes are known not to be UTF-8, and UTF-16 because
-/// a readable declaration proves the bytes are not UTF-16.
-fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+/// Encodings named by `encoding="..."`, `charset=...`, or `@charset "..."` near the
+/// start, in order of appearance.
+fn declared_encodings(bytes: &[u8]) -> Vec<&'static Encoding> {
     let head = &bytes[..bytes.len().min(ENCODING_SNIFF_BYTES)];
     let head = String::from_utf8_lossy(head).to_ascii_lowercase();
-    // `REPLACEMENT` stands for obsolete encodings and would erase the whole text.
-    let unusable = [UTF_8, UTF_16LE, UTF_16BE, REPLACEMENT];
-    ["encoding", "charset"]
-        .iter()
-        .flat_map(|key| head.match_indices(key).map(|(at, _)| &head[at + key.len()..]))
-        .find_map(|after| {
-            let value = after.trim_start().strip_prefix('=')?.trim_start();
+    let mut keys: Vec<(usize, &str)> = head
+        .match_indices("encoding")
+        .chain(head.match_indices("charset"))
+        // Skip longer names such as `data-encoding`.
+        .filter(|(at, _)| {
+            !head[..*at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.into_iter()
+        .filter_map(|(at, key)| {
+            let after = head[at + key.len()..].trim_start();
+            let value = match after.strip_prefix('=') {
+                Some(value) => value.trim_start(),
+                None if head[..at].ends_with('@') => after,
+                None => return None,
+            };
             let label = value
                 .trim_start_matches(['"', '\''])
                 .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
                 .next()?;
-            Encoding::for_label(label.as_bytes()).filter(|enc| !unusable.contains(enc))
+            Encoding::for_label(label.as_bytes())
         })
+        .collect()
 }
 
 /// Result of [`with_xml`]: the value and whether broken markup had to be repaired.
@@ -265,19 +284,21 @@ fn skip_non_element(rest: &str) -> Option<usize> {
 fn declaration_len(rest: &str) -> usize {
     let mut quote: Option<u8> = None;
     let mut in_subset = false;
-    let mut comment_end = 0;
+    let mut skip_to = 0;
     for (i, b) in rest.bytes().enumerate() {
-        if i < comment_end {
+        if i < skip_to {
             continue;
         }
         match (quote, b) {
-            // Comments may hold unbalanced quotes and brackets.
-            (None, b'<') if rest[i..].starts_with("<!--") => {
-                match rest[i..].find("-->") {
-                    Some(len) => comment_end = i + len + 3,
-                    None => return rest.len(),
-                }
-            }
+            // Comments and instructions may hold unbalanced quotes and brackets.
+            (None, b'<') if rest[i..].starts_with("<!--") => match rest[i + 4..].find("-->") {
+                Some(len) => skip_to = i + 4 + len + 3,
+                None => return rest.len(),
+            },
+            (None, b'<') if rest[i..].starts_with("<?") => match rest[i + 2..].find("?>") {
+                Some(len) => skip_to = i + 2 + len + 2,
+                None => return rest.len(),
+            },
             (Some(q), _) if b == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(b),
@@ -690,6 +711,27 @@ mod tests {
     fn doctype_comments_do_not_swallow_the_document() {
         let xml = "<!DOCTYPE a [<!-- don't ] stop --><!ENTITY x \"y\">]><a>text</a>";
         assert_eq!(repair_xml(xml), "<a>text</a>");
+    }
+
+    #[test]
+    fn doctype_skips_empty_comments_and_instructions() {
+        for subset in ["<!--> ' -->", "<?note don't ] ?>"] {
+            let xml = format!("<!DOCTYPE a [{subset}]><a>text</a>");
+            assert_eq!(repair_xml(&xml), "<a>text</a>", "{subset}");
+        }
+    }
+
+    #[test]
+    fn the_real_encoding_declaration_is_used() {
+        let css = b"@charset \"windows-1251\"; p::before { content: '\xCF\xF0' }";
+        assert!(decode_text(css.to_vec()).contains("Пр"));
+        let html = b"<meta charset=windows-1251><p data-encoding=latin1>\xCF\xF0</p>";
+        assert!(decode_text(html.to_vec()).contains("Пр"));
+        let mut damaged = "<?xml encoding='utf-8'?><!-- was charset=windows-1252 -->éàü"
+            .as_bytes()
+            .to_vec();
+        damaged.push(0xFF);
+        assert!(decode_text(damaged).contains("éàü"));
     }
 
     #[test]

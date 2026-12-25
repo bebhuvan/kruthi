@@ -3,7 +3,7 @@ use rusqlite::{params, OptionalExtension, Row, Transaction, TransactionBehavior}
 use crate::error::{Result, StoreError};
 use crate::models::{BookRecord, EntityType, OpKind};
 use crate::sync::{
-    book_is_deleted_tx, now_epoch_ms, record_local_op_tx, replay_ops_for_book_tx, DeletePayload,
+    book_is_deleted, now_epoch_ms, record_local_op_tx, replay_ops_for_book_tx, DeletePayload,
 };
 use crate::Store;
 
@@ -45,7 +45,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if op_kind == OpKind::Upsert && book_is_deleted_tx(&tx, &book.id)? {
+        if op_kind == OpKind::Upsert && book_is_deleted(&tx, &book.id)? {
             return Err(StoreError::InvalidInput(format!(
                 "cannot resurrect deleted book '{}'",
                 book.id

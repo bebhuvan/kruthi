@@ -19,23 +19,27 @@ pub fn content_fingerprint<R: Read + Seek>(
     container: &EpubContainer<R>,
     opf: &OpfPackage,
 ) -> String {
-    let mut input: Vec<u8> = Vec::new();
+    // The spine length keeps chapters apart from the other files that follow them.
+    let mut input: Vec<u8> = (opf.spine.len() as u64).to_le_bytes().to_vec();
     let mut found = false;
     let mut add = |checksum: Option<(u32, u64)>| {
         found |= checksum.is_some();
+        input.push(u8::from(checksum.is_some()));
         let (crc, size) = checksum.unwrap_or_default();
         input.extend_from_slice(&crc.to_le_bytes());
         input.extend_from_slice(&size.to_le_bytes());
     };
 
     for item in &opf.spine {
-        add(container.checksum(&item.href));
+        let is_contents_list = opf.nav_href.as_ref() == Some(&item.href);
+        add(container.checksum(&item.href).filter(|_| !is_contents_list));
     }
     let mut others: Vec<(u32, u64)> = opf
         .manifest
         .values()
         .filter(|item| {
-            !opf.href_to_spine.contains_key(&item.href)
+            opf.spine_index_for_href(&item.href).is_none()
+                && opf.ncx_id.as_ref() != Some(&item.id)
                 && !item
                     .media_type
                     .eq_ignore_ascii_case("application/x-dtbncx+xml")
@@ -50,7 +54,15 @@ pub fn content_fingerprint<R: Read + Seek>(
 
     if !found {
         // Books with no readable content must not all look alike.
-        input.extend_from_slice(format!("{:?}", opf.metadata).as_bytes());
+        let meta = &opf.metadata;
+        let names = [&meta.title]
+            .into_iter()
+            .chain(&meta.identifier)
+            .chain(&meta.authors);
+        for name in names {
+            input.extend_from_slice(name.as_bytes());
+            input.push(0);
+        }
     }
     Uuid::new_v5(&NAMESPACE, &input).to_string()
 }
