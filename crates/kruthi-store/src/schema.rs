@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use crate::error::{Result, StoreError};
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: i32 = 2;
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 const PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -180,6 +180,22 @@ ALTER TABLE books ADD COLUMN opened_edition TEXT;
 ALTER TABLE reading_progress ADD COLUMN edition TEXT;
 "#;
 
+/// By default the search index splits words at vowel signs, which are most of the marks in
+/// Kannada and other Indic scripts, so that ಕೂತು was found in ಕೃತಿ. Count marks as letters.
+const MIGRATION_V3_SQL: &str = r#"
+DROP TABLE chapters_fts;
+CREATE VIRTUAL TABLE chapters_fts USING fts5(
+    title,
+    body,
+    book_id UNINDEXED,
+    chapter_index UNINDEXED,
+    content='chapter_chunks',
+    content_rowid='rowid',
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'"
+);
+INSERT INTO chapters_fts(chapters_fts) VALUES ('rebuild');
+"#;
+
 /// Apply connection-level SQLite pragmas outside any transaction.
 pub(crate) fn apply_pragmas(conn: &Connection) -> Result<()> {
     // SQLite does not wait for `busy_timeout` when several connections turn on WAL mode in
@@ -233,6 +249,9 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<i32> {
     }
     if version < 2 {
         tx.execute_batch(MIGRATION_V2_SQL)?;
+    }
+    if version < 3 {
+        tx.execute_batch(MIGRATION_V3_SQL)?;
     }
     tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     tx.commit()?;
