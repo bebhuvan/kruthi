@@ -16,7 +16,8 @@ use kruthi_epub::{
 };
 use kruthi_layout::{
     layout_chapter, resolve_cfi, HighlightAnchor as LayoutAnchor,
-    FontFace, FontId, FontSet, GlyphRun, ProportionalMeasurer, TextMeasurer, Viewport,
+    FontFace, FontId, FontSet, GlyphRun, ProportionalMeasurer, Rect, ResolutionTier, TextMeasurer,
+    Viewport,
 };
 use kruthi_store::{
     BookCard, BookIdentity, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
@@ -612,6 +613,45 @@ impl KruthiEngine {
             .map(hit_test_to_dto))
     }
 
+    /// The character nearest to a point on a page, or `None` if the page has no text.
+    pub fn nearest_char(
+        &mut self,
+        book_id: &str,
+        chapter_index: u32,
+        page_index: u32,
+        viewport: Viewport,
+        x: f32,
+        y: f32,
+    ) -> Result<Option<u32>, KruthiError> {
+        let cached = self.get_or_layout_chapter(book_id, chapter_index, &viewport)?;
+        let page = cached.layout.pages.get(page_index as usize);
+        Ok(page.and_then(|p| p.nearest_char(x, y, self.measurer.as_ref())).map(usize_to_u32))
+    }
+
+    /// The parts of a page that the characters from `start_char` to before `end_char` of its
+    /// chapter take up, one for each line. Empty if none of them is on the page.
+    pub fn passage_rects(
+        &mut self,
+        book_id: &str,
+        chapter_index: u32,
+        page_index: u32,
+        viewport: Viewport,
+        start_char: u32,
+        end_char: u32,
+    ) -> Result<Vec<Rect>, KruthiError> {
+        let cached = self.get_or_layout_chapter(book_id, chapter_index, &viewport)?;
+        let page = cached.layout.pages.get(page_index as usize);
+        Ok(page.map_or_else(Vec::new, |p| {
+            p.selection_rects(start_char as usize, end_char as usize, self.measurer.as_ref())
+        }))
+    }
+
+    /// The text of a chapter, which character offsets count along.
+    pub fn chapter_text(&self, book_id: &str, chapter_index: u32) -> Result<String, KruthiError> {
+        let source = &self.open_entry(book_id)?.source;
+        Ok(source.load_chapter(chapter_index as usize, &ReaderStyle::default())?.plain_text)
+    }
+
     /// Resolve a [`CoreLocator`] (supporting CFI or character offset) to a
     /// concrete `(chapter_index, char_offset, page_index)` under `viewport`.
     pub fn resolve_locator(
@@ -1039,8 +1079,34 @@ impl KruthiEngine {
         Ok(self.store.create_note(&new_note)?)
     }
 
-    /// Soft-delete a highlight by ID.
+    /// Remove the note written on a highlight. Returns whether there was one.
+    pub fn delete_highlight_note(&mut self, highlight_id: &str) -> Result<bool, KruthiError> {
+        let Some(highlight) = self.store.get_highlight(highlight_id)? else { return Ok(false) };
+        let mut found = false;
+        for note in self.store.list_notes(&highlight.book_id)? {
+            if note.highlight_id.as_deref() == Some(highlight_id) {
+                found |= self.store.delete_note(&note.id)?;
+            }
+        }
+        Ok(found)
+    }
+
+    /// Change the colour of a highlight.
+    pub fn recolor_highlight(&mut self, highlight_id: &str, color: &str) -> Result<(), KruthiError> {
+        let highlight = self.store.get_highlight(highlight_id)?;
+        let mut highlight = highlight.ok_or_else(|| KruthiError::NotFound {
+            entity: "highlight".to_string(),
+            id: highlight_id.to_string(),
+        })?;
+        highlight.color = color.to_string();
+        highlight.updated_at = now_epoch_ms();
+        self.store.update_highlight(&highlight)?;
+        Ok(())
+    }
+
+    /// Soft-delete a highlight by ID, together with the note written on it.
     pub fn delete_highlight(&mut self, highlight_id: &str) -> Result<bool, KruthiError> {
+        self.delete_highlight_note(highlight_id)?;
         Ok(self.store.delete_highlight(highlight_id)?)
     }
 
@@ -1118,6 +1184,53 @@ impl KruthiEngine {
                 rects: Vec::new(),
             }),
         }
+    }
+
+    /// Find all highlights of an open book, without pages or rectangles.
+    ///
+    /// Reads each chapter once, however many highlights it has. Only highlights whose words
+    /// are not where they were are looked for as [`Self::resolve_highlight`] does.
+    pub fn resolve_highlights(&self, book_id: &str) -> Result<Vec<ResolvedHighlightDto>, KruthiError> {
+        let entry = self.open_entry(book_id)?;
+        let mut chapter: Option<(u32, Option<kruthi_epub::ChapterDocument>)> = None;
+        let mut found = Vec::new();
+        for highlight in self.store.list_highlights(book_id)? {
+            let (start, end) = (&highlight.anchor.start, &highlight.anchor.end);
+            let index = start.chapter_index;
+            if chapter.as_ref().is_none_or(|(known, _)| *known != index) {
+                let doc = entry.source.load_chapter(index as usize, &ReaderStyle::default());
+                chapter = Some((index, doc.ok()));
+            }
+            let (from, to) = (start.char_offset, end.char_offset);
+            let is_there = end.chapter_index == index
+                && chapter.as_ref().and_then(|(_, doc)| doc.as_ref()).is_some_and(|doc| {
+                    LayoutAnchor::from_char_range(doc, from as usize, to as usize)
+                        .is_some_and(|anchor| anchor.quote.exact == highlight.anchor.exact)
+                });
+            let location = if is_there {
+                Some(Location {
+                    chapter_index: index as usize,
+                    start_char: from as usize,
+                    end_char: to as usize,
+                    tier: ResolutionTier::ExactOffset,
+                    confidence: 1.0,
+                })
+            } else {
+                Self::find_highlight(entry, &highlight)
+            };
+            found.push(ResolvedHighlightDto {
+                highlight_id: highlight.id,
+                chapter_index: location.as_ref().map_or(index, |l| usize_to_u32(l.chapter_index)),
+                resolved: location.is_some(),
+                start_char: location.as_ref().map(|l| usize_to_u32(l.start_char)),
+                end_char: location.as_ref().map(|l| usize_to_u32(l.end_char)),
+                tier: location.as_ref().map(|l| l.tier),
+                confidence: location.as_ref().map(|l| l.confidence),
+                page_index: None,
+                rects: Vec::new(),
+            });
+        }
+        Ok(found)
     }
 
     /// Create a note.

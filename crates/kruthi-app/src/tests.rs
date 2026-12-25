@@ -6,10 +6,10 @@ use std::sync::Arc;
 use kruthi_epub::{generate_sample_epub, generate_stress_epub, EpubVersion, StressConfig};
 use vello_cpu::Pixmap;
 
-use crate::app::{Action, App, FieldId, Input, Key, Screen};
+use crate::app::{Action, App, Field, FieldId, Input, Key, Request, Screen};
 use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
-use crate::settings::{Paper, Size};
+use crate::settings::{Colour, Paper, Size};
 
 /// A folder of its own for each test, removed at the end.
 struct Home(PathBuf);
@@ -218,6 +218,19 @@ fn every_screen_can_be_drawn_at_any_size() {
     add(&mut app, &home.book());
     let id = app.lib.books.iter().map(|b| b.id.clone()).find(|id| *id != plain).unwrap();
     app.open_reader(&id, false);
+    key(&mut app, Key::Right);
+    app.choose_word(300.0, 300.0);
+    app.end_drag();
+    app.write_on_passage();
+    app.input(Input::Text("A note that is long enough for several lines. ".repeat(20)));
+    for (w, h) in SIZES {
+        draw_at(&mut app, w, h);
+    }
+    app.leave_field();
+    for (w, h) in SIZES {
+        app.do_action(Action::Nothing, None);
+        draw_at(&mut app, w, h);
+    }
     for panel in ["t", "c", "c"] {
         app.input(Input::Text(panel.into()));
         for (w, h) in SIZES {
@@ -234,6 +247,7 @@ fn every_screen_can_be_drawn_at_any_size() {
         Screen::Edit(plain.clone()),
         Screen::Book(id.clone()),
         Screen::All,
+        Screen::Notes,
         Screen::Add,
         Screen::Arrivals,
         Screen::Edit(id.clone()),
@@ -464,4 +478,180 @@ fn a_wheel_turns_one_page_with_each_notch() {
     let third = turn(-50.0, true);
     assert!(third > second);
     assert_eq!(turn(-500.0, true), third);
+}
+
+/// Drag over a passage, and return the words that were chosen.
+fn choose(app: &mut App, from: (f32, f32), to: (f32, f32)) -> Option<String> {
+    draw(app);
+    app.input(Input::Move(from.0, from.1));
+    app.input(Input::Press);
+    app.input(Input::Move(to.0, to.1));
+    app.input(Input::Release);
+    draw(app);
+    let reader = app.reader.as_ref()?;
+    let passage = reader.marks.passage.clone()?;
+    let text = app.engine.chapter_text(&reader.book_id, passage.chapter).unwrap();
+    let (start, end) = (passage.start as usize, passage.end as usize);
+    Some(text.chars().skip(start).take(end - start).collect())
+}
+
+#[test]
+fn a_passage_is_marked_and_written_on() {
+    let home = Home::new("marks");
+    let mut app = read(&home, &home.long_book());
+    let book = app.lib.books[0].id.clone();
+    let words = choose(&mut app, (260.0, 300.0), (420.0, 330.0)).unwrap();
+    assert!(words.contains(' ') && words.trim() == words, "{words:?}");
+    app.input(Input::Text("n".into())); // Notes can be hidden, which a new mark undoes.
+    assert!(app.settings.hides_notes);
+    choose(&mut app, (260.0, 300.0), (420.0, 330.0)).unwrap();
+    press(&mut app, &Action::Mark(Colour::Green));
+    assert!(!app.settings.hides_notes);
+    let marks = app.engine.list_highlights(&book).unwrap();
+    assert_eq!((marks[0].anchor.exact.as_str(), marks[0].color.as_str()), (words.as_str(), "green"));
+
+    // The same words again are the same mark.
+    choose(&mut app, (260.0, 300.0), (420.0, 330.0)).unwrap();
+    press(&mut app, &Action::Mark(Colour::Pink));
+    assert_eq!(app.engine.list_highlights(&book).unwrap().len(), 1);
+
+    // Pressing it offers a note, which is saved when the page is turned.
+    click(&mut app, 300.0, 301.0);
+    press(&mut app, &Action::WriteOnPassage);
+    assert_eq!(app.field, Some(FieldId::Note));
+    for word in "Read this again in winter , when it is quiet".split(' ') {
+        app.input(Input::Text(format!("{word} ")));
+    }
+    draw(&mut app);
+    key(&mut app, Key::Up);
+    app.input(Input::Text("!".into()));
+    draw(&mut app);
+    let place = app.reading_at();
+    app.do_action(Action::TurnOn, None);
+    assert_ne!(app.reading_at(), place);
+    let note = |app: &App| app.engine.list_notes(&book).unwrap().first().map(|n| n.body.clone());
+    let written = note(&app).unwrap();
+    assert!(written.starts_with("Read this") && written.ends_with("quiet"), "{written}");
+    assert!(written.contains('!') && !written.ends_with('!'));
+    app.do_action(Action::TurnBack, None);
+
+    // Copying names the book, and removing can be undone.
+    click(&mut app, 320.0, 301.0);
+    press(&mut app, &Action::CopyPassage);
+    let Some(Request::Copy(copy)) = app.requests.pop() else { panic!("nothing copied") };
+    assert!(copy.starts_with(&format!("“{words}”\n")), "{copy}");
+    assert!(copy.contains(&app.lib.books[0].title));
+    press(&mut app, &Action::RemoveMark);
+    assert!(app.engine.list_highlights(&book).unwrap().is_empty() && note(&app).is_none());
+    press(&mut app, &Action::RestoreMark);
+    assert_eq!(note(&app), Some(written.clone()));
+
+    // An empty note is no note.
+    click(&mut app, 340.0, 301.0);
+    press(&mut app, &Action::WriteOnPassage);
+    app.fields.insert(FieldId::Note, Field::default());
+    key(&mut app, Key::Escape);
+    assert_eq!((app.screen(), note(&app)), (&Screen::Reading, None));
+    assert_eq!(app.engine.list_highlights(&book).unwrap().len(), 1);
+}
+
+#[test]
+fn pressing_twice_chooses_a_word() {
+    let home = Home::new("twice");
+    let mut app = read(&home, &home.long_book());
+    click(&mut app, 300.0, 300.0);
+    assert!(app.reader.as_ref().unwrap().marks.passage.is_none());
+    app.input(Input::Press);
+    app.input(Input::Release);
+    let passage = app.reader.as_ref().unwrap().marks.passage.clone().unwrap();
+    assert!((1..30).contains(&(passage.end - passage.start)));
+    // One more press puts it away, and Escape would have too.
+    draw(&mut app);
+    click(&mut app, 700.0, 500.0);
+    assert!(app.reader.as_ref().unwrap().marks.passage.is_none());
+    assert_eq!(app.screen(), &Screen::Reading);
+}
+
+#[test]
+fn all_notes_are_on_one_page() {
+    let home = Home::new("notebook");
+    let mut app = read(&home, &home.long_book());
+    let book = app.lib.books[0].id.clone();
+    for _ in 0..3 {
+        key(&mut app, Key::Right);
+    }
+    let words = choose(&mut app, (260.0, 300.0), (420.0, 330.0)).unwrap();
+    press(&mut app, &Action::Mark(Colour::Blue));
+    let id = app.engine.list_highlights(&book).unwrap()[0].id.clone();
+    app.write_note(&id);
+    app.input(Input::Text("About the sea".into()));
+    app.do_action(Action::GoTo(2, 0), None);
+    app.close_reader();
+    let progress = app.lib.books[0].progress.clone();
+
+    app.go(Screen::Notes);
+    let open = Action::OpenMark { book_id: book.clone(), mark_id: id };
+    draw(&mut app);
+    find(&app, &open);
+    let shows = |app: &mut App| {
+        draw(app);
+        app.zones.iter().any(|z| z.action == open)
+    };
+    app.input(Input::Text("SEA about".into()));
+    assert!(shows(&mut app));
+    app.input(Input::Text("x".into()));
+    assert!(!shows(&mut app));
+    key(&mut app, Key::Escape);
+    assert!(shows(&mut app));
+    press(&mut app, &Action::ShowColour(Colour::Pink));
+    assert!(!shows(&mut app));
+    press(&mut app, &Action::ShowColour(Colour::Blue));
+    assert!(shows(&mut app));
+
+    while app.counts.is_empty() {
+        draw(&mut app);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.tick();
+    }
+    press(&mut app, &Action::SaveNotes);
+    let Some(Request::SaveText { text, .. }) = app.requests.pop() else { panic!("not saved") };
+    assert!(text.contains(&format!("> {words}\n\nAbout the sea\n\nPage ")), "{text}");
+
+    // Looking at one leads back here, and leaves the place in the book alone.
+    press(&mut app, &open);
+    assert_eq!(app.screen(), &Screen::Reading);
+    app.close_reader();
+    assert_eq!(app.screen(), &Screen::Notes);
+    assert_eq!(app.lib.books[0].progress, progress);
+
+    // Notes come back with a book.
+    app.do_action(Action::Remove(book.clone()), None);
+    app.go(Screen::Notes);
+    assert!(!shows(&mut app));
+    app.do_action(Action::Restore(book), None);
+    app.go(Screen::Notes);
+    assert!(shows(&mut app));
+}
+
+#[test]
+fn a_narrow_window_has_a_strip_for_notes() {
+    let home = Home::new("strip");
+    let mut app = read(&home, &home.long_book());
+    draw_at(&mut app, 760, 700);
+    assert!(app.choose_word(300.0, 200.0));
+    app.end_drag();
+    draw_at(&mut app, 760, 700);
+    find(&app, &Action::Mark(Colour::Yellow));
+    let id = app.mark_passage(Colour::Yellow).unwrap();
+    app.write_note(&id);
+    app.input(Input::Text("Here".into()));
+    draw_at(&mut app, 760, 700);
+    assert!(app.caret_area.unwrap().y > 500.0);
+    app.leave_field();
+    draw_at(&mut app, 760, 700);
+    app.input(Input::Move(300.0, 200.0));
+    app.input(Input::Press);
+    app.input(Input::Release);
+    draw_at(&mut app, 760, 700);
+    find(&app, &Action::RemoveMark);
 }

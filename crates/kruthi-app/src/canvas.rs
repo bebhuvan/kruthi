@@ -1,8 +1,10 @@
 //! Drawing: text, rules, flat colour and pictures, in logical pixels.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use kruthi_core::{
+    letters,
     set_line, FontFamily, FontSet, FontSpec, FontStyle, FontWeight, GlyphRun, SetLine,
     TextMeasurer,
 };
@@ -206,6 +208,30 @@ impl Setter {
             }
             lines.push(line);
         }
+        lines
+    }
+
+    /// Divide text that is being typed into lines, as ranges of bytes. Every space is kept,
+    /// and a word that is wider than a line is divided between letters.
+    pub fn wrap_typed(&self, text: &str, t: Type, width: f32) -> Vec<Range<usize>> {
+        let is_wide = |line: &str| self.width(line.trim_end(), t) > width;
+        let mut lines = Vec::new();
+        let (mut start, mut end) = (0, 0);
+        for word in text.split_inclusive(char::is_whitespace) {
+            let next = end + word.len();
+            if end > start && is_wide(&text[start..next]) {
+                lines.push(start..end);
+                start = end;
+            }
+            end = next;
+            while is_wide(&text[start..end]) {
+                let cuts = letters(&text[start..end]).map(|(i, _)| start + i).skip(1);
+                let Some(cut) = cuts.take_while(|&i| !is_wide(&text[start..i])).last() else { break };
+                lines.push(start..cut);
+                start = cut;
+            }
+        }
+        lines.push(start..end);
         lines
     }
 

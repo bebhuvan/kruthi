@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release --example screens -- LIBRARY OUT.png [WxH@SCALE] STEP...`
 //!
-//! Steps: `add=PATH`, `click=X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
+//! Steps: `add=PATH`, `click=X,Y`, `drag=X,Y:X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
 //! the background, `sleep=MILLISECONDS`, `wheel=DX,DY`, and `shot=NAME.png`.
 
 use std::path::{Path, PathBuf};
@@ -57,6 +57,13 @@ fn main() {
             "click" => {
                 app.input(Input::Move(at(value).0, at(value).1));
                 app.input(Input::Press);
+                app.input(Input::Release);
+            }
+            "drag" => {
+                let (from, to) = value.split_once(':').expect("two places");
+                app.input(Input::Move(at(from).0, at(from).1));
+                app.input(Input::Press);
+                app.input(Input::Move(at(to).0, at(to).1));
                 app.input(Input::Release);
             }
             "wheel" => {
