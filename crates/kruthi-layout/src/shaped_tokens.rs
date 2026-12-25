@@ -5,6 +5,7 @@
 
 use kruthi_epub::WhiteSpace;
 
+use crate::akshara::{is_indic, is_mark};
 use crate::knuth_plass::{
     KnuthPlassConfig, KpItem, PenaltyKind, TextSliceRef, INF_PENALTY, INF_STRETCH,
 };
@@ -36,10 +37,19 @@ pub(crate) struct ShapedTokenizer<'a> {
 struct Opportunity {
     /// End of the text before the break.
     end: usize,
-    /// Start of the text after it. Differs from `end` for a soft hyphen.
+    /// Start of the text after it. Differs from `end` for soft hyphens.
     next: usize,
     kind: PenaltyKind,
     penalty: f32,
+    /// Room to leave before an added hyphen.
+    gap: f32,
+}
+
+/// Remove a place to break after which no more of the word came.
+pub(crate) fn drop_last_break(items: &mut Vec<KpItem>) {
+    if matches!(items.last(), Some(KpItem::Penalty { penalty, .. }) if *penalty > -INF_PENALTY) {
+        items.pop();
+    }
 }
 
 impl ShapedTokenizer<'_> {
@@ -68,13 +78,15 @@ impl ShapedTokenizer<'_> {
     }
 
     fn push_newline(&mut self, char_offset: usize) {
+        self.space_after = None;
+        drop_last_break(self.out);
         self.out.push(KpItem::Glue {
             width: 0.0,
             stretch: INF_STRETCH,
             shrink: 0.0,
             source: None,
         });
-        self.push_break(PenaltyKind::ForcedBreak, -INF_PENALTY, char_offset);
+        self.push_break(PenaltyKind::ForcedBreak, -INF_PENALTY, char_offset, 0.0);
     }
 
     fn push_space(&mut self, byte: usize, ch: char, char_offset: usize) {
@@ -84,6 +96,7 @@ impl ShapedTokenizer<'_> {
             (_, after) => after.unwrap_or(space),
         };
         let slice = self.slice(byte, byte + 1, char_offset, 1);
+        drop_last_break(self.out);
         // Leading and repeated spaces are kept in preformatted text that wraps.
         if self.white_space == WhiteSpace::PreWrap
             && !matches!(self.out.last(), Some(KpItem::Box { .. }))
@@ -115,11 +128,11 @@ impl ShapedTokenizer<'_> {
         }
     }
 
-    fn push_break(&mut self, kind: PenaltyKind, penalty: f32, char_offset: usize) {
+    fn push_break(&mut self, kind: PenaltyKind, penalty: f32, char_offset: usize, gap: f32) {
         let hyphenated = matches!(kind, PenaltyKind::SoftHyphen | PenaltyKind::ExplicitHyphen);
         self.out.push(KpItem::Penalty {
             width: if kind == PenaltyKind::SoftHyphen {
-                self.font_metrics.hyphen_width
+                self.font_metrics.hyphen_width + gap
             } else {
                 0.0
             },
@@ -147,13 +160,23 @@ impl ShapedTokenizer<'_> {
         let run = ShapedRun::new(segment, self.font, self.measurer);
         opportunities.clear();
         if matches!(self.white_space, WhiteSpace::Normal | WhiteSpace::PreWrap) {
-            self.find_opportunities(segment, &run, opportunities);
+            let joins_previous = start == 0 && matches!(self.out.last(), Some(KpItem::Box { .. }));
+            self.find_opportunities(segment, &run, joins_previous, opportunities);
+            if end < self.text.len() {
+                // A space follows, where the line can end anyway.
+                opportunities.retain(|o| o.next < segment.len());
+            }
         }
         // A space before this word depends on both words, as in `ShapedRun`.
         self.space_after = run.space_after();
         if self.text[..start].ends_with(' ') {
+            let is_box = matches!(self.out.last(), Some(KpItem::Box { .. }));
             if let Some(KpItem::Glue { width, .. } | KpItem::Box { width, .. }) = self.out.last_mut() {
-                *width += run.space_before();
+                let kerned = (*width + run.space_before()).max(0.0);
+                if is_box {
+                    *self.unbroken_width += kerned - *width;
+                }
+                *width = kerned;
             }
         }
         if !opportunities.is_empty() {
@@ -161,7 +184,8 @@ impl ShapedTokenizer<'_> {
             let mut starts = run.carets().map(|c| c.0).peekable();
             opportunities.retain(|o| {
                 while starts.next_if(|&s| s < o.end).is_some() {}
-                starts.peek().is_none_or(|&s| s == o.end)
+                starts.peek() == Some(&o.end)
+                    && !segment[o.next..].starts_with(is_mark)
             });
         }
         let mut carets = run.carets().peekable();
@@ -172,6 +196,7 @@ impl ShapedTokenizer<'_> {
             next: segment.len(),
             kind: PenaltyKind::ZeroWidth,
             penalty: INF_PENALTY,
+            gap: 0.0,
         };
         for opportunity in opportunities.iter().chain([&last]) {
             // The part before this break, divided further only if a line cannot hold it.
@@ -179,9 +204,10 @@ impl ShapedTokenizer<'_> {
             let mut width = 0.0;
             while let Some((byte, x0, x1)) = carets.next_if(|c| c.0 < opportunity.end) {
                 let w = x1 - x0;
-                if width > 0.0 && width + w > self.max_box_width {
+                let too_wide = width > 0.0 && w > 0.0 && width + w > self.max_box_width;
+                if too_wide && !segment[byte..].starts_with(is_mark) {
                     cursor = self.push_box(start, segment, piece..byte, cursor, width);
-                    self.push_break(PenaltyKind::ZeroWidth, EMERGENCY_PENALTY, cursor);
+                    self.push_break(PenaltyKind::ZeroWidth, EMERGENCY_PENALTY, cursor, 0.0);
                     piece = byte;
                     width = 0.0;
                 }
@@ -189,7 +215,7 @@ impl ShapedTokenizer<'_> {
             }
             cursor = self.push_box(start, segment, piece..opportunity.end, cursor, width);
             if opportunity.end < segment.len() {
-                self.push_break(opportunity.kind, opportunity.penalty, cursor);
+                self.push_break(opportunity.kind, opportunity.penalty, cursor, opportunity.gap);
             }
             while carets.next_if(|c| c.0 < opportunity.next).is_some() {}
             cursor += segment[opportunity.end..opportunity.next].chars().count();
@@ -210,7 +236,7 @@ impl ShapedTokenizer<'_> {
             return char_offset;
         }
         if *self.unbroken_width > 0.0 && *self.unbroken_width + width > self.max_box_width {
-            self.push_break(PenaltyKind::ZeroWidth, EMERGENCY_PENALTY, char_offset);
+            self.push_break(PenaltyKind::ZeroWidth, EMERGENCY_PENALTY, char_offset, 0.0);
         }
         let chars = segment[range.clone()].chars().count();
         let slice = self.slice(start + range.start, start + range.end, char_offset, chars as u32);
@@ -223,11 +249,22 @@ impl ShapedTokenizer<'_> {
         char_offset + chars
     }
 
-    fn find_opportunities(&self, word: &str, run: &ShapedRun, out: &mut Vec<Opportunity>) {
+    /// `joins_previous`: the word began in an earlier inline.
+    fn find_opportunities(
+        &self,
+        word: &str,
+        run: &ShapedRun,
+        joins_previous: bool,
+        out: &mut Vec<Opportunity>,
+    ) {
         if word.is_ascii() && !word.contains('-') {
             return;
         }
         let mut has_soft_hyphen = false;
+        // Nothing to break off yet.
+        let mut at_start = !joins_previous;
+        let mut carets = run.carets().map(|c| c.0).peekable();
+        let mut letter = 0;
         let mut chars = word.char_indices().peekable();
         while let Some((byte, ch)) = chars.next() {
             let end = byte + ch.len_utf8();
@@ -235,7 +272,20 @@ impl ShapedTokenizer<'_> {
             match ch {
                 '\u{00AD}' => {
                     has_soft_hyphen = true;
+                    if let Some(previous) = out.last_mut().filter(|o| o.next == byte) {
+                        previous.next = end;
+                        continue;
+                    }
+                    if at_start {
+                        continue;
+                    }
+                    while let Some(caret) = carets.next_if(|&c| c < byte) {
+                        letter = caret;
+                    }
+                    let letter = &word[letter..byte];
+                    let shaped = letter.starts_with(is_indic).then(|| ShapedRun::new(letter, self.font, self.measurer));
                     out.push(Opportunity {
+                        gap: shaped.map_or(0.0, |s| s.hyphen_gap()),
                         end: byte,
                         next: end,
                         kind: PenaltyKind::SoftHyphen,
@@ -248,6 +298,7 @@ impl ShapedTokenizer<'_> {
                         next: end,
                         kind: PenaltyKind::ExplicitHyphen,
                         penalty: self.config.explicit_hyphen_penalty,
+                        gap: 0.0,
                     });
                 }
                 _ if next.is_some_and(|n| {
@@ -259,22 +310,25 @@ impl ShapedTokenizer<'_> {
                         next: end,
                         kind: PenaltyKind::ZeroWidth,
                         penalty: 0.0,
+                        gap: 0.0,
                     });
                 }
                 _ => {}
             }
+            at_start = false;
         }
         // A publisher's own hyphenation is better than ours.
         if self.config.hyphenate && !has_soft_hyphen {
             let known = out.len();
             for part in &run.parts {
                 let points = part.word.iter().flat_map(|w| &w.hyphen_points);
-                out.extend(points.map(|&(byte, conjunct)| Opportunity {
-                    end: part.byte + byte as usize,
-                    next: part.byte + byte as usize,
+                out.extend(points.map(|point| Opportunity {
+                    end: part.byte + point.byte as usize,
+                    next: part.byte + point.byte as usize,
                     kind: PenaltyKind::SoftHyphen,
                     // A doubled or joined consonant reads better on the line it began.
-                    penalty: self.config.soft_hyphen_penalty * if conjunct { 3.0 } else { 1.0 },
+                    penalty: self.config.soft_hyphen_penalty * if point.before_conjunct { 3.0 } else { 1.0 },
+                    gap: point.gap * run.size_px,
                 }));
             }
             if known > 0 && out.len() > known {

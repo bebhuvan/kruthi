@@ -24,7 +24,9 @@ fn is_consonant(ch: char) -> bool {
         return false;
     }
     matches!(cp, 0x0978..=0x097F | 0x09DC..=0x09DF | 0x09F0 | 0x09F1 | 0x0AF9 | 0x0CDD | 0x0CDE)
-        || matches!(cp & 0x7F, 0x15..=0x39 | 0x58..=0x5F)
+        || matches!(cp & 0x7F, 0x15..=0x39)
+        // In Malayalam these are fractions.
+        || matches!(cp & 0x7F, 0x58..=0x5F) && cp < 0x0D00
 }
 
 /// `true` for text in an Indic script, which usually needs taller lines than Latin.
@@ -32,17 +34,25 @@ pub(crate) fn is_indic(ch: char) -> bool {
     (0x0900..=0x0DFF).contains(&(ch as u32))
 }
 
+/// `true` for a sign that is drawn with the letter before it.
+pub(crate) fn is_mark(ch: char) -> bool {
+    ['a', ch].iter().collect::<String>().graphemes(true).count() == 1
+}
+
 fn is_kannada_letter(ch: char) -> bool {
     matches!(ch as u32, 0x0C85..=0x0CB9 | 0x0CDD..=0x0CE1)
 }
 
-/// The consonant at the end of `cluster` joins the next one.
-fn joins_next(cluster: &str) -> bool {
-    let mut chars = cluster.chars().rev();
-    match chars.next() {
-        Some(ZWJ) => chars.next().is_some_and(is_virama),
-        Some(ch) => is_virama(ch),
-        None => false,
+/// The consonant at the end of `cluster` joins the one that `next` starts with. Consonants
+/// of different scripts do not join.
+fn joins(cluster: &str, next: &str) -> bool {
+    let last = cluster.chars().rev().find(|&ch| ch != ZWJ);
+    let script_block = |ch: char| ch as u32 >> 7;
+    match (last, next.chars().next()) {
+        (Some(last), Some(next)) => {
+            is_virama(last) && is_consonant(next) && script_block(last) == script_block(next)
+        }
+        _ => false,
     }
 }
 
@@ -68,15 +78,9 @@ impl<'a> Iterator for Aksharas<'a> {
         let (start, first) = self.graphemes.next()?;
         let mut end = start + first.len();
         let mut last = first;
-        while joins_next(last) {
-            match self.graphemes.peek() {
-                Some(&(_, next)) if next.starts_with(is_consonant) => {
-                    end += next.len();
-                    last = next;
-                    self.graphemes.next();
-                }
-                _ => break,
-            }
+        while let Some((_, next)) = self.graphemes.next_if(|(_, next)| joins(last, next)) {
+            end += next.len();
+            last = next;
         }
         Some((start, &self.text[start..end]))
     }
@@ -154,6 +158,9 @@ mod tests {
         assert_eq!(split("ರ್\u{200D}ಯ"), ["ರ್\u{200D}ಯ"]);
         assert_eq!(split("ಕ್\u{200C}ಷ"), ["ಕ್\u{200C}", "ಷ"]);
         assert_eq!(split("ಕ್a"), ["ಕ್", "a"]);
+        // Letters of two scripts do not join, and Malayalam fractions are not letters.
+        assert_eq!(split("ಬಸ್हिन्दी"), ["ಬ", "ಸ್", "हि", "न्दी"]);
+        assert_eq!(split("ക്\u{0D58}"), ["ക്", "\u{0D58}"]);
         assert_eq!(split("हिन्दी"), ["हि", "न्दी"]);
         assert_eq!(split("cafe\u{301}"), ["c", "a", "f", "e\u{301}"]);
     }

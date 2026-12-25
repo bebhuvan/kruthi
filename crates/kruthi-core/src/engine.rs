@@ -16,7 +16,7 @@ use kruthi_epub::{
 };
 use kruthi_layout::{
     layout_chapter, resolve_cfi, HighlightAnchor as LayoutAnchor,
-    FontSet, GlyphRun, ProportionalMeasurer, TextMeasurer, Viewport,
+    FontFace, FontId, FontSet, GlyphRun, ProportionalMeasurer, TextMeasurer, Viewport,
 };
 use kruthi_store::{
     BookIdentity, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
@@ -530,6 +530,12 @@ impl KruthiEngine {
             page_count: usize_to_u32(pages.len()),
         })?;
         Ok(page.glyph_runs(self.measurer.as_ref()))
+    }
+
+    /// How to draw glyphs of the font `id` in a [`GlyphRun`]: which of the added font files
+    /// to use, and at which weight.
+    pub fn font_face(&self, id: FontId) -> Option<FontFace> {
+        self.measurer.font_face(id)
     }
 
     /// Hit-test logical page coordinates `(x, y)` against text runs on a page.

@@ -18,7 +18,7 @@ use kruthi_epub::{FontFamily, FontStyle, FontWeight};
 use serde::{Deserialize, Serialize};
 
 use crate::akshara::{aksharas, is_indic, kannada_hyphen_points};
-use crate::metrics::{is_zero_width_char, FontMetrics, FontSpec, TextMeasurer};
+use crate::metrics::{clamp_font_size_px, FontMetrics, FontSpec, TextMeasurer};
 
 /// Longer words, which are not real words, are shaped in pieces of about this size.
 const MAX_WORD_BYTES: usize = 512;
@@ -56,7 +56,7 @@ impl std::error::Error for FontError {}
 pub struct FontId(pub u16);
 
 /// What a renderer needs to draw the glyphs of a [`FontId`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FontFace {
     /// Which call of [`FontSet::add`] the font came from, counted from 0.
     pub file: usize,
@@ -98,9 +98,18 @@ pub struct ShapedWord {
     pub space_before: f32,
     /// Room to leave before an added hyphen, so that it does not touch the last letter.
     pub hyphen_gap: f32,
-    /// Byte offsets where a hyphen may divide the word, and whether the part after it starts
-    /// with joined consonants. Only for Kannada.
-    pub hyphen_points: Vec<(u32, bool)>,
+    /// Where a hyphen may divide the word. Only for Kannada.
+    pub hyphen_points: Vec<HyphenPoint>,
+}
+
+/// A place where a hyphen may divide a word.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HyphenPoint {
+    pub byte: u32,
+    /// The part after the hyphen starts with joined consonants.
+    pub before_conjunct: bool,
+    /// Room to leave before the hyphen, in ems.
+    pub gap: f32,
 }
 
 struct Face {
@@ -109,14 +118,14 @@ struct Face {
     family: FontFamily,
     /// Family name in the font file, for books that ask for a font by name.
     name: Option<String>,
-    bold: bool,
+    weight: f32,
     italic: bool,
     weight_axis: Option<f32>,
     metrics: FontMetrics,
 }
 
 impl Face {
-    fn new(font: Font, file: usize, family: FontFamily, bold: bool, axis: Option<f32>) -> Self {
+    fn new(font: Font, file: usize, family: FontFamily, weight: f32, axis: Option<f32>) -> Self {
         let em = f32::from(font.units_per_em().max(1));
         let global = font.metrics();
         let (ascent, descent, line_gap) = global.h_line().map_or((0.8, 0.2, 0.2), |l| {
@@ -157,7 +166,7 @@ impl Face {
             file,
             family,
             name,
-            bold,
+            weight,
             italic,
             weight_axis: axis,
             metrics,
@@ -166,9 +175,43 @@ impl Face {
 
     fn covers(&self, text: &str) -> bool {
         let charmap = self.font.charmap();
-        text.chars()
-            .all(|ch| is_zero_width_char(ch) || charmap.map_unicode(ch).is_some())
+        let has = |ch: char| draws_nothing(ch) || charmap.map_unicode(ch).is_some();
+        if text.chars().all(has) {
+            return true;
+        }
+        // The font may have a letter and its accent as one character.
+        let mut composed: Option<char> = None;
+        for ch in text.chars() {
+            let both = composed
+                .and_then(|base| harfrust::unicode::compose(base as u32, ch as u32))
+                .and_then(char::from_u32);
+            if both.is_none() && composed.is_some_and(|base| !has(base)) {
+                return false;
+            }
+            composed = both.or(Some(ch));
+        }
+        composed.is_none_or(has)
     }
+}
+
+/// `true` for characters that are not drawn, whether or not a font has them.
+fn draws_nothing(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0000..=0x001F
+            | 0x007F
+            | 0x00AD
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+    )
+}
+
+/// A font's distance in ems. Broken fonts can ask for any.
+fn to_em(units: i32, em: f32) -> f32 {
+    (units as f32 / em).clamp(-32.0, 32.0)
 }
 
 /// What stands next to a letter.
@@ -185,12 +228,19 @@ struct Chain {
     weight: FontWeight,
     style: FontStyle,
     faces: Vec<u16>,
+    /// Of the first font, in ems.
+    metrics: FontMetrics,
     words: HashMap<Box<str>, Arc<ShapedWord>>,
 }
+
+/// Most entries of [`State::aliases`], as a book can make up any number of names.
+const MAX_ALIASES: usize = 16;
 
 #[derive(Default)]
 struct State {
     chains: Vec<Chain>,
+    /// Families that no font has, and the chain used instead.
+    aliases: Vec<(FontFamily, FontWeight, FontStyle, usize)>,
     cached_words: usize,
     buffer: Option<Buffer>,
     plans: Vec<(u16, ShapePlan)>,
@@ -227,7 +277,7 @@ impl FontSet {
     /// both regular and bold.
     pub fn add(&mut self, data: Vec<u8>, index: u32, family: FontFamily) -> Result<(), FontError> {
         let font = Font::new(data, index).ok_or(FontError::NotAFont)?;
-        if font.num_glyphs() == 0 || !font.charmap().has_unicode() {
+        if font.num_glyphs() == 0 || font.units_per_em() == 0 || !font.charmap().has_unicode() {
             return Err(FontError::NotAFont);
         }
         if self.faces.len() + 2 > usize::from(u16::MAX) {
@@ -239,23 +289,20 @@ impl FontSet {
             Some(axis) => {
                 let clamp = |w: f32| w.max(axis.min_value()).min(axis.max_value());
                 let (regular, bold) = (clamp(400.0), clamp(700.0));
-                for (weight, is_bold) in [(regular, false), (bold, true)] {
-                    if is_bold && bold <= regular {
-                        continue;
-                    }
+                for weight in std::iter::once(regular).chain((bold > regular).then_some(bold)) {
                     let instance = font.instance_builder().variations([(WGHT, weight)]).build();
                     self.faces.push(Face::new(
                         instance,
                         file,
                         family.clone(),
-                        weight >= 600.0,
+                        weight,
                         Some(weight),
                     ));
                 }
             }
             None => {
-                let bold = font.default_attributes().weight.value() >= 600.0;
-                self.faces.push(Face::new(font, file, family, bold, None));
+                let weight = font.default_attributes().weight.value();
+                self.faces.push(Face::new(font, file, family, weight, None));
             }
         }
         self.files += 1;
@@ -300,12 +347,19 @@ impl FontSet {
         if let Some(idx) = state.chains.iter().position(|c| matches(c, &font.family)) {
             return run(&mut state, idx);
         }
+        let alias = state.aliases.iter().find(|(family, weight, style, _)| {
+            *family == font.family && *weight == font.weight && *style == font.style
+        });
+        if let Some(&(.., idx)) = alias {
+            return run(&mut state, idx);
+        }
         let family = self.known_family(&font.family);
         let idx = state
             .chains
             .iter()
             .position(|c| matches(c, &family))
             .unwrap_or_else(|| {
+                let wanted_weight = if font.weight == FontWeight::Bold { 700.0 } else { 400.0 };
                 let mut faces: Vec<u16> = (0..self.faces.len() as u16).collect();
                 faces.sort_by_key(|&i| {
                     let f = &self.faces[usize::from(i)];
@@ -318,11 +372,23 @@ impl FontSet {
                     (
                         family_rank,
                         f.italic != (font.style == FontStyle::Italic),
-                        f.bold != (font.weight == FontWeight::Bold),
+                        (f.weight - wanted_weight).abs() as u32,
                         i,
                     )
                 });
+                let first_with = |ch: char| {
+                    let mut all = faces.iter().map(|&i| &self.faces[usize::from(i)]);
+                    all.find(|f| f.font.charmap().map_unicode(ch).is_some())
+                };
+                let mut metrics = self.faces[usize::from(faces[0])].metrics;
+                if let Some(f) = first_with(' ') {
+                    metrics.space_width = f.metrics.space_width;
+                }
+                if let Some(f) = first_with('-') {
+                    metrics.hyphen_width = f.metrics.hyphen_width;
+                }
                 state.chains.push(Chain {
+                    metrics,
                     family,
                     weight: font.weight,
                     style: font.style,
@@ -331,6 +397,10 @@ impl FontSet {
                 });
                 state.chains.len() - 1
             });
+        if state.aliases.len() >= MAX_ALIASES {
+            state.aliases.clear();
+        }
+        state.aliases.push((font.family.clone(), font.weight, font.style, idx));
         run(&mut state, idx)
     }
 
@@ -342,8 +412,10 @@ impl FontSet {
                 .find(|&s| s != Script::COMMON && s != Script::INHERITED && s != Script::UNKNOWN)
         };
         let find = |s: &str| {
-            let covering = chain.iter().find(|&&i| self.faces[usize::from(i)].covers(s));
-            *covering.unwrap_or(&chain[0])
+            let with = |s: &str| chain.iter().find(|&&i| self.faces[usize::from(i)].covers(s));
+            // Better to miss an accent than the letter below it.
+            let letter = s.chars().next().map_or(0, char::len_utf8);
+            *with(s).or_else(|| with(&s[..letter])).unwrap_or(&chain[0])
         };
         let mut out: Vec<Stretch> = Vec::new();
         for (start, akshara) in aksharas(word) {
@@ -459,11 +531,7 @@ impl FontSet {
         for stretch in &stretches {
             let em = f32::from(self.faces[usize::from(stretch.face)].font.units_per_em().max(1));
             let first_cluster = clusters.len();
-            clusters.push(Caret {
-                byte: stretch.start as u32,
-                x0: out.width,
-                x1: out.width,
-            });
+            let stretch_x = out.width;
             let text = &word[stretch.start..stretch.end];
             self.shape_stretch(state, stretch.face, stretch.script, text, |buffer| {
                 for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
@@ -471,31 +539,46 @@ impl FontSet {
                     out.glyphs.push(ShapedGlyph {
                         font: FontId(stretch.face),
                         glyph_id: info.glyph_id,
-                        x: out.width + pos.x_offset as f32 / em,
-                        y: pos.y_offset as f32 / em,
+                        x: out.width + to_em(pos.x_offset, em),
+                        y: to_em(pos.y_offset, em),
                         byte,
                     });
                     let x0 = out.width;
-                    out.width += pos.x_advance as f32 / em;
+                    out.width = (out.width + to_em(pos.x_advance, em)).max(0.0);
                     // Glyphs of one cluster are next to each other.
                     match clusters[first_cluster..].last_mut().filter(|c| c.byte == byte) {
-                        Some(c) => c.x1 = out.width,
-                        None if byte == stretch.start as u32 => {
-                            (clusters[first_cluster].x0, clusters[first_cluster].x1) =
-                                (x0, out.width);
-                        }
+                        Some(c) => c.x1 = out.width.max(c.x0),
                         None => clusters.push(Caret {
                             byte,
                             x0,
-                            x1: out.width,
+                            x1: out.width.max(x0),
                         }),
                     }
                 }
             });
+            // In right-to-left text the first letter comes last.
             clusters[first_cluster..].sort_by_key(|c| c.byte);
+            let start = stretch.start as u32;
+            if clusters.get(first_cluster).is_none_or(|c| c.byte != start) {
+                // Nothing is drawn for the first character.
+                clusters.insert(first_cluster, Caret { byte: start, x0: stretch_x, x1: stretch_x });
+            }
         }
         out.carets = carets_from_clusters(word, &clusters);
-        kannada_hyphen_points(word, &mut out.hyphen_points);
+        let mut points = Vec::new();
+        kannada_hyphen_points(word, &mut points);
+        for (byte, before_conjunct) in points {
+            let at = byte as usize;
+            let before = out.carets.partition_point(|c| c.byte < byte).checked_sub(1);
+            let gap = match (before, stretches.iter().find(|s| s.start < at && at <= s.end)) {
+                (Some(before), Some(stretch)) => {
+                    let letter = stretch.start.max(out.carets[before].byte as usize);
+                    self.kern(state, stretch, &word[letter..at], Side::HyphenAfter).max(0.0)
+                }
+                _ => 0.0,
+            };
+            out.hyphen_points.push(HyphenPoint { byte, before_conjunct, gap });
+        }
 
         if let (Some(first), Some(last)) = (stretches.first(), stretches.last()) {
             let text = &word[first.start..first.end];
@@ -504,8 +587,8 @@ impl FontSet {
             }
             let start = out.carets.last().map_or(last.start, |c| last.start.max(c.byte as usize));
             let letter = &word[start..last.end];
-            out.space_after = self.faces[usize::from(last.face)].metrics.space_width
-                + self.kern(state, last, letter, Side::SpaceAfter);
+            let space = self.faces[usize::from(last.face)].metrics.space_width;
+            out.space_after = (space + self.kern(state, last, letter, Side::SpaceAfter)).max(0.0);
             if letter.starts_with(is_indic) {
                 out.hyphen_gap = self.kern(state, last, letter, Side::HyphenAfter).max(0.0);
             }
@@ -571,10 +654,8 @@ impl TextMeasurer for FontSet {
         if self.is_empty() {
             return crate::metrics::ProportionalMeasurer.font_metrics(font);
         }
-        let em = self.with_chain(font, |state, chain| {
-            self.faces[usize::from(state.chains[chain].faces[0])].metrics
-        });
-        let s = font.size_px;
+        let em = self.with_chain(font, |state, chain| state.chains[chain].metrics);
+        let s = clamp_font_size_px(font.size_px);
         FontMetrics {
             ascent: em.ascent * s,
             descent: em.descent * s,
@@ -621,14 +702,19 @@ impl TextMeasurer for FontSet {
         !self.is_empty()
     }
 
+    fn font_face(&self, id: FontId) -> Option<FontFace> {
+        self.face(id)
+    }
+
     fn line_height_em(&self, ch: char, font: &FontSpec) -> Option<f32> {
         if self.is_empty() {
             return None;
         }
         self.with_chain(font, |state, chain| {
-            let text = ch.encode_utf8(&mut [0; 4]).to_owned();
+            let mut buffer = [0; 4];
+            let text: &str = ch.encode_utf8(&mut buffer);
             let faces = &state.chains[chain].faces;
-            let face = faces.iter().find(|&&i| self.faces[usize::from(i)].covers(&text))?;
+            let face = faces.iter().find(|&&i| self.faces[usize::from(i)].covers(text))?;
             let m = self.faces[usize::from(*face)].metrics;
             Some(m.ascent + m.descent + m.line_gap)
         })
@@ -654,9 +740,10 @@ pub(crate) struct RunPart {
 
 impl ShapedRun {
     pub fn new(text: &str, font: &FontSpec, measurer: &dyn TextMeasurer) -> Self {
+        let size_px = clamp_font_size_px(font.size_px);
         let mut run = Self {
             width: 0.0,
-            size_px: font.size_px,
+            size_px,
             parts: Vec::new(),
         };
         let mut space_width = None;
@@ -668,9 +755,9 @@ impl ShapedRun {
             let (len, width, word) = if rest.starts_with([' ', '\t', '\n']) {
                 let mut space =
                     || *space_width.get_or_insert_with(|| measurer.font_metrics(font).space_width);
-                let width = match rest.as_bytes()[0] {
-                    b'\t' => space() * 4.0,
-                    b' ' => space_after.take().unwrap_or_else(space),
+                let width = match (rest.as_bytes()[0], space_after.take()) {
+                    (b'\t', _) => space() * 4.0,
+                    (b' ', after) => after.unwrap_or_else(space),
                     _ => 0.0,
                 };
                 (1, width, None)
@@ -679,14 +766,13 @@ impl ShapedRun {
                 let len = if len > MAX_WORD_BYTES { cut_long_word(&rest[..len]) } else { len };
                 let word = measurer.shape_word(&rest[..len], font).unwrap_or_default();
                 if from > 0 && text.as_bytes()[from - 1] == b' ' {
-                    let kern = word.space_before * font.size_px;
-                    run.width += kern;
                     if let Some(space) = run.parts.last_mut() {
-                        space.width += kern;
+                        space.width = (space.width + word.space_before * size_px).max(0.0);
+                        run.width = space.x + space.width;
                     }
                 }
-                space_after = Some(word.space_after * font.size_px);
-                (len, word.width * font.size_px, Some(word))
+                space_after = Some(word.space_after * size_px);
+                (len, word.width * size_px, Some(word))
             };
             run.parts.push(RunPart {
                 byte: from,

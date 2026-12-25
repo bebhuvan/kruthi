@@ -1,6 +1,6 @@
 //! Books set with real fonts, through the engine.
 
-use kruthi_core::{EpubVersion, FontFamily, FontSet, KruthiEngine, Viewport};
+use kruthi_core::{EpubVersion, FontFamily, FontId, FontSet, KruthiEngine, Viewport};
 
 #[test]
 fn pages_have_glyphs_only_with_fonts() {
@@ -18,6 +18,10 @@ fn pages_have_glyphs_only_with_fonts() {
         let runs = engine.page_glyphs(&id, 0, 0, view).unwrap();
         let items = engine.get_page(&id, 0, 0, view).unwrap().items.len();
         assert!(runs.iter().all(|r| (r.item_index as usize) < items));
+        for run in &runs {
+            assert_eq!(engine.font_face(run.font).unwrap().file, 0);
+        }
+        assert!(engine.font_face(FontId(99)).is_none());
         runs.iter().map(|r| r.glyphs.len()).sum::<usize>()
     };
     assert_eq!(glyphs(KruthiEngine::open_in_memory().unwrap()), 0);

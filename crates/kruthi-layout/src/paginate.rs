@@ -1577,8 +1577,15 @@ fn indic_line_height(
             if text.is_ascii() {
                 continue;
             }
-            if let Some(ch) = text.chars().find(|&ch| is_indic(ch)) {
-                height = height.max(measurer.line_height_em(ch, spec).unwrap_or(0.0));
+            // One letter of each script, as each can have its own font.
+            let mut seen = 0_u32;
+            for ch in text.chars().filter(|&ch| is_indic(ch)) {
+                let script = 1 << ((ch as u32 - 0x0900) >> 7);
+                // Dandas are shared by all scripts.
+                if seen & script == 0 && !matches!(ch, '\u{0964}' | '\u{0965}') {
+                    seen |= script;
+                    height = height.max(measurer.line_height_em(ch, spec).unwrap_or(0.0));
+                }
             }
         }
     }
@@ -1704,7 +1711,14 @@ impl SpaceFit {
         }
         // Spaces never become narrower than nothing.
         let added = room.max(-widths);
-        Self { ratio: added / total, kind, added }
+        let ratio = added / total;
+        let too_narrow = |item: &KpItem| {
+            matches!(*item, KpItem::Glue { width, shrink, .. } if width + ratio * shrink < 0.0)
+        };
+        if matches!(kind, SpaceChange::Shrink) && line_items.iter().any(too_narrow) {
+            return Self { ratio: added / widths, kind: SpaceChange::Width, added };
+        }
+        Self { ratio, kind, added }
     }
 
     fn width(&self, width: f32, stretch: f32, shrink: f32) -> f32 {
@@ -1738,9 +1752,10 @@ fn build_typeset_line(
 ) -> TypesetLine {
     let indent = if line_idx == 0 { first_line_indent } else { 0.0 };
     let line_avail = (available_width - indent).max(1.0);
-    let justify = block_style.text_align == TextAlign::Justify
-        // The last line is not stretched, but may have to be shrunk to fit.
-        && (!line.is_forced_or_last || line.adjustment_ratio < 0.0);
+    let is_justified = block_style.text_align == TextAlign::Justify;
+    let stretches = is_justified && !line.is_forced_or_last;
+    // The last line is not stretched, but may have to be shrunk to fit.
+    let justify = stretches || is_justified && line.adjustment_ratio < 0.0;
 
     // First pass: determine max line height & baseline metrics across fragments on this line.
     let mut line_height = base_line_height;
@@ -1807,8 +1822,16 @@ fn build_typeset_line(
 
     let line_items = &items[line.start_item..line.end_item];
     let edges = EdgeWidths::new(line, items, inlines, inline_fonts, measurer);
-    let natural_width = line.natural_width + edges.first + edges.last + edges.hyphen_gap;
-    let spaces = SpaceFit::new(line_items, line_avail - natural_width, justify);
+    // Line breaking estimated the room before the hyphen.
+    let hyphen_width = line.ends_with_soft_hyphen.map_or(0.0, |(inline_idx, width, _)| {
+        let font = inline_fonts.get(inline_idx as usize).and_then(Option::as_ref);
+        font.filter(|_| measurer.shapes()).map_or(width, |(_, fm)| fm.hyphen_width)
+    });
+    let estimated = line.ends_with_soft_hyphen.map_or(0.0, |(_, width, _)| width);
+    let natural_width = line.natural_width + edges.first + edges.last + edges.hyphen_gap
+        + hyphen_width
+        - estimated;
+    let spaces = SpaceFit::new(line_items, line_avail - natural_width, stretches);
 
     // Compute starting x based on alignment.
     let rendered_width = natural_width + spaces.added;
@@ -1883,7 +1906,7 @@ fn build_typeset_line(
 
                     // Parts of one word form one run, so that it is drawn whole. A soft hyphen
                     // between them is kept in the text, where fonts draw nothing for it.
-                    let mut gap = 0;
+                    let mut gap = "";
                     let can_merge = if out_items.len() > line_item_start {
                         if let Some(DisplayItem::TextRun {
                             x: px,
@@ -1896,17 +1919,16 @@ fn build_typeset_line(
                             ..
                         }) = out_items.last()
                         {
-                            const SHY: &str = "\u{00AD}";
-                            if measurer.shapes()
-                                && *pce + 1 == seg_char_start
-                                && *pbe + SHY.len() == seg_byte_start
-                                && text[..slice.byte_start as usize].ends_with(SHY)
-                            {
-                                gap = SHY.len();
+                            if measurer.shapes() && *pbe < seg_byte_start {
+                                let from = pbe.checked_sub(*byte_offset);
+                                gap = from
+                                    .and_then(|from| text.get(from..slice.byte_start as usize))
+                                    .filter(|gap| gap.chars().all(|ch| ch == '\u{00AD}'))
+                                    .unwrap_or("");
                             }
                             (cursor_x - (*px + *pw)).abs() < 0.05
-                                && *pce + usize::from(gap > 0) == seg_char_start
-                                && *pbe + gap == seg_byte_start
+                                && *pce + gap.chars().count() == seg_char_start
+                                && *pbe + gap.len() == seg_byte_start
                                 && (*psize - font_size_px).abs() < 0.01
                                 && pstyle == style
                                 && plink == link
@@ -1926,7 +1948,7 @@ fn build_typeset_line(
                             ..
                         }) = out_items.last_mut()
                         {
-                            let from = slice.byte_start as usize - gap;
+                            let from = slice.byte_start as usize - gap.len();
                             ptext.push_str(&text[from..slice.byte_end as usize]);
                             *pw += width;
                             *pce = seg_char_end;
@@ -2019,7 +2041,7 @@ fn build_typeset_line(
     }
 
     // If the line ended at a soft hyphen, emit a visible trailing '-' with zero-length offset span.
-    if let Some((inline_idx, hyphen_w, char_offset)) = line.ends_with_soft_hyphen {
+    if let Some((inline_idx, _, char_offset)) = line.ends_with_soft_hyphen {
         let (style, font_size_px, byte_off) = match inlines.get(inline_idx as usize) {
             Some(Inline::Text {
                 style, byte_offset, ..
@@ -2040,7 +2062,7 @@ fn build_typeset_line(
             x: cursor_x + edges.hyphen_gap,
             y: 0.0,
             baseline: baseline_offset,
-            width: hyphen_w,
+            width: hyphen_width,
             height: line_height,
             text: "-".to_string(),
             style,

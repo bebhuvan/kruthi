@@ -8,7 +8,7 @@ use kruthi_epub::{ComputedBlockStyle, Inline, TextAlign, WhiteSpace};
 
 use crate::akshara::aksharas;
 use crate::metrics::{is_wide_char, FontMetrics, FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
-use crate::shaped_tokens::ShapedTokenizer;
+use crate::shaped_tokens::{drop_last_break, ShapedTokenizer};
 
 /// Infinite penalty constant (TeX `\infty = 10000`).
 pub const INF_PENALTY: f32 = 10_000.0;
@@ -486,6 +486,9 @@ fn tokenize_inlines_inner(
         Some(KpItem::Glue { stretch, .. }) if *stretch < INF_STRETCH * 0.5
     ) {
         out_items.pop();
+    }
+    if measurer.shapes() {
+        drop_last_break(out_items);
     }
 
     // Classic Knuth-Plass end-of-paragraph finishing sequence.
@@ -1279,13 +1282,23 @@ fn push_box_or_split(
     }
 }
 
-/// If cutting `text` at `fit` bytes would divide an akshara, the start of that akshara.
+/// Longer aksharas are not real, and may be divided.
+const MAX_AKSHARA_BYTES: usize = 64;
+
+/// If cutting `text` at `fit` bytes would divide an akshara, where to cut instead: at its
+/// start, or at its end if it is the first.
 fn akshara_cut(text: &str, fit: usize) -> Option<usize> {
-    if fit >= text.len() || text.is_ascii() {
+    if fit >= text.len() {
         return None;
     }
-    let before = aksharas(text).map(|(b, _)| b).take_while(|&b| b <= fit).last();
-    before.filter(|&b| b > 0 && b < fit)
+    let (start, akshara) = aksharas(text).take_while(|&(b, _)| b <= fit).last()?;
+    if start == fit {
+        None
+    } else if start > 0 {
+        Some(start)
+    } else {
+        Some(akshara.len()).filter(|&end| end != fit && end <= MAX_AKSHARA_BYTES)
+    }
 }
 
 /// Break a pre-tokenized [`KpItem`] slice using tiered Knuth-Plass DP:

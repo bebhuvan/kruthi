@@ -138,7 +138,7 @@ fn assert_text_kept(layout: &ChapterLayout, doc: &ChapterDocument) {
             }
         }
     }
-    assert!(chars[at..].iter().all(|c| c.is_whitespace()));
+    assert!(chars[at..].iter().all(|c| c.is_whitespace() || *c == '\u{AD}'));
 }
 
 #[test]
@@ -429,6 +429,206 @@ fn hostile_text_is_handled() {
                         page.hit_test(run.x + run.width * 0.7, run.y + 1.0, &fonts);
                     }
                 }
+            }
+        }
+    }
+}
+
+/// DejaVu Sans cut down to Latin and Hebrew letters with their marks.
+const DEJAVU: &[u8] = include_bytes!("fonts/DejaVuSans-Hebrew.ttf");
+
+fn with_dejavu() -> FontSet {
+    let mut fonts = fonts();
+    fonts.add(DEJAVU.to_vec(), 0, FontFamily::Serif).unwrap();
+    fonts
+}
+
+#[test]
+fn accents_come_from_a_font_that_has_them() {
+    let fonts = with_dejavu();
+    let glyphs = |text: &str| fonts.shape_word(text, &spec(16.0)).unwrap().glyphs.clone();
+    for text in ["r\u{323}", "r\u{304}a", "ka\u{323}s\u{323}n\u{323}a"] {
+        assert!(glyphs(text).iter().all(|g| g.glyph_id != 0), "{text}");
+    }
+    // This font has ç, but no separate cedilla.
+    let mut fonts = FontSet::new();
+    fonts.add(DEJAVU.to_vec(), 0, FontFamily::Serif).unwrap();
+    fonts.add(TIRO.to_vec(), 0, FontFamily::Serif).unwrap();
+    let word = fonts.shape_word("gac\u{327}a", &spec(16.0)).unwrap();
+    assert!(word.glyphs.iter().all(|g| g.font == FontId(0) && g.glyph_id != 0));
+}
+
+#[test]
+fn right_to_left_words_keep_their_width() {
+    let fonts = with_dejavu();
+    for text in ["שָׁל", "שָׁלוֹם", "בְּ"] {
+        let word = fonts.shape_word(text, &spec(16.0)).unwrap();
+        let carets: f32 = word.carets.iter().map(|c| c.x1 - c.x0).sum();
+        assert!((carets - word.width).abs() < 1e-4, "{text}: {word:?}");
+        assert!(word.carets.iter().all(|c| c.x1 > c.x0), "{text}: {word:?}");
+        assert!(word.carets.windows(2).all(|p| p[0].byte < p[1].byte));
+    }
+}
+
+#[test]
+fn soft_hyphens_only_divide_words() {
+    let fonts = fonts();
+    let whitespaces = [WhiteSpace::Normal, WhiteSpace::PreWrap];
+    let texts = [
+        "\u{AD}ಕನ್ನಡ \u{AD}ಭಾಷೆ ಕನ್ನಡ\u{AD} ಭಾಷೆ\u{AD}",
+        "ಕನ್ನಡ-\u{AD}ಭಾಷೆ ಕನ್ನಡ\u{AD}\u{AD}ಭಾಷೆ",
+        "\u{AD}super\u{AD}cali\u{AD} fragilistic a-\u{AD}b hello\u{AD}",
+        "漢\u{AD}字漢\u{AD}字",
+        "ಕ\u{AD}ಾಕ\u{AD}ಾಕ\u{AD}ಾ",
+        "か\u{3099}か\u{3099} a-\u{301}b-\u{301}",
+    ];
+    for text in texts {
+        let hyphens = text.matches('-').count();
+        for white_space in whitespaces {
+            for width in (112..240).step_by(3) {
+                let style = ComputedBlockStyle { white_space, ..Default::default() };
+                let doc = chapter(&[&[(text, ComputedInlineStyle::default())]], style);
+                let layout = layout_chapter(&doc, &viewport(width as f32), &fonts);
+                assert_text_kept(&layout, &doc);
+                let lines = lines(&layout);
+                for (i, (line, _)) in lines.iter().enumerate() {
+                    let seen = line.replace('\u{AD}', "");
+                    assert!(!seen.contains("--") && !seen.contains(" -"), "{width}: {lines:?}");
+                    assert!(!seen.trim().is_empty(), "{width}: {lines:?}");
+                    assert!(!seen.starts_with(['\u{CBE}', '\u{3099}', '\u{301}']), "{lines:?}");
+                    // Every added hyphen has more of its word on the next line.
+                    assert!(!seen.ends_with('-') || i + 1 < lines.len(), "{width}: {lines:?}");
+                }
+                // A hyphen is only added inside a word that has a soft one inside it.
+                let added = lines.iter().map(|l| l.0.matches('-').count()).sum::<usize>() - hyphens;
+                let all: String = lines.iter().map(|l| format!("{}|", l.0)).collect();
+                assert!(!all.contains("ಭಾಷೆ-") && !all.contains("cali-|") && !all.contains("hello-"), "{all}");
+                assert!(added == 0 || !text.contains('漢'), "{all}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_soft_hyphen_between_styles_still_divides() {
+    let fonts = fonts();
+    let plain = ComputedInlineStyle::default();
+    let underlined = ComputedInlineStyle { underline: true, ..plain.clone() };
+    for (first, second) in [("ಸಂಸ್ಕೃತ\u{AD}", "ಭಾಷೆಯು"), ("ಸಂಸ್ಕೃತ", "\u{AD}ಭಾಷೆಯು")] {
+        let parts = [(first, plain.clone()), (second, underlined.clone())];
+        let doc = chapter(&[&parts], ComputedBlockStyle::default());
+        let layout = layout_chapter(&doc, &viewport(150.0), &fonts);
+        let texts: Vec<String> =
+            lines(&layout).into_iter().map(|l| l.0.replace('\u{AD}', "")).collect();
+        assert_eq!(texts, ["ಸಂಸ್ಕೃತ-", "ಭಾಷೆಯು"]);
+    }
+}
+
+#[test]
+fn hyphens_stay_inside_the_margin() {
+    let fonts = fonts();
+    let words = ["ಸಂಸ್ಕೃತಾಭ್ಯಾಸವನ್ನು", "ಅಲಂಕರಿಸಲ್ಪಟ್ಟಿದ್ದ", "ಸಂಸ್ಕೃ\u{AD}ತಾಭ್ಯಾ\u{AD}ಸವನ್ನು"];
+    for text in words.iter().map(|w| w.to_string()).chain([words.join(" "), PROSE.to_string()]) {
+        for align in [TextAlign::Left, TextAlign::Justify, TextAlign::Right] {
+            for step in 0..60 {
+                let width = 140.0 + step as f32 * 1.7;
+                let doc = paragraph(&text, align);
+                let layout = layout_chapter(&doc, &viewport(width), &fonts);
+                for (line, right) in lines(&layout) {
+                    assert!(right <= width - 40.0 + 0.05, "{width} {align:?}: {line} at {right}");
+                }
+                // What is drawn stays inside its run, also when the spaces were shrunk.
+                for page in &layout.pages {
+                    let glyph_runs = page.glyph_runs(&fonts);
+                    for (i, item) in page.items.iter().enumerate() {
+                        let DisplayItem::TextRun { x, width: w, .. } = item else { continue };
+                        for g in glyph_runs.iter().filter(|r| r.item_index as usize == i) {
+                            assert!(g.glyphs.iter().all(|g| g.x <= x + w + 0.5));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn syllables_stay_whole_in_narrow_columns_without_fonts() {
+    let text = "ಸ್ತ್ರೀಸ್ತ್ರೀಶಕ್ತಿ";
+    let doc = paragraph(text, TextAlign::Left);
+    for width in [81.0, 90.0, 104.0, 120.0, 160.0] {
+        let layout = layout_chapter(&doc, &viewport(width), &ProportionalMeasurer);
+        for (line, _) in lines(&layout) {
+            assert!(!line.ends_with('\u{CCD}'), "{width}: {line}");
+            assert!(!line.starts_with('\u{CC0}'), "{width}: {line}");
+        }
+    }
+}
+
+#[test]
+fn line_height_fits_every_script_in_the_text() {
+    let fonts = fonts();
+    let height = |text: &str| {
+        let layout = layout_chapter(&paragraph(text, TextAlign::Left), &viewport(300.0), &fonts);
+        let DisplayItem::TextRun { height, .. } = layout.pages[0].items[0] else { panic!() };
+        height
+    };
+    for text in ["। ಕನ್ನಡದ ಪಠ್ಯ", "हिन्दी ಮತ್ತು ಕನ್ನಡ"] {
+        assert!((height(text) - height("ಕನ್ನಡ")).abs() < 0.01, "{text}: {}", height(text));
+    }
+}
+
+/// A font whose letters pull spaces in from both sides, and one that is broken.
+struct Kerned {
+    space: f32,
+    before: f32,
+    advance: f32,
+}
+
+impl TextMeasurer for Kerned {
+    fn font_metrics(&self, font: &FontSpec) -> kruthi_layout::FontMetrics {
+        let mut m = ProportionalMeasurer.font_metrics(font);
+        m.space_width = self.space * font.size_px;
+        m
+    }
+    fn measure_str(&self, text: &str, font: &FontSpec) -> f32 {
+        ProportionalMeasurer.measure_str(text, font)
+    }
+    fn measure_char(&self, ch: char, font: &FontSpec) -> f32 {
+        ProportionalMeasurer.measure_char(ch, font)
+    }
+    fn shapes(&self) -> bool {
+        true
+    }
+    fn shape_word(&self, word: &str, _: &FontSpec) -> Option<std::sync::Arc<kruthi_layout::ShapedWord>> {
+        let carets = word.char_indices().enumerate().map(|(i, (byte, _))| kruthi_layout::Caret {
+            byte: byte as u32,
+            x0: i as f32 * self.advance,
+            x1: (i + 1) as f32 * self.advance,
+        });
+        Some(std::sync::Arc::new(kruthi_layout::ShapedWord {
+            width: word.chars().count() as f32 * self.advance,
+            carets: carets.collect(),
+            space_before: self.before,
+            space_after: self.space,
+            ..Default::default()
+        }))
+    }
+}
+
+#[test]
+fn words_never_overlap() {
+    let font = Kerned { space: 0.1, before: -0.15, advance: 0.5 };
+    for align in [TextAlign::Left, TextAlign::Justify] {
+        let doc = paragraph("one two three four five six seven eight", align);
+        let layout = layout_chapter(&doc, &viewport(200.0), &font);
+        let page = &layout.pages[0];
+        let mut last = (f32::NEG_INFINITY, 0.0);
+        for offset in 0..doc.total_chars {
+            for r in page.selection_rects(offset, offset + 1, &font) {
+                assert!(r.width >= 0.0);
+                assert!(r.y > last.0 || r.x >= last.1 - 0.01, "{offset}: {r:?} after {last:?}");
+                last = (r.y, r.x + r.width);
             }
         }
     }

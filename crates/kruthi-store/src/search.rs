@@ -5,6 +5,7 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use crate::error::{Result, StoreError};
 use crate::library::{active_book_exists_tx, clear_book_chunks_tx};
 use crate::models::{Locator, SearchDocument, SearchHit};
+use crate::schema::{from_search_form, to_search_form};
 use crate::Store;
 
 /// Target word count per FTS5 search chunk (~750 words keeps `snippet()` sub-millisecond).
@@ -332,7 +333,7 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let Some(escaped) = escape_fts5_query(query) else {
+        let Some(escaped) = escape_fts5_query(&to_search_form(query)) else {
             return Ok(Vec::new());
         };
         self.execute_fts_search(&escaped, book_id, max_chapter, limit, false)
@@ -352,7 +353,7 @@ impl Store {
         if limit == 0 || raw_query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        self.execute_fts_search(raw_query, book_id, max_chapter, limit, true)
+        self.execute_fts_search(&to_search_form(raw_query), book_id, max_chapter, limit, true)
     }
 
     fn execute_fts_search(
@@ -377,7 +378,7 @@ impl Store {
                     chapter_index: u32::try_from(chapter_index_raw).unwrap_or(0),
                     char_offset: u32::try_from(char_offset_raw).unwrap_or(0),
                     title: row.get(3)?,
-                    snippet: row.get(4)?,
+                    snippet: from_search_form(row.get(4)?),
                     rank: row.get(5)?,
                 })
             },

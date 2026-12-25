@@ -148,7 +148,7 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
     };
 
     let glyph_runs = match args.page {
-        Some(page) if !args.fonts.is_empty() => Some(
+        Some(page) if args.json && !args.fonts.is_empty() => Some(
             engine
                 .page_glyphs(&summary.book_id, args.chapter, page, viewport)
                 .map_err(|e| e.to_string())?,
@@ -187,6 +187,12 @@ pub fn run_paginate(args: &PaginateArgs) -> Result<CmdOutcome, String> {
             "selected_page": selected_page,
         });
         if let Some(runs) = glyph_runs {
+            let mut ids: Vec<_> = runs.iter().map(|r| r.font).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            // What each font id in the runs stands for. `file` counts the `--font` options.
+            let fonts = ids.iter().map(|&id| json!({ "id": id, "face": engine.font_face(id) }));
+            out["fonts"] = fonts.collect();
             out["glyph_runs"] = json!(runs);
         }
         println!(

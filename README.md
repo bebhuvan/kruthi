@@ -50,7 +50,7 @@ cargo build --release -p kruthi-cli
 # List the links in a chapter, where they lead, and the text of footnotes
 ./target/release/kruthi-cli links book.epub --chapter 0 --json
 
-# Set the text with real fonts, tried in order for each letter. `--page` then also lists the glyphs
+# Set the text with real fonts, tried in order for each letter. `--page` then also lists the glyphs and their fonts
 ./target/release/kruthi-cli paginate book.epub --font EBGaramond.ttf --font TiroKannada-Regular.ttf --page 0 --json
 
 # Index & search an EPUB (optionally reusing a persistent SQLite database)
