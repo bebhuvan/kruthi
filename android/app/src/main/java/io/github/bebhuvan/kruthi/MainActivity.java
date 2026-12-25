@@ -101,8 +101,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
         setContentView(frame);
 
         engine.setListener(this);
-        if (state == null) {
-            take(getIntent());
+        if (state != null || !take(getIntent())) {
+            engine.run(Native::resume);
         }
     }
 
@@ -349,8 +349,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
         }
     }
 
-    /** Books that another app sent, or that were opened from a list of files. */
-    private void take(Intent intent) {
+    /**
+     * Books that another app sent, or that were opened from a list of files. Returns whether there
+     * were any.
+     */
+    private boolean take(Intent intent) {
         String action = intent == null ? null : intent.getAction();
         if (Intent.ACTION_VIEW.equals(action)
                 || Intent.ACTION_SEND.equals(action)
@@ -358,8 +361,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
             List<Uri> files = filesIn(intent);
             if (!files.isEmpty()) {
                 Incoming.addBooks(this, files);
+                return true;
             }
         }
+        return false;
     }
 
     private static List<Uri> filesIn(Intent intent) {

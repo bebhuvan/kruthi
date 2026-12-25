@@ -167,7 +167,16 @@ def main():
     phone.start()
     phone.picture("opened-again")
 
-    phone.tap(-185, down(72))
+    phone.tap(phone.width / 2, 450)
+    phone.tap(-45, down(72))
+    phone.tap(-50, -342)
+    phone.picture("settings")
+    phone.tap(90, 304)
+    phone.swipe(200, 800, 200, 300)
+    phone.picture("more-settings")
+    for _ in range(3):
+        phone.back()
+    phone.tap(60, down(72))
     phone.picture("all-books")
     phone.tap(100, down(130))
     adb("shell", "input", "text", "moby")
@@ -175,7 +184,7 @@ def main():
     phone.picture("finding-a-book")
     phone.back()
     phone.back()
-    phone.tap(-105, down(72))
+    phone.tap(-186, down(72))
     phone.picture("all-notes")
 
     log = adb("logcat", "-d", "*:E")

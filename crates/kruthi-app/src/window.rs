@@ -68,6 +68,9 @@ pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
     };
     let mut app = App::new(folders, wake)?;
     app.can_drop = can_drop(&events);
+    if files.is_empty() {
+        app.resume();
+    }
     app.add(files);
     let context = Context::new(events.owned_display_handle())?;
     let mut desk = Desk {
@@ -194,6 +197,7 @@ impl Desk {
             Request::OpenAddress(_)
                 | Request::Copy(_)
                 | Request::Paste
+                | Request::OpenFolder(_)
                 | Request::ToggleFullScreen
                 | Request::Quit
         );
@@ -251,6 +255,18 @@ impl Desk {
                 }
             }
             Request::OpenAddress(address) => open_address(&address),
+            Request::OpenFolder(folder) => {
+                let program = if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(target_os = "windows") {
+                    "explorer"
+                } else {
+                    "xdg-open"
+                };
+                if !run_beside(std::process::Command::new(program).arg(folder)) {
+                    self.app.notice("The folder could not be opened.".into());
+                }
+            }
             Request::ToggleFullScreen => {
                 let is_full = shown.window.fullscreen().is_some();
                 shown.window.set_fullscreen((!is_full).then_some(Fullscreen::Borderless(None)));
@@ -294,10 +310,15 @@ fn open_address(address: &str) {
     } else {
         ("xdg-open", &[])
     };
+    run_beside(std::process::Command::new(program).args(before).arg(address));
+}
+
+/// Start another program. Returns whether it is there.
+fn run_beside(command: &mut std::process::Command) -> bool {
+    let Ok(mut child) = command.spawn() else { return false };
     // Waited for on another thread, so that it does not linger after it ends.
-    if let Ok(mut child) = std::process::Command::new(program).args(before).arg(address).spawn() {
-        std::thread::spawn(move || child.wait());
-    }
+    std::thread::spawn(move || child.wait());
+    true
 }
 
 fn named_key(key: &NamedKey, shift: bool) -> Option<Key> {

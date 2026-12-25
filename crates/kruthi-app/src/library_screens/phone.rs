@@ -80,12 +80,12 @@ impl App {
             y += area.h;
         }
         let places = [
+            ("Settings", Action::OpenSettings),
             ("Add", Action::Request(Request::PickFiles)),
             ("Notes", Action::Go(Screen::Notes)),
-            ("All books", Action::Go(Screen::All)),
         ];
         let top = self.down(50.0) - at;
-        self.top_row(Some(("Kruthi", ink, Action::Nothing)), &places, top);
+        self.top_row(Some(("All books", ink, Action::Go(Screen::All))), &places, top);
         if let Some(notice) = self.notice.clone() {
             self.cv.text_in(SIDE, top + 40.0, 22.0, &notice, T17, RED);
         }
@@ -346,7 +346,8 @@ impl App {
         let has_books = !self.lib.books.is_empty();
         let words = if has_books { "Shelves" } else { "Kruthi" };
         let action = if has_books { Action::Go(Screen::Shelves) } else { Action::Nothing };
-        self.top_row(Some((words, palette.ink, action)), &[], self.down(50.0));
+        let settings: &[_] = if has_books { &[] } else { &[("Settings", Action::OpenSettings)] };
+        self.top_row(Some((words, palette.ink, action)), settings, self.down(50.0));
     }
 
     /// Words one after another, on as many lines as they need. Returns the height.

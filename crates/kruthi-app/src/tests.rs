@@ -9,7 +9,9 @@ use vello_cpu::Pixmap;
 use crate::app::{Action, App, Field, FieldId, Input, Key, Request, Screen};
 use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
-use crate::settings::{Colour, Paper, Size};
+use crate::canvas::{Face, Kannada};
+use crate::settings::{Choice, Colour, Covers, Night, Pages, Paper, Settings, Size, Start};
+use crate::settings_screen::NightEnd;
 
 mod phone;
 
@@ -253,6 +255,7 @@ fn every_screen_can_be_drawn_at_any_size() {
         Screen::Notes,
         Screen::Add,
         Screen::Arrivals,
+        Screen::Settings,
         Screen::Edit(id.clone()),
         Screen::Removed(id),
     ];
@@ -692,4 +695,92 @@ fn a_narrow_window_has_a_strip_for_notes() {
     app.input(Input::Release);
     draw_at(&mut app, 760, 700);
     find(&app, &Action::RemoveMark);
+}
+
+#[test]
+fn settings_are_chosen_put_back_and_kept() {
+    let home = Home::new("settings");
+    let mut app = read(&home, &home.long_book());
+    key(&mut app, Key::Right);
+    // In words, as pages of another size are counted differently.
+    let place = app.reader.as_ref().unwrap().place;
+    app.do_action(Action::OpenSettings, None);
+    draw(&mut app);
+    for choice in [
+        Choice::Face(Face::Hanken),
+        Choice::Kannada(Kannada::Benne),
+        Choice::Size(Size::Small),
+        Choice::Paper(Paper::Leaf),
+        Choice::Pages(Pages::One),
+        Choice::Night(Night::Evenings),
+    ] {
+        press(&mut app, &Action::Choose(choice));
+    }
+    press(&mut app, &Action::OpenHours(NightEnd::From));
+    press(&mut app, &Action::Choose(Choice::NightFrom(22)));
+    let chosen = app.settings;
+    assert_eq!((chosen.kannada, chosen.pages, chosen.night_from), (Kannada::Benne, Pages::One, 22));
+    app.reset_settings();
+    assert_eq!(app.settings, Settings::default());
+    app.undo_reset();
+    assert_eq!(app.settings, chosen);
+
+    // Escape leads back to the book, with one page.
+    app.choose(Choice::Size(Size::Medium));
+    app.choose(Choice::Face(Face::Garamond));
+    key(&mut app, Key::Escape);
+    assert_eq!(app.reader.as_ref().map(|r| r.place), Some(place));
+    app.finish();
+    drop(app);
+
+    let mut app = home.open();
+    assert_eq!(app.settings.pages, Pages::One);
+    app.resume();
+    draw(&mut app);
+    assert_eq!(app.reader.as_ref().map(|r| r.place), Some(place));
+    app.close_reader();
+    app.choose(Choice::Start(Start::Shelves));
+    app.go(Screen::Shelves);
+    app.resume();
+    assert_eq!(app.screen(), &Screen::Shelves);
+}
+
+#[test]
+fn pages_turn_dark_in_the_evening() {
+    let home = Home::new("evening");
+    let mut app = read(&home, &home.book());
+    app.minute = || 21 * 60;
+    assert_eq!(app.paper(), Paper::White);
+    app.choose(Choice::Night(Night::Evenings));
+    assert_eq!(app.paper(), Paper::Night);
+    // Another paper is for this evening only.
+    app.choose(Choice::Paper(Paper::Sky));
+    draw(&mut app);
+    assert_eq!(app.paper(), Paper::Sky);
+    app.choose(Choice::Paper(Paper::Night));
+    assert_eq!((app.paper(), app.settings.paper), (Paper::Night, Paper::Sky));
+    app.choose(Choice::Paper(Paper::Sky));
+    app.minute = || 7 * 60;
+    draw(&mut app);
+    assert_eq!(app.paper(), Paper::Sky);
+    app.minute = || 60;
+    draw(&mut app);
+    assert_eq!(app.paper(), Paper::Night);
+}
+
+#[test]
+fn covers_can_all_be_plain() {
+    let home = Home::new("plain");
+    let (mut app, id) = with_book(&home, &home.long_book());
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(200, 300).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+    app.choose_cover(&id, &home.write("cover.png", &picture.into_inner()));
+    while app.lib.books[0].chosen_cover.is_none() {
+        assert!(app.wait_for_work());
+    }
+    assert_eq!(app.lib.books[0].cover, Cover::Chosen);
+    app.choose(Choice::Covers(Covers::Plain));
+    assert!(matches!(app.lib.books[0].cover, Cover::Plain(_)));
+    app.choose(Choice::Covers(Covers::AsTheyCame));
+    assert_eq!(app.lib.books[0].cover, Cover::Chosen);
 }

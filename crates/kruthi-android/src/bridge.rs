@@ -23,6 +23,8 @@ struct Phone {
     incoming: Vec<PathBuf>,
     /// What was last told to the Java side.
     told: String,
+    /// It has opened with a book, or with files that were sent to it.
+    has_started: bool,
 }
 
 /// Run `work` on the app behind `handle`. A panic becomes a Java exception.
@@ -85,6 +87,7 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_open<'a>(
             frame: Pixmap::new(1, 1),
             incoming: Vec::new(),
             told: String::new(),
+            has_started: false,
         };
         Ok(Box::into_raw(Box::new(phone)) as jlong)
     });
@@ -210,6 +213,7 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_add<'a>(
 ) {
     with(env, handle, |_, phone| {
         let files: Vec<_> = files.to_string().lines().map(PathBuf::from).collect();
+        phone.has_started = true;
         phone.incoming.extend_from_slice(&files);
         phone.app.receive(files);
         Ok(())
@@ -228,6 +232,21 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_cover<'a>(
     with(env, handle, |_, phone| {
         // It is read in the background. The copy is deleted when the app is next started.
         phone.app.choose_cover(&book_id.to_string(), Path::new(&file.to_string()));
+        Ok(())
+    });
+}
+
+/// Open the book that was read last, when the app has just been opened.
+#[no_mangle]
+extern "system" fn Java_io_github_bebhuvan_kruthi_Native_resume<'a>(
+    env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    handle: jlong,
+) {
+    with(env, handle, |_, phone| {
+        if !std::mem::replace(&mut phone.has_started, true) {
+            phone.app.resume();
+        }
         Ok(())
     });
 }
@@ -294,7 +313,7 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
                 }
                 // The system's own keyboard pastes.
                 Request::Paste => None,
-                Request::ToggleFullScreen | Request::Quit => None,
+                Request::OpenFolder(_) | Request::ToggleFullScreen | Request::Quit => None,
             })
             .chain(app.take_caught_word().then(|| json!({"kind": "caught"})))
             .chain(app.take_caret().map(|at| json!({"kind": "caret", "at": at})))

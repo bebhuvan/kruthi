@@ -4,8 +4,8 @@ use kruthi_core::{ReaderStyle, TextAlign, Viewport};
 
 use super::{Leaf, Panel, Sheet};
 use crate::app::{Action, App, Screen, ScrollId};
-use crate::canvas::{is_kannada, Face, Rect, Type};
-use crate::settings::{Paper, Size};
+use crate::canvas::{families, is_kannada, Face, Rect, Type};
+use crate::settings::{Choice, Paper, Settings, Size};
 
 /// Space at both sides of a page.
 const SIDE: f32 = 26.0;
@@ -29,7 +29,7 @@ pub(super) const NEAR: [(f32, f32); 9] = [
 ];
 
 /// Type size in Garamond, and the distance from one line to the next.
-fn measures(size: Size) -> (f32, f32) {
+pub(crate) fn measures(size: Size) -> (f32, f32) {
     match size {
         Size::Small => (19.0, 27.0),
         Size::Medium => (21.0, 30.0),
@@ -57,13 +57,14 @@ impl App {
             ..Viewport::default()
         };
         let style = ReaderStyle {
-            font_family: Some(self.settings.face.family()),
+            font_family: Some(families(self.settings.face, self.settings.kannada)),
             line_height: Some(leading / size),
             text_align: Some(TextAlign::Justify),
             force_override: true,
             ..ReaderStyle::default()
         };
-        let key = format!("phone/{width}/{lines}/{:?}/{:?}", self.settings.size, self.settings.face);
+        let Settings { size, face, kannada, .. } = self.settings;
+        let key = format!("phone/{width}/{lines}/{size:?}/{face:?}/{kannada:?}");
         let x = [((w - width) * 0.5).round(); 2];
         Sheet { is_double: false, top: top - self.phone.raised, x, width, leading, viewport, style, key }
     }
@@ -242,7 +243,7 @@ impl App {
             let r = Rect::new((w - width) * 0.5, (h - tall) * 0.5, width, tall);
             let moved = Rect::new(r.x + shift, r.y, r.w, r.h);
             self.draw_cover(index, cover, moved, r);
-            if self.settings.paper == Paper::Night {
+            if self.paper() == Paper::Night {
                 self.cv.fill(moved, palette.page.faded(0.25));
             }
             return;
@@ -300,13 +301,13 @@ impl App {
         self.cv.fill(area, palette.page);
         self.cv.rule(0.0, top, w, palette.ink);
         self.zone(area, Action::Nothing);
-        let settings = self.settings;
+        let (settings, current) = (self.settings, self.paper());
         let ink = |is_on: bool| if is_on { palette.ink } else { palette.quiet };
         for (i, face) in Face::ALL.into_iter().enumerate() {
             let size = if face == Face::Garamond { 36.0 } else { 31.0 };
             let t = Type::size(size).face(face).tracked(-0.015);
             let place = (SIDE, top + 14.0 + i as f32 * 52.0, 52.0);
-            self.button(place, face.name(), t, ink(face == settings.face), Action::Face(face));
+            self.button(place, face.name(), t, ink(face == settings.face), Action::Choose(Choice::Face(face)));
         }
         let mut left = SIDE;
         for (size, px) in Size::ALL.into_iter().zip([19.0, 23.0, 29.0]) {
@@ -314,7 +315,7 @@ impl App {
             // On one baseline, whatever their size.
             let row = top + 220.0 - self.cv.setter.baseline(t, 48.0);
             let color = ink(size == settings.size);
-            left += self.button((left, row, 48.0), size.name(), t, color, Action::Size(size)) + 34.0;
+            left += self.button((left, row, 48.0), size.name(), t, color, Action::Choose(Choice::Size(size))) + 34.0;
         }
         let width = w / Paper::ALL.len() as f32;
         for (i, paper) in Paper::ALL.into_iter().enumerate() {
@@ -325,14 +326,16 @@ impl App {
             let name = self.text_width(paper.name(), t);
             let (x, y) = (r.x + (width - name) * 0.5, r.y + PAPERS - 68.0);
             self.cv.text_in(x, y, 26.0, paper.name(), t, colors.ink);
-            if paper == settings.paper {
+            if paper == current {
                 self.underline(x, y, 26.0, name, t, colors.ink);
             }
-            self.zone(r, Action::Paper(paper));
+            self.zone(r, Action::Choose(Choice::Paper(paper)));
         }
         // Last, as its place reaches over the first name.
         let right = w - SIDE - self.text_width("Done", T19);
         self.button((right, top + 14.0, 44.0), "Done", T19, palette.ink, Action::Panel(Panel::Type));
+        let right = w - SIDE - self.text_width("Settings", T19);
+        self.button((right, top + 66.0, 44.0), "Settings", T19, palette.ink, Action::OpenSettings);
     }
 
     fn draw_phone_contents(&mut self, pages: Option<&[u32]>) {

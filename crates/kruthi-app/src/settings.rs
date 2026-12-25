@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::canvas::{Face, Ink};
+use crate::canvas::{Face, Ink, Kannada};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Size {
@@ -44,6 +44,89 @@ pub enum Paper {
     Lilac,
     Leaf,
     Night,
+}
+
+/// When pages turn to [`Paper::Night`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Night {
+    #[default]
+    Chosen,
+    Evenings,
+}
+
+impl Night {
+    pub const ALL: [Night; 2] = [Night::Chosen, Night::Evenings];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Night::Chosen => "When I choose it",
+            Night::Evenings => "Every evening",
+        }
+    }
+}
+
+/// How many pages are shown side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Pages {
+    One,
+    Two,
+    #[default]
+    AsFit,
+}
+
+impl Pages {
+    pub const ALL: [Pages; 3] = [Pages::One, Pages::Two, Pages::AsFit];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Pages::One => "One",
+            Pages::Two => "Two",
+            Pages::AsFit => "Whatever fits",
+        }
+    }
+}
+
+/// What Kruthi opens with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Start {
+    #[default]
+    LastBook,
+    Shelves,
+}
+
+impl Start {
+    pub const ALL: [Start; 2] = [Start::LastBook, Start::Shelves];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Start::LastBook => "The book I was reading",
+            Start::Shelves => "My shelves",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Covers {
+    #[default]
+    AsTheyCame,
+    Plain,
+}
+
+impl Covers {
+    pub const ALL: [Covers; 2] = [Covers::AsTheyCame, Covers::Plain];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Covers::AsTheyCame => "As they came",
+            Covers::Plain => "All plain",
+        }
+    }
+}
+
+/// An hour of the day in words.
+pub fn clock(hour: u8) -> String {
+    let half = if hour % 24 < 12 { "am" } else { "pm" };
+    format!("{} {half}", (hour + 11) % 12 + 1)
 }
 
 /// What a passage is marked with.
@@ -134,19 +217,87 @@ impl Paper {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// A new value for one of the [`Settings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Face(Face),
+    Kannada(Kannada),
+    Size(Size),
+    Paper(Paper),
+    Night(Night),
+    NightFrom(u8),
+    NightUntil(u8),
+    Pages(Pages),
+    Start(Start),
+    Covers(Covers),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub face: Face,
+    pub kannada: Kannada,
     pub size: Size,
     pub paper: Paper,
+    pub night: Night,
+    /// The hours when the evening begins and the night ends, from 0 to 23.
+    pub night_from: u8,
+    pub night_until: u8,
+    pub pages: Pages,
+    pub start: Start,
+    pub covers: Covers,
     /// Marks and notes are left out of the pages.
     pub hides_notes: bool,
     /// The colour a passage was marked in last.
     pub colour: Colour,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            face: Face::default(),
+            kannada: Kannada::default(),
+            size: Size::default(),
+            paper: Paper::default(),
+            night: Night::default(),
+            night_from: 20,
+            night_until: 6,
+            pages: Pages::default(),
+            start: Start::default(),
+            covers: Covers::default(),
+            hides_notes: false,
+            colour: Colour::default(),
+        }
+    }
+}
+
 impl Settings {
+    pub fn choose(&mut self, choice: Choice) {
+        match choice {
+            Choice::Face(face) => self.face = face,
+            Choice::Kannada(kannada) => self.kannada = kannada,
+            Choice::Size(size) => self.size = size,
+            Choice::Paper(paper) => self.paper = paper,
+            Choice::Night(night) => self.night = night,
+            Choice::NightFrom(hour) => self.night_from = hour,
+            Choice::NightUntil(hour) => self.night_until = hour,
+            Choice::Pages(pages) => self.pages = pages,
+            Choice::Start(start) => self.start = start,
+            Choice::Covers(covers) => self.covers = covers,
+        }
+    }
+
+    /// Whether pages turn dark by themselves at `hour`.
+    pub fn is_evening(&self, hour: u8) -> bool {
+        let (from, until) = (self.night_from, self.night_until);
+        let is_between = if from <= until {
+            (from..until).contains(&hour)
+        } else {
+            hour >= from || hour < until
+        };
+        self.night == Night::Evenings && is_between
+    }
+
     /// The saved settings, or the usual ones if there are none that can be read.
     pub fn load(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();

@@ -6,15 +6,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::Timelike;
 use kruthi_core::{letters, BookCard, KruthiEngine, KruthiError};
 use vello_cpu::Pixmap;
 
-use crate::canvas::{font_set, Canvas, Face, Ink, Rect, Type};
+use crate::canvas::{font_set, Canvas, Ink, Rect, Type};
 use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
 use crate::library::{Folders, Library, ShelfKind};
 use crate::notes_screen::Notebook;
 use crate::reader::{Leaf, Panel, Reader};
-use crate::settings::{Colour, Palette, Paper, Settings, Size};
+use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, Start};
+use crate::settings_screen::{NightEnd, SettingsPage};
 use crate::worker::{CountJob, Counts, Done, Refusal, Wake, Workers};
 
 pub mod phone;
@@ -27,11 +29,11 @@ pub(crate) const NAV: f32 = 84.0;
 const SETTLE: Duration = Duration::from_millis(250);
 /// How many plain covers in a row have different colours.
 const NEIGHBOURS: usize = 5;
-/// Turning pages quickly saves the place once, at the end.
 /// How long finished work is taken in before the window is drawn again.
 const TAKE_IN: Duration = Duration::from_millis(12);
 /// Page counts kept. More than this are from sizes that the window no longer has.
 const MAX_COUNTS: usize = 4000;
+/// Turning pages quickly saves the place once, at the end.
 const SAVE_AFTER: Duration = Duration::from_millis(1500);
 
 pub enum Input {
@@ -82,6 +84,8 @@ pub enum Request {
     Paste,
     /// Write text to a file that the person chooses.
     SaveText { name: String, text: String },
+    /// Show a folder in the system's file manager.
+    OpenFolder(PathBuf),
     ToggleFullScreen,
     Quit,
 }
@@ -95,6 +99,7 @@ pub enum Screen {
     All,
     /// Marked passages and notes of every book.
     Notes,
+    Settings,
     Add,
     /// Books that have just arrived, waiting for a shelf.
     Arrivals,
@@ -129,9 +134,13 @@ pub(crate) enum Action {
     Close,
     GoBack,
     Panel(Panel),
-    Face(Face),
-    Size(Size),
-    Paper(Paper),
+    Choose(Choice),
+    OpenSettings,
+    LeaveSettings,
+    OpenHours(NightEnd),
+    ToggleCredits,
+    ResetSettings,
+    UndoReset,
     Contents(usize),
     GoTo(u32, u32),
     /// Mark the open passage.
@@ -278,6 +287,7 @@ pub(crate) enum ScrollId {
     /// The covers to choose from, on a phone.
     Covers,
     Notes,
+    Settings,
 }
 
 impl ScrollId {
@@ -316,6 +326,11 @@ pub struct App {
     pub(crate) current: Option<String>,
     pub(crate) reader: Option<Reader>,
     pub(crate) notebook: Notebook,
+    pub(crate) settings_page: SettingsPage,
+    /// Another paper was chosen for the rest of this evening.
+    pub(crate) is_night_put_off: bool,
+    /// Tells the time. Tests have a clock of their own.
+    pub(crate) minute: fn() -> u32,
     pub(crate) import: Import,
     /// Something went wrong, in words for the person.
     pub(crate) notice: Option<String>,
@@ -363,8 +378,8 @@ pub struct App {
 impl App {
     pub fn new(folders: Folders, wake: Wake) -> Result<Self, KruthiError> {
         let engine = KruthiEngine::open(&folders.database().to_string_lossy())?;
-        let lib = Library::load(&engine, &folders)?;
         let settings = Settings::load(&folders.settings());
+        let lib = Library::load(&engine, &folders, settings.covers == Covers::Plain)?;
         let now = Instant::now();
         Ok(Self {
             cv: Canvas::default(),
@@ -378,6 +393,9 @@ impl App {
             current: None,
             reader: None,
             notebook: Notebook::default(),
+            settings_page: SettingsPage::default(),
+            is_night_put_off: false,
+            minute: minute_of_day,
             import: Import::default(),
             notice: None,
             can_drop: true,
@@ -465,6 +483,7 @@ impl App {
         self.caret_area = None;
         self.cv.begin(size.0, size.1, scale);
         let whole = self.cv.clip();
+        self.is_night_put_off &= self.is_evening();
         let palette = self.palette();
         self.cv.fill(whole, palette.page);
         self.fling();
@@ -475,6 +494,7 @@ impl App {
             Screen::Book(id) => self.draw_book(&id),
             Screen::All => self.draw_all(),
             Screen::Notes => self.draw_notebook(),
+            Screen::Settings => self.draw_settings(),
             Screen::Add => self.draw_add(),
             Screen::Arrivals => self.draw_arrivals(),
             Screen::Edit(id) => self.draw_edit(&id),
@@ -492,15 +512,38 @@ impl App {
 
     /// The colours of the screen. Only pages take the colour of the chosen paper.
     pub(crate) fn palette(&self) -> Palette {
-        let paper = if self.screen == Screen::Reading { self.settings.paper } else { Paper::White };
+        let paper = if self.screen == Screen::Reading { self.paper() } else { Paper::White };
         paper.palette()
+    }
+
+    /// The paper that pages have now.
+    pub(crate) fn paper(&self) -> Paper {
+        if self.is_evening() && !self.is_night_put_off { Paper::Night } else { self.settings.paper }
+    }
+
+    pub(crate) fn is_evening(&self) -> bool {
+        self.settings.is_evening(((self.minute)() / 60) as u8)
+    }
+
+    /// Open the book that was read last, if that is what the person likes to start with.
+    pub fn resume(&mut self) {
+        let now = self.lib.rows().into_iter().find(|r| r.kind == ShelfKind::Now);
+        let last = now.and_then(|r| r.books.first().map(|&i| self.lib.books[i].id.clone()));
+        if let Some(id) = last.filter(|_| self.settings.start == Start::LastBook) {
+            self.go(Screen::Book(id.clone()));
+            self.open_reader(&id, false);
+        }
     }
 
     /// When to call [`Self::tick`], if nothing else happens before.
     pub fn wake_at(&self) -> Option<Instant> {
         let settle = (!self.counts_wanted.is_empty()).then(|| self.resized_at + SETTLE);
         let save = self.reader.as_ref().and_then(|r| r.moved_at).map(|at| at + SAVE_AFTER);
-        settle.into_iter().chain(save).chain(self.phone.hold_at()).min()
+        // Look at the clock each time an hour begins.
+        let to_hour = u64::from(60 - (self.minute)() % 60) * 60;
+        let hour = (self.settings.night == Night::Evenings)
+            .then(|| self.last_frame + Duration::from_secs(to_hour));
+        settle.into_iter().chain(save).chain(hour).chain(self.phone.hold_at()).min()
     }
 
     /// Take in finished work. Returns whether the window needs to be drawn again.
@@ -514,6 +557,7 @@ impl App {
             changed = true;
         }
         let now = Instant::now();
+        self.is_night_put_off &= self.is_evening();
         self.ask_for_counts(now);
         let is_due = |r: &Reader| r.moved_at.is_some_and(|at| at + SAVE_AFTER <= now);
         if self.reader.as_ref().is_some_and(is_due) {
@@ -607,7 +651,7 @@ impl App {
     }
 
     pub(crate) fn reload(&mut self) {
-        match Library::load(&self.engine, &self.folders) {
+        match Library::load(&self.engine, &self.folders, self.settings.covers == Covers::Plain) {
             Ok(lib) => self.lib = lib,
             Err(err) => self.notice = Some(format!("The library could not be read ({err}).")),
         }
@@ -682,27 +726,34 @@ impl App {
 
     /// The app's name and the main places.
     pub(crate) fn nav(&mut self) {
+        self.nav_within(self.cv.width);
+    }
+
+    /// The same, in the left part of the window.
+    pub(crate) fn nav_within(&mut self, width: f32) {
         let Palette { ink, .. } = self.palette();
+        // Closer together where there is less room.
+        let (edge, gap) = if width < self.cv.width { (40.0, 28.0) } else { (EDGE, 36.0) };
         let t = Type::size(20.0);
         self.button((EDGE, 22.0, 44.0), "Kruthi", Type::size(24.0), ink, Action::Go(Screen::Shelves));
-        if self.lib.books.is_empty() {
-            return;
-        }
-        let mut x = self.cv.width - EDGE;
+        let mut x = width - edge;
         let places = [
+            ("Settings", Action::OpenSettings, Screen::Settings),
             ("Add books", Action::AddBooks, Screen::Add),
             ("Notes", Action::Go(Screen::Notes), Screen::Notes),
             ("All books", Action::Go(Screen::All), Screen::All),
             ("Shelves", Action::Go(Screen::Shelves), Screen::Shelves),
         ];
-        for (name, action, screen) in places {
+        // Without books, only the settings are of any use.
+        let count = if self.lib.books.is_empty() { 1 } else { places.len() };
+        for (name, action, screen) in places.into_iter().take(count) {
             x -= self.text_width(name, t);
             if self.screen == screen {
                 self.link((x, 22.0, 44.0), name, t, ink, action);
             } else {
                 self.button((x, 22.0, 44.0), name, t, ink, action);
             }
-            x -= 36.0;
+            x -= gap;
         }
     }
 
@@ -1194,8 +1245,9 @@ impl App {
             }
             (Screen::Edit(id), Key::Escape) => self.go(Screen::Book(id)),
             (Screen::Shelves, Key::Escape) => {}
+            (Screen::Settings, Key::Escape) => self.leave_settings(),
             (_, Key::Escape) => self.go(Screen::Shelves),
-            (Screen::Shelves | Screen::Notes, key) => {
+            (Screen::Shelves | Screen::Notes | Screen::Settings, key) => {
                 let step = match key {
                     Key::Up => -160.0,
                     Key::Down => 160.0,
@@ -1205,8 +1257,11 @@ impl App {
                     Key::End => f32::MAX / 4.0,
                     _ => return,
                 };
-                let is_notes = self.screen == Screen::Notes;
-                let id = if is_notes { ScrollId::Notes } else { ScrollId::Shelves };
+                let id = match self.screen {
+                    Screen::Notes => ScrollId::Notes,
+                    Screen::Settings => ScrollId::Settings,
+                    _ => ScrollId::Shelves,
+                };
                 self.scrolls.entry(id).or_default().target += step;
             }
             (Screen::Shelf(kind), Key::Left | Key::Right) => {
@@ -1282,7 +1337,7 @@ impl App {
             self.fields.remove(&FieldId::ShelfName);
         }
         // Once the person has moved on, "New" is about whatever is on no shelf.
-        let is_elsewhere = matches!(screen, Screen::Shelves | Screen::Shelf(_) | Screen::All | Screen::Notes);
+        let is_elsewhere = matches!(screen, Screen::Shelves | Screen::Shelf(_) | Screen::All | Screen::Notes | Screen::Settings);
         if is_elsewhere && self.import.running == 0 {
             self.import = Import::default();
         }
@@ -1434,9 +1489,18 @@ impl App {
             Action::Close => self.close_reader(),
             Action::GoBack => self.go_back(),
             Action::Panel(panel) => self.toggle_panel(panel),
-            Action::Face(face) => self.set_type(|s| s.face = face),
-            Action::Size(size) => self.set_type(|s| s.size = size),
-            Action::Paper(paper) => self.set_type(|s| s.paper = paper),
+            Action::Choose(choice) => self.choose(choice),
+            Action::OpenSettings => self.open_settings(),
+            Action::LeaveSettings => self.leave_settings(),
+            Action::OpenHours(end) => {
+                let hour = &mut self.settings_page.hour;
+                *hour = (*hour != Some(end)).then_some(end);
+            }
+            Action::ToggleCredits => {
+                self.settings_page.shows_credits = !self.settings_page.shows_credits;
+            }
+            Action::ResetSettings => self.reset_settings(),
+            Action::UndoReset => self.undo_reset(),
             Action::Contents(index) => self.go_to_entry(index),
             Action::GoTo(chapter, offset) => self.go_to(chapter, offset, true),
             Action::Mark(colour) => {
@@ -1464,7 +1528,7 @@ impl App {
         }
     }
 
-    pub(crate) fn set_type(&mut self, change: impl FnOnce(&mut Settings)) {
+    pub(crate) fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         if let Err(err) = self.settings.save(&self.folders.settings()) {
             self.notice = Some(format!("The setting could not be saved ({err})."));
@@ -1489,6 +1553,12 @@ impl App {
             Leaf::Page { chapter, page } => Some((chapter, page)),
         }
     }
+}
+
+/// Minutes since midnight, where the person is.
+fn minute_of_day() -> u32 {
+    let now = chrono::Local::now();
+    now.hour() * 60 + now.minute()
 }
 
 /// The line that holds the character after the caret, or the last one.

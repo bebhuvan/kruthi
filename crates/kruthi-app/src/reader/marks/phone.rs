@@ -220,7 +220,7 @@ impl App {
             self.zone(Rect::new(0.0, y, w, height), Action::WriteOnPassage);
             y += height;
         }
-        let is_night = self.settings.paper == Paper::Night;
+        let is_night = self.paper() == Paper::Night;
         let width = w / Colour::ALL.len() as f32;
         for (i, colour) in Colour::ALL.into_iter().enumerate() {
             let r = Rect::new(i as f32 * width, y, width, COLOURS);

@@ -162,6 +162,7 @@ fn every_screen_can_be_drawn_on_any_phone() {
         Screen::Shelves,
         Screen::Book(id.clone()),
         Screen::All,
+        Screen::Settings,
         Screen::Add,
         Screen::Arrivals,
         Screen::Edit(id.clone()),
@@ -176,6 +177,41 @@ fn every_screen_can_be_drawn_on_any_phone() {
             }
         }
     }
+}
+
+#[test]
+fn settings_are_changed_from_a_book_and_lead_back_to_it() {
+    use crate::app::Action;
+    use crate::reader::Panel;
+    use crate::settings::{Choice, Paper, Size};
+    let home = Home::new("phone-settings");
+    let mut app = read(&home);
+    tap(&mut app, 205.0, 450.0);
+    for action in [
+        Action::Panel(Panel::Type),
+        Action::OpenSettings,
+        Action::Choose(Choice::Size(Size::Large)),
+        Action::Choose(Choice::Paper(Paper::Night)),
+    ] {
+        let (x, y) = place_of(&app, |a| *a == action);
+        tap(&mut app, x, y);
+    }
+    assert_eq!(app.screen(), &Screen::Settings);
+    assert_eq!((app.settings.size, app.settings.paper), (Size::Large, Paper::Night));
+    assert!(app.is_dark(), "the sample has the paper of the book");
+    app.back();
+    draw(&mut app);
+    assert_eq!(app.screen(), &Screen::Reading);
+}
+
+#[test]
+fn a_book_from_another_app_replaces_the_one_being_read() {
+    let home = Home::new("phone-replace");
+    let mut app = read(&home);
+    let first = app.lib.books[0].id.clone();
+    receive(&mut app, vec![home.book()]);
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert_ne!(app.reader.as_ref().unwrap().book_id, first);
 }
 
 /// Rest a finger on a place until it marks the word there, and move it on.

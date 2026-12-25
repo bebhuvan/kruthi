@@ -112,22 +112,24 @@ impl App {
 
     /// Whether the screen is dark, so that the system's own signs should be light.
     pub fn is_dark(&self) -> bool {
-        self.screen == Screen::Reading && self.settings.paper == Paper::Night
+        self.shows_paper() && self.paper() == Paper::Night
     }
 
     pub fn is_importing(&self) -> bool {
         self.import.running > 0
     }
 
-    /// Add books that were chosen in the system's file picker or sent by another app.
+    /// Add books that were chosen in the system's file picker or sent by another app, which is
+    /// also possible while another book is read.
     pub fn receive(&mut self, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
         }
-        self.add(files);
-        if self.screen != Screen::Reading {
-            self.go(Screen::Add);
+        if self.screen == Screen::Reading {
+            self.close_reader();
         }
+        self.add(files);
+        self.go(Screen::Add);
     }
 
     pub(crate) fn draw_phone(&mut self) {
@@ -136,6 +138,7 @@ impl App {
             Screen::Book(id) => self.draw_phone_book(&id),
             Screen::All => self.draw_phone_all(),
             Screen::Notes => self.draw_phone_notebook(),
+            Screen::Settings => self.draw_phone_settings(),
             Screen::Add => self.draw_phone_add(),
             Screen::Arrivals => self.draw_phone_arrivals(),
             Screen::Edit(id) => self.draw_phone_edit(&id),
@@ -239,6 +242,7 @@ impl App {
                 self.fields.insert(FieldId::Find, sought);
                 self.field = None;
             }
+            Screen::Settings => self.leave_settings(),
             Screen::Edit(id) => {
                 let back = self.before_edit(&id);
                 self.go(back);

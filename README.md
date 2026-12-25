@@ -50,11 +50,11 @@ Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux, `%L
 | F11 | Full screen |
 | Any letter in the library | Find a book |
 
-Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Notes in the library lists every mark from every book, and saves them as a text file.
+Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Settings hold the type for English and Kannada, size, paper, when pages turn dark, one page or two, what Kruthi opens with, and covers. Notes in the library lists every mark from every book, and saves them as a text file.
 
 On a Mac, use Command in place of Ctrl.
 
-The Windows and Mac apps are betas: they are built and tested by `.github/workflows/beta.yml`, and are not signed by a known developer yet, so both systems warn before they open them the first time.
+The [betas](https://github.com/bebhuvan/kruthi/releases/tag/beta) for Windows, Mac and Linux are built and tested by `.github/workflows/beta.yml`. Those for Windows and Mac are not signed by a known developer yet, so both systems warn before they open them the first time.
 
 To look at the screens without a window, see `crates/kruthi-app/examples/screens.rs`.
 

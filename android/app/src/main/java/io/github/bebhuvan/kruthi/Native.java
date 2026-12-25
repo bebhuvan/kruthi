@@ -41,6 +41,9 @@ final class Native {
 
     static native void cover(long app, String book, String file);
 
+    /** Open the book that was read last. Only the first call since the app was opened does. */
+    static native void resume(long app);
+
     static native void pause(long app);
 
     /** Take in finished work. Returns the milliseconds until the next call is due, or -1. */

@@ -14,6 +14,7 @@ path = "src/main.rs"
 kruthi-core = { workspace = true }
 vello_cpu = { workspace = true }
 image = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
