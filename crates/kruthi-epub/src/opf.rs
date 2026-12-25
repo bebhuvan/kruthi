@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::container::{parent_dir, resolve_relative_path};
 use crate::error::EpubError;
+use crate::limits::{MAX_MANIFEST_ITEMS, MAX_SPINE_ITEMS};
 use crate::text::with_xml;
 use crate::warnings::Warnings;
 
@@ -95,6 +96,9 @@ impl OpfPackage {
             .or_else(|| self.href_lower_to_spine.get(&href.to_lowercase()).copied())
     }
 }
+
+/// Longest media type kept. Real ones are far shorter, and every chapter has a copy.
+const MAX_MEDIA_TYPE_BYTES: usize = 256;
 
 /// Parse an OPF XML document into an [`OpfPackage`].
 ///
@@ -275,6 +279,10 @@ fn read_package(
         if child.tag_name().name() != "item" {
             continue;
         }
+        if manifest.len() >= MAX_MANIFEST_ITEMS {
+            warnings.push("the package lists too many files; the rest were skipped");
+            break;
+        }
         let id = match child.attribute("id") {
             Some(v) if !v.trim().is_empty() => v.trim().to_string(),
             _ => continue,
@@ -285,8 +293,9 @@ fn read_package(
         };
         let media_type = child
             .attribute("media-type")
+            .map(str::trim)
+            .filter(|m| m.len() <= MAX_MEDIA_TYPE_BYTES)
             .unwrap_or("")
-            .trim()
             .to_string();
         let properties: Vec<String> = child
             .attribute("properties")
@@ -346,6 +355,10 @@ fn read_package(
     for child in spine_node.children().filter(|n| n.is_element()) {
         if child.tag_name().name() != "itemref" {
             continue;
+        }
+        if spine.len() >= MAX_SPINE_ITEMS {
+            warnings.push("the book lists too many chapters; the rest were skipped");
+            break;
         }
         let idref = match child.attribute("idref") {
             Some(v) if !v.trim().is_empty() => v.trim(),

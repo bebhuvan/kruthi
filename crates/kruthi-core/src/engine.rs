@@ -46,6 +46,9 @@ struct OpenBookEntry {
 /// How much text around the reading position is used to find it in a new edition.
 const POSITION_CONTEXT_CHARS: usize = 200;
 
+/// Most text indexed for search per book (256 MiB, more than a large encyclopedia).
+const MAX_INDEXED_BYTES: usize = 256 * 1024 * 1024;
+
 /// Unified, `Send`, FFI-ready e-book engine facade.
 ///
 /// Combines lazy EPUB opening, Knuth-Plass pagination with a bounded chapter
@@ -647,21 +650,35 @@ impl KruthiEngine {
         let mut first_err: Option<KruthiError> = None;
         let mut skipped_chapters: Vec<u32> = Vec::new();
         let mut total_words: u64 = 0;
+        let mut chapters_indexed = 0;
 
-        let stream = (0..chapter_count).filter_map(|idx| match entry.source.search_document(idx) {
-            Ok(doc) => {
-                total_words =
-                    total_words.saturating_add(doc.plain_text.split_whitespace().count() as u64);
-                Some(SearchDocument {
-                    chapter_index: usize_to_u32(idx),
-                    title: doc.title,
-                    plain_text: doc.plain_text,
-                })
+        let mut bytes_left = MAX_INDEXED_BYTES;
+        let stream = (0..chapter_count).filter_map(|idx| {
+            // A file can be listed many times over. Finding it once is enough.
+            if entry.source.is_repeated_chapter(idx) {
+                return None;
             }
-            Err(err) => {
+            if bytes_left == 0 {
                 skipped_chapters.push(usize_to_u32(idx));
-                first_err.get_or_insert(err.into());
-                None
+                return None;
+            }
+            match entry.source.search_document(idx) {
+                Ok(doc) => {
+                    chapters_indexed += 1;
+                    bytes_left = bytes_left.saturating_sub(doc.plain_text.len());
+                    total_words = total_words
+                        .saturating_add(doc.plain_text.split_whitespace().count() as u64);
+                    Some(SearchDocument {
+                        chapter_index: usize_to_u32(idx),
+                        title: doc.title,
+                        plain_text: doc.plain_text,
+                    })
+                }
+                Err(err) => {
+                    skipped_chapters.push(usize_to_u32(idx));
+                    first_err.get_or_insert(err.into());
+                    None
+                }
             }
         });
 
@@ -670,7 +687,7 @@ impl KruthiEngine {
         // One unreadable chapter must not hide the rest of the book from search,
         // but a book with no readable chapters is an error.
         if let Some(err) = first_err {
-            if skipped_chapters.len() == chapter_count {
+            if chapters_indexed == 0 {
                 return Err(err);
             }
         }
@@ -687,7 +704,7 @@ impl KruthiEngine {
 
         Ok(IndexStatsDto {
             book_id: book_id.to_string(),
-            chapters_indexed: chapter_count_u32 - usize_to_u32(skipped_chapters.len()),
+            chapters_indexed,
             skipped_chapters,
             chunks_indexed,
             word_count: total_words,

@@ -13,6 +13,9 @@ const DISTINCTIVE_CHARS: usize = 40;
 /// How much of the text next to a quote must match for a short quote to be trusted.
 const CONTEXT_CHARS: usize = 16;
 
+/// Most text kept in memory while searching a book (32 MiB, several long novels).
+const MAX_CACHED_TEXT_BYTES: usize = 32 * 1024 * 1024;
+
 /// Where a quote was found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Location {
@@ -39,6 +42,8 @@ pub struct Finder {
     /// Text of the chapters searched so far. Only a search of the whole book fills
     /// this, and it needs each chapter's text once per missing quote.
     texts: HashMap<usize, String>,
+    /// Total size of `texts`, which stops growing at [`MAX_CACHED_TEXT_BYTES`].
+    text_bytes: usize,
     /// Earlier results by highlight ID, with the shift that was known at the time.
     found: HashMap<String, (HighlightAnchor, isize, Option<Location>)>,
 }
@@ -89,13 +94,7 @@ impl Finder {
         let mut count = 0;
         for chapter in search_order(own_index, source.chapter_count(), self.shift) {
             // Cheap test first: similarity matching is too slow to run on every chapter.
-            let text = self.texts.entry(chapter).or_insert_with(|| {
-                source
-                    .search_document(chapter)
-                    .map(|doc| doc.plain_text)
-                    .unwrap_or_default()
-            });
-            if !text.contains(&anchor.quote.exact) {
+            if !self.chapter_contains(source, chapter, &anchor.quote.exact) {
                 continue;
             }
             match resolve_in(source, anchor, chapter) {
@@ -129,6 +128,22 @@ impl Finder {
             }),
             (own, moved) => own.or(moved),
         }
+    }
+
+    fn chapter_contains(&mut self, source: &dyn BookSource, chapter: usize, quote: &str) -> bool {
+        if let Some(text) = self.texts.get(&chapter) {
+            return text.contains(quote);
+        }
+        let text = source
+            .search_document(chapter)
+            .map(|doc| doc.plain_text)
+            .unwrap_or_default();
+        let found = text.contains(quote);
+        if self.text_bytes + text.len() <= MAX_CACHED_TEXT_BYTES {
+            self.text_bytes += text.len();
+            self.texts.insert(chapter, text);
+        }
+        found
     }
 }
 

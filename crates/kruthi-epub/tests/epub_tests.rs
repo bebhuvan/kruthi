@@ -364,10 +364,10 @@ fn html5_arena_sink_malformed_and_svg_cover() {
         <template><p>Ignored template</p></template>\
         <div><svg><image xlink:href=\"../images/cover.png\" width=\"600\" height=\"800\"/></svg></div>\
         </body></html>";
-    let arena = parse_html(html);
+    let arena = parse_html(html).unwrap();
     assert!(!arena.nodes.is_empty());
 
-    let doc = html_to_chapter_document(0, "OEBPS/text/cover.xhtml", html, &ReaderStyle::default(), |_| None);
+    let doc = html_to_chapter_document(0, "OEBPS/text/cover.xhtml", html, &ReaderStyle::default(), |_| None).unwrap();
     assert_chapter_invariants(&doc);
     assert!(doc.plain_text.contains("One"));
     assert!(doc.plain_text.contains("Two nested"));
@@ -405,7 +405,7 @@ fn css_cascade_specificity_important_and_reader_overrides() {
         </body></html>"#
     );
 
-    let doc = html_to_chapter_document(0, "ch.xhtml", &html, &ReaderStyle::default(), |_| None);
+    let doc = html_to_chapter_document(0, "ch.xhtml", &html, &ReaderStyle::default(), |_| None).unwrap();
     assert_chapter_invariants(&doc);
 
     // #hero beats .lead and p
@@ -436,7 +436,7 @@ fn css_cascade_specificity_important_and_reader_overrides() {
         background_color: Some(Color::rgb(20, 20, 20)),
         force_override: true,
     };
-    let doc_override = html_to_chapter_document(0, "ch.xhtml", &html, &reader, |_| None);
+    let doc_override = html_to_chapter_document(0, "ch.xhtml", &html, &reader, |_| None).unwrap();
     assert_eq!(doc_override.blocks[0].style.font_family, FontFamily::SansSerif);
     assert!((doc_override.blocks[0].style.line_height - 1.8).abs() < 1e-4);
     assert_eq!(doc_override.blocks[0].style.color, Some(Color::rgb(240, 240, 240)));
@@ -515,7 +515,7 @@ fn reader_style_font_size_scale_does_not_compound_across_dom_depth() {
         font_size_scale: 1.5,
         ..ReaderStyle::default()
     };
-    let doc = html_to_chapter_document(0, "scale.xhtml", html, &reader_15, |_| None);
+    let doc = html_to_chapter_document(0, "scale.xhtml", html, &reader_15, |_| None).unwrap();
     assert_chapter_invariants(&doc);
 
     let find_block = |id: &str| -> &Block {
@@ -572,7 +572,7 @@ fn reader_style_font_size_scale_does_not_compound_across_dom_depth() {
         font_size_scale: 0.8,
         ..ReaderStyle::default()
     };
-    let doc_small = html_to_chapter_document(0, "scale.xhtml", html, &reader_08, |_| None);
+    let doc_small = html_to_chapter_document(0, "scale.xhtml", html, &reader_08, |_| None).unwrap();
     let nested_small = doc_small
         .blocks
         .iter()
@@ -600,7 +600,7 @@ fn table_sections_with_display_none_are_stripped() {
       </body>
     </html>"#;
 
-    let doc = html_to_chapter_document(0, "table.xhtml", html, &ReaderStyle::default(), |_| None);
+    let doc = html_to_chapter_document(0, "table.xhtml", html, &ReaderStyle::default(), |_| None).unwrap();
     assert_chapter_invariants(&doc);
     assert!(!doc.plain_text.contains("SECRET_THEAD_HIDDEN"));
     assert!(!doc.plain_text.contains("SECRET_TBODY_HIDDEN"));
@@ -701,7 +701,7 @@ fn adversarial_deeply_nested_html_and_spans_do_not_overflow_stack() {
     }
     div_html.push_str("</body></html>");
 
-    let div_doc = html_to_chapter_document(0, "divs.xhtml", &div_html, &ReaderStyle::default(), |_| None);
+    let div_doc = html_to_chapter_document(0, "divs.xhtml", &div_html, &ReaderStyle::default(), |_| None).unwrap();
     assert_chapter_invariants(&div_doc);
 
     // 2. <span> nested 10,000 times
@@ -715,7 +715,7 @@ fn adversarial_deeply_nested_html_and_spans_do_not_overflow_stack() {
     }
     span_html.push_str("</p></body></html>");
 
-    let span_doc = html_to_chapter_document(0, "spans.xhtml", &span_html, &ReaderStyle::default(), |_| None);
+    let span_doc = html_to_chapter_document(0, "spans.xhtml", &span_html, &ReaderStyle::default(), |_| None).unwrap();
     assert_chapter_invariants(&span_doc);
     assert!(span_doc.plain_text.contains("Prefix"));
 
@@ -768,6 +768,7 @@ fn adversarial_deeply_nested_html_and_spans_do_not_overflow_stack() {
 fn adversarial_zip_bomb_entry_rejected_with_bounded_memory() {
     use std::io::Write;
     use kruthi_epub::container::MAX_ENTRY_BYTES;
+    use kruthi_epub::limits::MAX_TEXT_BYTES;
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
 
@@ -835,7 +836,7 @@ fn adversarial_zip_bomb_entry_rejected_with_bounded_memory() {
         .load_chapter(0, &ReaderStyle::default())
         .expect_err("load_chapter must also reject oversized entry");
     assert!(
-        matches!(ch_err, EpubError::EntryTooLarge { limit, .. } if limit == MAX_ENTRY_BYTES),
+        matches!(ch_err, EpubError::EntryTooLarge { limit, .. } if limit == MAX_TEXT_BYTES),
         "expected EntryTooLarge from load_chapter, got {ch_err:?}"
     );
 }
@@ -859,7 +860,7 @@ fn adversarial_css_descendant_selector_no_exponential_backtracking() {
     html.push_str("</body></html>");
 
     let t0 = Instant::now();
-    let doc = html_to_chapter_document(0, "backtrack.xhtml", &html, &ReaderStyle::default(), |_| None);
+    let doc = html_to_chapter_document(0, "backtrack.xhtml", &html, &ReaderStyle::default(), |_| None).unwrap();
     let elapsed = t0.elapsed();
 
     assert_chapter_invariants(&doc);
@@ -911,7 +912,7 @@ fn css_mixed_child_and_descendant_selectors_match_accurately() {
       </body>
     </html>"#;
 
-    let doc = html_to_chapter_document(0, "mixed.xhtml", html, &ReaderStyle::default(), |_| None);
+    let doc = html_to_chapter_document(0, "mixed.xhtml", html, &ReaderStyle::default(), |_| None).unwrap();
     assert_chapter_invariants(&doc);
 
     let find_block = |id: &str| -> &Block {
@@ -1230,4 +1231,133 @@ fn warnings_describe_what_happened_to_the_table_of_contents() {
     let container = DAMAGED_CONTAINER.replace("<rootfiles>", "<rootfiles>&");
     let book = damaged_book(&[("META-INF/container.xml", Some(container.as_bytes()))]).unwrap();
     assert_eq!(book.warnings().len(), 1);
+}
+
+// ── Limits on hostile books ──────────────────────────────────────────────────
+
+fn load_body(head: &str, body: &str) -> Result<ChapterDocument, EpubError> {
+    let html = chapter(head, body);
+    let book = damaged_book(&[("OEBPS/c1.xhtml", Some(html.as_bytes()))]).unwrap();
+    let result = book.load_chapter(0, &ReaderStyle::default());
+    // Whatever happens to one chapter, the others stay readable.
+    assert_eq!(chapter_text(&book, 1), "Second");
+    result
+}
+
+#[test]
+fn oversized_chapters_are_refused_and_the_rest_stay_readable() {
+    let attributes: String = (0..2_000).map(|i| format!(" a{i}=''")).collect();
+    let unclosed_bold: String = (0..20_000).map(|i| format!("<b a{i}=''>")).collect();
+    for (what, body) in [
+        ("elements", "<p>a".repeat(800_000)),
+        ("unclosed bold text", unclosed_bold),
+        ("attributes", format!("<p{attributes}>a</p>")),
+        ("text", format!("<p>{}</p>", "word ".repeat(600_000)).repeat(3)),
+        ("one paragraph", "word ".repeat(810_000)),
+        ("one Chinese paragraph", "\u{4E2D}".repeat(1_100_000)),
+        ("line breaks", "a<br/>".repeat(401_000)),
+    ] {
+        let result = load_body("", &body);
+        assert!(matches!(result, Err(EpubError::LimitExceeded(_))), "{what}");
+    }
+}
+
+#[test]
+fn large_ordinary_chapters_still_open() {
+    let dictionary = "<p class=\"e\"><b class=\"hw\">word</b> <i>n.</i> \
+        <span class=\"d\">what the word means, at length</span></p>\n";
+    let bible = "<p><a id=\"v\"></a><span class=\"v\">1</span> In the beginning God created \
+        the heaven and the earth. And the earth was without form, and void.</p>\n";
+    let verse = "A line of verse that rhymes with time<br/>\n";
+    let chinese = format!("<p>{}</p>\n", "\u{4E2D}\u{6587}".repeat(50));
+    // About a million characters each, far more than one chapter of a normal book.
+    for (what, body) in [
+        ("dictionary", dictionary.repeat(15_000)),
+        ("bible", bible.repeat(10_000)),
+        ("verse", verse.repeat(30_000)),
+        ("chinese", chinese.repeat(11_000)),
+    ] {
+        let doc = load_body("<style>.hw{font-weight:bold}.d{margin:0}</style>", &body);
+        assert!(doc.unwrap().total_chars > 500_000, "{what}");
+    }
+}
+
+#[test]
+fn oversized_styles_are_ignored_but_the_text_is_shown() {
+    let red = "p{color:red}".repeat(200_000);
+    let selectors = vec!["p"; 5_000].join(",");
+    let declarations = "orphans:1;".repeat(5_000);
+    let multiplied = format!("{selectors}{{{declarations}}}");
+    for css in [red, multiplied, "p{color:red}".repeat(800_000)] {
+        let doc = load_body(&format!("<style>{css}</style>"), "<p>Text</p>").unwrap();
+        assert_eq!(doc.plain_text, "Text");
+    }
+
+    // Each rule is compared with each element, which has to stop at some point.
+    let rules: String = (0..20_000).map(|i| format!("p:not(.a{i}) .b, div p.x{i}{{margin:0}}")).collect();
+    let body = "<div><p class='x1'>a</p></div>".repeat(20_000);
+    let doc = load_body(&format!("<style>{rules}</style>"), &body).unwrap();
+    assert_eq!(doc.plain_text.matches('a').count(), 20_000);
+}
+
+#[test]
+fn many_linked_styles_share_one_limit() {
+    let sheet = "p{color:red}".repeat(60_000);
+    let names: Vec<String> = (0..30).map(|i| format!("OEBPS/s{i}.css")).collect();
+    let links: String = (0..30)
+        .map(|i| format!(r#"<link rel="stylesheet" href="s{i}.css"/>"#))
+        .collect();
+    let html = chapter(&links, "<p>Text</p>");
+    let mut changes = vec![("OEBPS/c1.xhtml", Some(html.as_bytes()))];
+    changes.extend(names.iter().map(|name| (name.as_str(), Some(sheet.as_bytes()))));
+    let book = damaged_book(&changes).unwrap();
+    assert_eq!(chapter_text(&book, 0), "Text");
+}
+
+#[test]
+fn copied_link_targets_and_font_names_are_limited() {
+    let long = "x".repeat(100_000);
+    let body = format!("<a href=\"http://{long}\">{}</a>", "<b>a</b><i>b</i>".repeat(2_000));
+    let head = format!("<style>body{{font-family:{long}}}</style>");
+    let doc = load_body(&head, &body).unwrap();
+    assert_eq!(doc.plain_text.len(), 4_000);
+    let size = format!("{doc:?}").len();
+    assert!(size < 30_000_000, "{size} bytes");
+}
+
+#[test]
+fn package_and_contents_lists_are_limited() {
+    use kruthi_epub::limits::{MAX_SPINE_ITEMS, MAX_TOC_ENTRIES};
+
+    let spine = r#"<itemref idref="c1"/>"#.repeat(MAX_SPINE_ITEMS + 10);
+    let points = r#"<navPoint><navLabel><text>a</text></navLabel><content src="c1.xhtml"/></navPoint>"#
+        .repeat(MAX_TOC_ENTRIES + 10);
+    let ncx = format!("<ncx><navMap>{points}</navMap></ncx>");
+    let opf = package("Book", "", &spine);
+    let book = damaged_book(&[
+        ("OEBPS/content.opf", Some(opf.as_bytes())),
+        ("OEBPS/toc.ncx", Some(ncx.as_bytes())),
+    ])
+    .unwrap();
+    assert_eq!(book.chapter_count(), MAX_SPINE_ITEMS);
+    assert_eq!(book.toc().len(), MAX_TOC_ENTRIES);
+    assert!(book.warnings().iter().any(|w| w.contains("too many chapters")));
+}
+
+#[test]
+fn nested_namespaces_do_not_multiply() {
+    let nested: String = (0..50_000).map(|i| format!("<a xmlns:p{i}='x'>")).collect();
+    let ncx = format!("<ncx><navMap>{nested}{}</navMap></ncx>", "</a>".repeat(50_000));
+    let book = damaged_book(&[("OEBPS/toc.ncx", Some(ncx.as_bytes()))]).unwrap();
+    assert_eq!(chapter_text(&book, 0), "First");
+
+    let nav = format!("<html><body><nav>{nested}</nav></body></html>");
+    let items = r#"<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>"#;
+    let opf = package("Book", items, TWO_CHAPTERS);
+    let book = damaged_book(&[
+        ("OEBPS/content.opf", Some(opf.as_bytes())),
+        ("OEBPS/nav.xhtml", Some(nav.as_bytes())),
+    ])
+    .unwrap();
+    assert_eq!(chapter_text(&book, 0), "First");
 }

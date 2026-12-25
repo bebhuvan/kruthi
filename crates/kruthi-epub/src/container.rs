@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use zip::ZipArchive;
 
 use crate::error::EpubError;
+use crate::limits::{MAX_PATH_BYTES, MAX_TEXT_BYTES};
 use crate::text::{decode_text, with_xml};
 use crate::warnings::Warnings;
 
@@ -159,25 +160,30 @@ impl<R: Read + Seek> EpubContainer<R> {
 
     /// Decompress and return the raw bytes of an archive entry, bounded by [`MAX_ENTRY_BYTES`].
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, EpubError> {
+        self.read_up_to(path, MAX_ENTRY_BYTES)
+    }
+
+    fn read_up_to(&self, path: &str, limit: u64) -> Result<Vec<u8>, EpubError> {
         let idx = self.resolve_entry_index(path)?;
         let mut archive = self.archive.lock().map_err(|_| EpubError::LockPoisoned)?;
         let entry = archive.by_index(idx)?;
         let cap = entry.size().min(MAX_PREALLOC_BYTES) as usize;
         let mut buf = Vec::with_capacity(cap);
-        let mut limited = entry.take(MAX_ENTRY_BYTES + 1);
+        let mut limited = entry.take(limit + 1);
         limited.read_to_end(&mut buf)?;
-        if buf.len() as u64 > MAX_ENTRY_BYTES {
+        if buf.len() as u64 > limit {
             return Err(EpubError::EntryTooLarge {
                 path: path.to_string(),
-                limit: MAX_ENTRY_BYTES,
+                limit,
             });
         }
         Ok(buf)
     }
 
-    /// Read an entry as text in whatever encoding it uses. See [`decode_text`].
+    /// Read an entry as text in whatever encoding it uses, bounded by
+    /// [`MAX_TEXT_BYTES`]. See [`decode_text`].
     pub fn read_text(&self, path: &str) -> Result<String, EpubError> {
-        self.read_bytes(path).map(decode_text)
+        self.read_up_to(path, MAX_TEXT_BYTES).map(decode_text)
     }
 }
 
@@ -278,6 +284,10 @@ pub fn normalize_archive_path(path: &str) -> Result<String, EpubError> {
 /// stripping `#fragment` and `?query`, percent-decoding, and normalizing safely.
 pub fn resolve_relative_path(base_dir: &str, href: &str) -> Result<String, EpubError> {
     let (raw_path, _frag) = split_href(href);
+    if base_dir.len() + raw_path.len() > MAX_PATH_BYTES {
+        let start: String = raw_path.chars().take(100).collect();
+        return Err(EpubError::InvalidPath(format!("{start}...")));
+    }
     let decoded = percent_decode(raw_path)?;
     if decoded.starts_with('/') || base_dir.is_empty() {
         normalize_archive_path(&decoded)

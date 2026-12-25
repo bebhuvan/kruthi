@@ -257,6 +257,7 @@ pub struct ResolvedHighlightDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexStatsDto {
     pub book_id: String,
+    /// Chapter files indexed. A file listed several times in the reading order counts once.
     pub chapters_indexed: u32,
     /// Chapters that could not be read and are therefore missing from search.
     #[serde(default)]

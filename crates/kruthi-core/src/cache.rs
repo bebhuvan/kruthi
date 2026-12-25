@@ -16,6 +16,10 @@ pub const DEFAULT_CHAPTER_CACHE_CAPACITY: u32 = 5;
 /// Hard upper bound on cached chapters to preserve the `< 40 MB` RSS budget.
 pub const MAX_CHAPTER_CACHE_CAPACITY: u32 = 6;
 
+/// Most drawing items kept across all cached chapters (about 100 MB). Only unusually
+/// long chapters reach it. The most recent chapter always stays.
+const MAX_CACHED_ITEMS: usize = 500_000;
+
 /// Quantized, hashable viewport key (0.01 px/em resolution).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ViewportKey {
@@ -62,6 +66,12 @@ pub struct LayoutCacheKey {
 pub struct CachedChapter {
     pub layout: ChapterLayout,
     pub chapter_title: Option<String>,
+}
+
+impl CachedChapter {
+    fn item_count(&self) -> usize {
+        self.layout.pages.iter().map(|page| 1 + page.items.len()).sum()
+    }
 }
 
 /// Small, zero-dependency bounded LRU cache for paginated chapters.
@@ -123,6 +133,13 @@ impl ChapterLayoutCache {
             self.entries.pop_back();
         }
         self.entries.push_front((key, value));
+        let mut total = 0;
+        let mut fits = |(_, chapter): &(_, Arc<CachedChapter>)| {
+            total += chapter.item_count();
+            total <= MAX_CACHED_ITEMS
+        };
+        let kept = self.entries.iter().take_while(|entry| fits(entry)).count();
+        self.entries.truncate(kept.max(1));
     }
 
     /// Evict all cached chapters belonging to `book_id`.
@@ -222,6 +239,7 @@ impl Hasher for Fnv1aHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kruthi_layout::PageDisplayList;
 
     fn dummy_chapter(spine_index: usize) -> Arc<CachedChapter> {
         Arc::new(CachedChapter {
@@ -240,6 +258,38 @@ mod tests {
             viewport_key: ViewportKey::from(vp),
             style_hash,
         }
+    }
+
+    #[test]
+    fn very_long_chapters_leave_room_for_fewer() {
+        let long = |pages: usize| {
+            let page = PageDisplayList {
+                page_index: 0,
+                width: 1.0,
+                height: 1.0,
+                items: Vec::new(),
+                char_offset_start: 0,
+                char_offset_end: 0,
+            };
+            Arc::new(CachedChapter {
+                layout: ChapterLayout {
+                    spine_index: 0,
+                    pages: vec![page; pages],
+                },
+                chapter_title: None,
+            })
+        };
+        let vp = Viewport::default();
+        let mut cache = ChapterLayoutCache::new(5);
+        for index in 0..4 {
+            cache.insert(key("b", index, &vp, 1), long(MAX_CACHED_ITEMS / 2));
+        }
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key("b", 3, &vp, 1)).is_some());
+
+        cache.insert(key("b", 9, &vp, 1), long(MAX_CACHED_ITEMS + 1));
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get(&key("b", 9, &vp, 1)).is_some());
     }
 
     #[test]

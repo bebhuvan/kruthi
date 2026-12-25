@@ -1,10 +1,12 @@
 //! Book-specific CSS parser (`cssparser 0.38`) and indexed cascade engine.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use cssparser::{Parser, Token};
 
 use crate::dom::{DomArena, ElementData, NodeId, NodeKind};
+use crate::limits::{MAX_CSS_BYTES, MAX_FONT_NAME_BYTES, MAX_STYLE_COST, MAX_STYLE_WORK};
 use crate::ir::{
     BreakBehavior, Color, ComputedBlockStyle, ComputedInlineStyle, FontFamily, FontStyle,
     FontWeight, ReaderStyle, TextAlign, WhiteSpace,
@@ -48,7 +50,14 @@ impl CompoundSelector {
             && !self.universal
     }
 
-    fn matches(&self, arena: &DomArena, node_id: NodeId, el: &ElementData) -> bool {
+    fn matches(
+        &self,
+        arena: &DomArena,
+        node_id: NodeId,
+        el: &ElementData,
+        work_left: &Cell<usize>,
+    ) -> bool {
+        spend(work_left, 1 + self.classes.len() * el.classes.len());
         if let Some(ref tag) = self.tag {
             if el.tag() != tag {
                 return false;
@@ -72,12 +81,12 @@ impl CompoundSelector {
                     }
                 }
                 PseudoClass::FirstChild => {
-                    if !is_nth_element_child(arena, node_id, true) {
+                    if !is_nth_element_child(arena, node_id, true, work_left) {
                         return false;
                     }
                 }
                 PseudoClass::LastChild => {
-                    if !is_nth_element_child(arena, node_id, false) {
+                    if !is_nth_element_child(arena, node_id, false, work_left) {
                         return false;
                     }
                 }
@@ -87,23 +96,31 @@ impl CompoundSelector {
     }
 }
 
-fn is_nth_element_child(arena: &DomArena, node_id: NodeId, first: bool) -> bool {
+/// Count `steps` against a work budget.
+fn spend(work_left: &Cell<usize>, steps: usize) {
+    work_left.set(work_left.get().saturating_sub(steps));
+}
+
+fn is_nth_element_child(
+    arena: &DomArena,
+    node_id: NodeId,
+    first: bool,
+    work_left: &Cell<usize>,
+) -> bool {
     let Some(parent_id) = arena.nodes[node_id].parent else {
         return false;
     };
     let children = &arena.nodes[parent_id].children;
-    if first {
-        children
-            .iter()
-            .find(|&&c| matches!(arena.nodes[c].kind, NodeKind::Element(_)))
-            == Some(&node_id)
+    let is_element = |&&c: &&NodeId| {
+        spend(work_left, 1);
+        matches!(arena.nodes[c].kind, NodeKind::Element(_))
+    };
+    let found = if first {
+        children.iter().find(is_element)
     } else {
-        children
-            .iter()
-            .rev()
-            .find(|&&c| matches!(arena.nodes[c].kind, NodeKind::Element(_)))
-            == Some(&node_id)
-    }
+        children.iter().rev().find(is_element)
+    };
+    found == Some(&node_id)
 }
 
 /// A parsed complex selector (`parts.len() == combinators.len() + 1`).
@@ -119,14 +136,14 @@ impl Selector {
         self.parts.last().expect("selector always has >= 1 part")
     }
 
-    fn matches(&self, arena: &DomArena, node_id: NodeId) -> bool {
+    fn matches(&self, arena: &DomArena, node_id: NodeId, work_left: &Cell<usize>) -> bool {
         let mut seg_end = self.parts.len() - 1;
         let mut seg_start = seg_end;
         while seg_start > 0 && self.combinators[seg_start - 1] == Combinator::Child {
             seg_start -= 1;
         }
 
-        let Some(mut cur_top) = self.match_child_chain(arena, node_id, seg_start, seg_end) else {
+        let Some(mut cur_top) = self.match_child_chain(arena, node_id, seg_start, seg_end, work_left) else {
             return false;
         };
 
@@ -145,7 +162,7 @@ impl Selector {
             let mut anc = arena.nodes[cur_top].parent;
             let mut matched_top = None;
             while let Some(anc_id) = anc {
-                if let Some(top_id) = self.match_child_chain(arena, anc_id, seg_start, seg_end) {
+                if let Some(top_id) = self.match_child_chain(arena, anc_id, seg_start, seg_end, work_left) {
                     matched_top = Some(top_id);
                     break;
                 }
@@ -167,6 +184,7 @@ impl Selector {
         anchor_id: NodeId,
         seg_start: usize,
         seg_end: usize,
+        work_left: &Cell<usize>,
     ) -> Option<NodeId> {
         let mut cur_id = anchor_id;
         let mut idx = seg_end;
@@ -174,7 +192,7 @@ impl Selector {
             let NodeKind::Element(ref el) = arena.nodes[cur_id].kind else {
                 return None;
             };
-            if !self.parts[idx].matches(arena, cur_id, el) {
+            if !self.parts[idx].matches(arena, cur_id, el, work_left) {
                 return None;
             }
             if idx == seg_start {
@@ -298,15 +316,40 @@ pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
 }
 
+impl StyleRule {
+    /// Approximate memory and effort this rule takes: each selector is indexed on its
+    /// own and applies all of the declarations.
+    fn cost(&self) -> usize {
+        self.selectors
+            .iter()
+            .map(|sel| {
+                let classes: usize = sel.parts.iter().map(|part| part.classes.len()).sum();
+                1 + sel.parts.len() + classes + self.declarations.len()
+            })
+            .sum()
+    }
+}
+
+impl Stylesheet {
+    /// Total cost of the rules, at most [`MAX_STYLE_COST`] when parsed from a file.
+    pub fn cost(&self) -> usize {
+        self.rules.iter().map(StyleRule::cost).sum()
+    }
+}
+
 /// Parse a CSS stylesheet string into a [`Stylesheet`].
 ///
 /// Malformed rules, unsupported selectors, and non-book properties are skipped
-/// gracefully so real-world EPUB stylesheets never fail to load.
+/// gracefully so real-world EPUB stylesheets never fail to load. Rules beyond
+/// [`MAX_STYLE_COST`] are ignored, as are files larger than [`MAX_CSS_BYTES`].
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
     let css = css.strip_prefix('\u{FEFF}').unwrap_or(css);
+    if css.len() > MAX_CSS_BYTES {
+        return Stylesheet::default();
+    }
     let mut parser = Parser::new(css);
     let mut rules = Vec::new();
-    parse_rule_list_impl(&mut parser, &mut rules);
+    parse_rule_list_impl(&mut parser, &mut rules, &mut 0);
     Stylesheet { rules }
 }
 
@@ -316,8 +359,8 @@ pub fn parse_inline_declarations(style_attr: &str) -> Vec<Declaration> {
     parse_declarations(&mut parser)
 }
 
-fn parse_rule_list_impl(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>) {
-    loop {
+fn parse_rule_list_impl(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>, cost: &mut usize) {
+    while *cost <= MAX_STYLE_COST {
         let state = parser.state();
         let next = match parser.next_including_whitespace() {
             Ok(tok) => tok.clone(),
@@ -327,27 +370,33 @@ fn parse_rule_list_impl(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>) {
             Token::WhiteSpace(_) | Token::CDO | Token::CDC => continue,
             Token::AtKeyword(name) => {
                 if name.eq_ignore_ascii_case("media") {
-                    parse_media_at_rule(parser, out);
+                    parse_media_at_rule(parser, out, cost);
                 } else {
                     skip_at_rule(parser);
                 }
             }
             _ => {
                 parser.reset(&state);
-                parse_qualified_rule(parser, out);
+                let Some(rule) = parse_qualified_rule(parser) else {
+                    continue;
+                };
+                *cost = cost.saturating_add(rule.cost());
+                if *cost <= MAX_STYLE_COST {
+                    out.push(rule);
+                }
             }
         }
     }
 }
 
-fn parse_media_at_rule(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>) {
+fn parse_media_at_rule(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>, cost: &mut usize) {
     let mut skip_media = false;
     loop {
         match parser.next() {
             Ok(Token::CurlyBracketBlock) => {
                 if !skip_media {
                     let _ = parser.parse_nested_block(|nested| {
-                        parse_rule_list_impl(nested, out);
+                        parse_rule_list_impl(nested, out, cost);
                         Ok::<(), cssparser::ParseError<()>>(())
                     });
                 }
@@ -386,7 +435,7 @@ enum SelTok {
     Other,
 }
 
-fn parse_qualified_rule(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>) {
+fn parse_qualified_rule(parser: &mut Parser<'_>) -> Option<StyleRule> {
     let mut prelude: Vec<SelTok> = Vec::new();
     let mut found_block = false;
 
@@ -410,7 +459,7 @@ fn parse_qualified_rule(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>) {
     }
 
     if !found_block {
-        return;
+        return None;
     }
 
     let mut declarations = Vec::new();
@@ -420,16 +469,14 @@ fn parse_qualified_rule(parser: &mut Parser<'_>, out: &mut Vec<StyleRule>) {
     });
 
     if declarations.is_empty() {
-        return;
+        return None;
     }
 
     let selectors = parse_selector_list(&prelude);
-    if !selectors.is_empty() {
-        out.push(StyleRule {
-            selectors,
-            declarations,
-        });
-    }
+    (!selectors.is_empty()).then_some(StyleRule {
+        selectors,
+        declarations,
+    })
 }
 
 fn parse_selector_list(tokens: &[SelTok]) -> Vec<Selector> {
@@ -1017,7 +1064,7 @@ fn parse_font_family(vals: &[ValTok]) -> Option<FontFamily> {
         {
             return Some(FontFamily::Serif);
         }
-        if custom.is_none() {
+        if custom.is_none() && joined.len() <= MAX_FONT_NAME_BYTES {
             custom = Some(joined);
         }
     }
@@ -1161,6 +1208,8 @@ pub struct CascadeIndex<'a> {
     by_class: HashMap<&'a str, Vec<usize>>,
     by_tag: HashMap<&'a str, Vec<usize>>,
     universal: Vec<usize>,
+    /// Steps left before the remaining elements go without book styles.
+    work_left: Cell<usize>,
 }
 
 impl<'a> CascadeIndex<'a> {
@@ -1172,6 +1221,7 @@ impl<'a> CascadeIndex<'a> {
             by_class: HashMap::new(),
             by_tag: HashMap::new(),
             universal: Vec::new(),
+            work_left: Cell::new(MAX_STYLE_WORK),
         };
 
         let mut source_order: u32 = 0;
@@ -1202,6 +1252,15 @@ impl<'a> CascadeIndex<'a> {
             }
         }
         idx
+    }
+
+    fn rule_matches(&self, rule: &IndexedRule<'_>, arena: &DomArena, node_id: NodeId) -> bool {
+        let matches = self.work_left.get() > 0
+            && rule.selector.matches(arena, node_id, &self.work_left);
+        if matches {
+            spend(&self.work_left, rule.declarations.len());
+        }
+        matches
     }
 
     /// Compute the resolved `(Display, ComputedBlockStyle, ComputedInlineStyle)` for an element.
@@ -1255,7 +1314,7 @@ impl<'a> CascadeIndex<'a> {
 
         // 3. Collect candidate rules from index
         scratch.clear();
-        if !self.rules.is_empty() {
+        if !self.rules.is_empty() && self.work_left.get() > 0 {
             if !self.by_id.is_empty() {
                 if let Some(ref id) = el.id {
                     if let Some(list) = self.by_id.get(id.as_str()) {
@@ -1289,7 +1348,7 @@ impl<'a> CascadeIndex<'a> {
             // Fast-path: single candidate stylesheet rule and no inline style="".
             if style_attr.is_none() && scratch.len() == 1 {
                 let rule = &self.rules[scratch[0]];
-                if rule.selector.matches(arena, node_id) {
+                if self.rule_matches(rule, arena, node_id) {
                     let has_important = rule.declarations.iter().any(|d| d.important);
                     if !has_important {
                         for decl in rule.declarations {
@@ -1341,7 +1400,7 @@ impl<'a> CascadeIndex<'a> {
                 let mut matched: Vec<(CascadeKey, &Declaration)> = Vec::new();
                 for &rule_idx in scratch.iter() {
                     let rule = &self.rules[rule_idx];
-                    if rule.selector.matches(arena, node_id) {
+                    if self.rule_matches(rule, arena, node_id) {
                         for (di, decl) in rule.declarations.iter().enumerate() {
                             matched.push((
                                 (

@@ -1,5 +1,6 @@
 //! Unified Table of Contents parser: EPUB 3 Nav -> EPUB 2 NCX -> spine fallback.
 
+use std::cell::Cell;
 use std::io::{Read, Seek};
 
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::container::{parent_dir, resolve_relative_path, split_href, EpubContainer};
 use crate::dom::{parse_html, DomArena, NodeId, NodeKind};
 use crate::error::EpubError;
+use crate::limits::{check_attributes, check_namespaces, MAX_TOC_ENTRIES};
 use crate::opf::OpfPackage;
 use crate::text::{with_xml, Parsed};
 use crate::warnings::Warnings;
@@ -23,6 +25,31 @@ pub struct TocEntry {
     pub fragment: Option<String>,
     pub spine_index: Option<usize>,
     pub children: Vec<TocEntry>,
+}
+
+/// What the readers below need to resolve links and stay within limits.
+struct TocContext<'a> {
+    /// Folder that links are relative to.
+    dir: &'a str,
+    opf: &'a OpfPackage,
+    entries_left: Cell<usize>,
+}
+
+impl<'a> TocContext<'a> {
+    fn new(path: &'a str, opf: &'a OpfPackage) -> Self {
+        Self {
+            dir: parent_dir(path),
+            opf,
+            entries_left: Cell::new(MAX_TOC_ENTRIES),
+        }
+    }
+
+    /// Count one more entry, unless there are too many already.
+    fn take_entry(&self) -> bool {
+        let left = self.entries_left.get();
+        self.entries_left.set(left.saturating_sub(1));
+        left > 0
+    }
 }
 
 /// Parse the book's Table of Contents using the canonical priority order:
@@ -75,24 +102,28 @@ pub fn parse_toc<R: Read + Seek>(
 
 /// Parse an EPUB 3 Nav document (`roxmltree` fast-path with `html5ever` fallback).
 fn parse_epub3_nav(nav_path: &str, nav_text: &str, opf: &OpfPackage) -> Vec<TocEntry> {
-    let nav_dir = parent_dir(nav_path);
+    let ctx = &TocContext::new(nav_path, opf);
 
-    if let Ok(doc) = roxmltree::Document::parse(nav_text) {
-        let entries = parse_epub3_nav_xml(&doc, nav_dir, opf);
-        if !entries.is_empty() {
-            return entries;
+    let is_safe_xml = check_attributes(nav_text).and_then(|()| check_namespaces(nav_text));
+    if is_safe_xml.is_ok() {
+        if let Ok(doc) = roxmltree::Document::parse(nav_text) {
+            let entries = parse_epub3_nav_xml(&doc, ctx);
+            if !entries.is_empty() {
+                return entries;
+            }
         }
     }
 
     // Fallback for HTML5-only Nav docs (void <meta>/<link>, &nbsp; entities, etc.)
-    let arena = parse_html(nav_text);
-    parse_epub3_nav_html(&arena, nav_dir, opf)
+    match parse_html(nav_text) {
+        Ok(arena) => parse_epub3_nav_html(&arena, ctx),
+        Err(_) => Vec::new(),
+    }
 }
 
 fn parse_epub3_nav_xml(
     doc: &roxmltree::Document<'_>,
-    nav_dir: &str,
-    opf: &OpfPackage,
+    ctx: &TocContext<'_>,
 ) -> Vec<TocEntry> {
     let nav_elements: Vec<roxmltree::Node<'_, '_>> = doc
         .descendants()
@@ -135,13 +166,12 @@ fn parse_epub3_nav_xml(
         return Vec::new();
     };
 
-    parse_nav_ol_xml(ol, nav_dir, opf, 0)
+    parse_nav_ol_xml(ol, ctx, 0)
 }
 
 fn parse_nav_ol_xml(
     ol: roxmltree::Node<'_, '_>,
-    nav_dir: &str,
-    opf: &OpfPackage,
+    ctx: &TocContext<'_>,
     depth: usize,
 ) -> Vec<TocEntry> {
     if depth >= MAX_TOC_DEPTH {
@@ -163,7 +193,7 @@ fn parse_nav_ol_xml(
             if tag.eq_ignore_ascii_case("a") && title.is_empty() {
                 title = collapse_whitespace(&collect_xml_text(child));
                 if let Some(raw_href) = child.attribute("href") {
-                    let (resolved, frag, sp_idx) = resolve_toc_href(nav_dir, raw_href, opf);
+                    let (resolved, frag, sp_idx) = resolve_toc_href(ctx, raw_href);
                     href = resolved;
                     fragment = frag;
                     spine_index = sp_idx;
@@ -171,11 +201,11 @@ fn parse_nav_ol_xml(
             } else if tag.eq_ignore_ascii_case("span") && title.is_empty() {
                 title = collapse_whitespace(&collect_xml_text(child));
             } else if tag.eq_ignore_ascii_case("ol") {
-                children.extend(parse_nav_ol_xml(child, nav_dir, opf, depth + 1));
+                children.extend(parse_nav_ol_xml(child, ctx, depth + 1));
             }
         }
 
-        if !title.is_empty() || !children.is_empty() {
+        if (!title.is_empty() || !children.is_empty()) && ctx.take_entry() {
             entries.push(TocEntry {
                 title,
                 href,
@@ -188,7 +218,7 @@ fn parse_nav_ol_xml(
     entries
 }
 
-fn parse_epub3_nav_html(arena: &DomArena, nav_dir: &str, opf: &OpfPackage) -> Vec<TocEntry> {
+fn parse_epub3_nav_html(arena: &DomArena, ctx: &TocContext<'_>) -> Vec<TocEntry> {
     let mut nav_nodes = Vec::new();
     for (id, node) in arena.nodes.iter().enumerate() {
         if let NodeKind::Element(ref el) = node.kind {
@@ -239,7 +269,7 @@ fn parse_epub3_nav_html(arena: &DomArena, nav_dir: &str, opf: &OpfPackage) -> Ve
         return Vec::new();
     };
 
-    parse_nav_ol_html(arena, ol_id, nav_dir, opf, 0)
+    parse_nav_ol_html(arena, ol_id, ctx, 0)
 }
 
 fn find_descendant_tag(arena: &DomArena, root: NodeId, tag: &str) -> Option<NodeId> {
@@ -260,8 +290,7 @@ fn find_descendant_tag(arena: &DomArena, root: NodeId, tag: &str) -> Option<Node
 fn parse_nav_ol_html(
     arena: &DomArena,
     ol_id: NodeId,
-    nav_dir: &str,
-    opf: &OpfPackage,
+    ctx: &TocContext<'_>,
     depth: usize,
 ) -> Vec<TocEntry> {
     if depth >= MAX_TOC_DEPTH {
@@ -290,7 +319,7 @@ fn parse_nav_ol_html(
                     arena.collect_text(child_id, &mut raw);
                     title = collapse_whitespace(&raw);
                     if let Some(raw_href) = el.attr("href") {
-                        let (resolved, frag, sp_idx) = resolve_toc_href(nav_dir, raw_href, opf);
+                        let (resolved, frag, sp_idx) = resolve_toc_href(ctx, raw_href);
                         href = resolved;
                         fragment = frag;
                         spine_index = sp_idx;
@@ -300,12 +329,12 @@ fn parse_nav_ol_html(
                     arena.collect_text(child_id, &mut raw);
                     title = collapse_whitespace(&raw);
                 } else if el.tag() == "ol" {
-                    children.extend(parse_nav_ol_html(arena, child_id, nav_dir, opf, depth + 1));
+                    children.extend(parse_nav_ol_html(arena, child_id, ctx, depth + 1));
                 }
             }
         }
 
-        if !title.is_empty() || !children.is_empty() {
+        if (!title.is_empty() || !children.is_empty()) && ctx.take_entry() {
             entries.push(TocEntry {
                 title,
                 href,
@@ -324,20 +353,19 @@ pub fn parse_ncx(
     ncx_xml: &str,
     opf: &OpfPackage,
 ) -> Result<Parsed<Vec<TocEntry>>, EpubError> {
-    let ncx_dir = parent_dir(ncx_path);
     with_xml(ncx_path, ncx_xml, |doc| {
+        let ctx = &TocContext::new(ncx_path, opf);
         Ok(doc
             .descendants()
             .find(|n| n.is_element() && n.tag_name().name() == "navMap")
-            .map(|nav_map| parse_nav_points(nav_map, ncx_dir, opf, 0))
+            .map(|nav_map| parse_nav_points(nav_map, ctx, 0))
             .unwrap_or_default())
     })
 }
 
 fn parse_nav_points(
     parent: roxmltree::Node<'_, '_>,
-    ncx_dir: &str,
-    opf: &OpfPackage,
+    ctx: &TocContext<'_>,
     depth: usize,
 ) -> Vec<TocEntry> {
     if depth >= MAX_TOC_DEPTH {
@@ -363,12 +391,12 @@ fn parse_nav_points(
             .children()
             .find(|n| n.is_element() && n.tag_name().name() == "content")
             .and_then(|c| c.attribute("src"))
-            .map(|src| resolve_toc_href(ncx_dir, src, opf))
+            .map(|src| resolve_toc_href(ctx, src))
             .unwrap_or_else(|| (String::new(), None, None));
 
-        let children = parse_nav_points(np, ncx_dir, opf, depth + 1);
+        let children = parse_nav_points(np, ctx, depth + 1);
 
-        if !title.is_empty() || !children.is_empty() {
+        if (!title.is_empty() || !children.is_empty()) && ctx.take_entry() {
             entries.push(TocEntry {
                 title,
                 href,
@@ -402,15 +430,14 @@ fn spine_fallback_toc(opf: &OpfPackage) -> Vec<TocEntry> {
 }
 
 fn resolve_toc_href(
-    base_dir: &str,
+    ctx: &TocContext<'_>,
     raw_href: &str,
-    opf: &OpfPackage,
 ) -> (String, Option<String>, Option<usize>) {
     let (_, frag) = split_href(raw_href);
     let fragment = frag.map(str::to_owned);
-    match resolve_relative_path(base_dir, raw_href) {
+    match resolve_relative_path(ctx.dir, raw_href) {
         Ok(norm) => {
-            let sp_idx = opf.spine_index_for_href(&norm);
+            let sp_idx = ctx.opf.spine_index_for_href(&norm);
             (norm, fragment, sp_idx)
         }
         Err(_) => (String::new(), fragment, None),

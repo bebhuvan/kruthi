@@ -128,7 +128,9 @@ pub fn layout_chapter_with_config(
     let mut scratch = KpScratch::new();
     let mut arena = Stage1Arena::with_capacity(
         doc.blocks.len().saturating_mul(6),
-        (doc.plain_text.len() / 6).max(doc.blocks.len().saturating_mul(16)),
+        // Short blocks need few items, so the text length bounds the second guess.
+        (doc.plain_text.len() / 6)
+            .max(doc.blocks.len().saturating_mul(16).min(doc.plain_text.len())),
     );
     let root_ctx = BoxContext {
         x: viewport.safe_margin_left(),
@@ -1968,10 +1970,10 @@ impl PaginatorState {
         };
 
         let page_index = self.pages.len();
-        let items = std::mem::replace(
-            &mut self.current_items,
-            Vec::with_capacity(PAGE_ITEMS_INIT_CAP),
-        );
+        // An exact-size copy: the spare room for a busy page would otherwise dominate
+        // the memory used by finished pages.
+        let mut items = Vec::with_capacity(self.current_items.len());
+        items.append(&mut self.current_items);
         self.pages.push(PageDisplayList {
             page_index,
             width: sanitize_pos(self.viewport.width, 600.0),

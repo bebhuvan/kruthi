@@ -32,6 +32,9 @@ pub enum EpubError {
     #[error("archive entry '{path}' exceeds maximum allowed size ({limit} bytes)")]
     EntryTooLarge { path: String, limit: u64 },
 
+    #[error("too large to open safely: {0}")]
+    LimitExceeded(&'static str),
+
     #[error("internal mutex poisoned")]
     LockPoisoned,
 }
