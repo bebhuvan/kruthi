@@ -14,6 +14,7 @@ rm -rf target/kruthi-windows target/kruthi-beta-windows.zip
 mkdir -p "$out/licenses"
 cp "target/$target/release/kruthi.exe" "$out/Kruthi.exe"
 cp crates/kruthi-app/fonts/*.txt "$out/licenses/"
+cp LICENSE-MIT LICENSE-APACHE "$out/licenses/"
 powershell -NoProfile -Command \
     "Compress-Archive -Path target/kruthi-windows/Kruthi -DestinationPath target/kruthi-beta-windows.zip"
 echo target/kruthi-beta-windows.zip

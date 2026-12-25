@@ -1,5 +1,15 @@
 # Kruthi
 
+A free, open source ebook reader for Linux, Windows and Mac, in English and Kannada.
+
+![The shelves in Kruthi, with the books being read on a shelf called Now](site/img/library-w.webp)
+
+![Moby-Dick open at two pages, with marked passages and a note in the margin](site/img/moby-w-white.webp)
+
+| Notes from every book, on one page | Typefaces, sizes and papers |
+| :--- | :--- |
+| ![The Notes page, with passages from two books](site/img/notes-w.webp) | ![Settings, beside a page that shows the result](site/img/settings-w.webp) |
+
 **A lean, native, zero-bloat open-source e-book engine.**
 
 Kruthi is built from the ground up in Rust to be the fastest, cleanest, most robust e-book reading engine across Desktop (Linux, Windows, macOS), Mobile (Android, iOS), and Web (WASM)—with **zero WebView shells**, **zero Electron/Tauri bloat**, and **zero gimmicks**.
@@ -111,6 +121,16 @@ Measured via `./target/release/kruthi-cli bench --chapters 100 --words-per-chapt
 
 These use estimated letter widths. With real fonts, laying out 10,000 words took about 6 ms in English and 40 ms in Kannada the first time, and 3 ms and 10 ms once the words are known.
 
+## Website
+
+The site in `site/` is plain HTML, CSS and one small script, with nothing to build. To see it, run `python3 -m http.server -d site` and open http://localhost:8000. GitHub Pages publishes it from `main` with `.github/workflows/website.yml`.
+
+The pictures of the app in `site/img/` were drawn by the app itself with its `screens` example. Those of pages are there once for each paper.
+
 ## Documentation
 
 - [Architecture & Engineering Specification](docs/ARCHITECTURE.md)
+
+## Licence
+
+Kruthi is free to use, change and share under either the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever suits you. The fonts in `crates/kruthi-app/fonts/` keep their own licence, the SIL Open Font License, which stands beside them.
