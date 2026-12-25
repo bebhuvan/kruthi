@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Kruthi, an ebook reader</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Kruthi is a free, open source ebook reader for English and Kannada books. For Linux.">
+<meta name="description" content="Kruthi is a free, open source ebook reader for English and Kannada books. The beta runs on Linux, Windows and Mac.">
 <meta name="theme-color" content="#eff0f1">
 <meta property="og:title" content="Kruthi, an ebook reader">
 <meta property="og:description" content="Free and open source, for English and Kannada books.">
@@ -35,7 +35,7 @@
         <h1>Kruthi</h1>
         <div class="under">
           <p>A free, open source ebook reader for English and Kannada books.</p>
-          <p><a class="link" href="#download">Download for Linux</a></p>
+          <p><a class="link" href="#download">Download the beta</a></p>
           <p class="quiet hint">Open a book on this shelf to read its first page.</p>
         </div>
       </div>
@@ -71,11 +71,11 @@
   <section id="reading">
     <div class="words">
       <h2>Two pages, with room in the margin</h2>
-      <p>A footnote opens beside the line it belongs to, so you never lose your place. In a narrow window there is one page, and notes sit at its foot. The controls stay hidden until you move the mouse to the top.</p>
+      <p>Drag over a passage to colour it, and write what you think beside it. Footnotes open in the margin too, next to the line they belong to. In a narrow window there is one page, and notes sit at its foot.</p>
     </div>
     <picture>
       <source media="(max-width: 860px)" srcset="img/moby-n-white.webp" width="1170" height="2580">
-      <img data-shot="moby" src="img/moby-w-white.webp" width="2880" height="1800" alt="Moby-Dick open in Kruthi: two justified pages, with a blue note about Cato in the left margin.">
+      <img data-shot="moby" src="img/moby-w-white.webp" width="2880" height="1800" alt="Moby-Dick open in Kruthi: two pages, with one passage marked in blue and one in yellow, a reader’s note in red in the right margin, and a footnote in blue in the left.">
     </picture>
   </section>
 
@@ -130,26 +130,35 @@
   <section id="contents">
     <h2>Contents</h2>
     <dl>
-      <div><dt>Books</dt><dd>EPUB 2 and EPUB 3. Add a few files or a whole folder. Kruthi keeps its own copy of each book.</dd></div>
-      <div><dt>Shelves</dt><dd>Make your own and name them. The books you are in the middle of stand on one called Now.</dd></div>
+      <div><dt>Books</dt><dd>EPUB 2 and EPUB 3. Add one and it opens at once. Add a whole folder and the books line up for you to choose from. Kruthi keeps its own copy of each.</dd></div>
+      <div><dt>Highlights</dt><dd>Four soft colours that stay readable on every paper.</dd></div>
+      <div><dt>Notes</dt><dd>Write them in the margin, then find them all on one page, from every book. You can search them, filter them by colour and save them as a file.</dd></div>
+      <div><dt>Shelves</dt><dd>Make your own and name them, or don’t. The books you are in the middle of stand on one called Now.</dd></div>
       <div><dt>Covers</dt><dd>The one that came with the book, a picture of your own, or a plain one like those above.</dd></div>
       <div><dt>Details</dt><dd>If a book arrives with a wrong title or author, type over it.</dd></div>
       <div><dt>Search</dt><dd>By title or author. Typing bronte finds Brontë.</dd></div>
-      <div><dt>Your place</dt><dd>Every book opens on the page where you closed it.</dd></div>
-      <div><dt>Privacy</dt><dd>There is no account. Your books and what you read stay on your computer.</dd></div>
-      <div><dt>Size</dt><dd>A 7 MB download, written in Rust, with no web browser inside.</dd></div>
-      <div><dt>Not yet</dt><dd>Highlights and notes are being built now. There is no tested version for Windows, macOS or phones, Kruthi does not work with screen readers yet, and it cannot open copy-protected books.</dd></div>
+      <div><dt>Your place</dt><dd>Kruthi opens with the book you were reading, on the page where you stopped.</dd></div>
+      <div><dt>Type</dt><dd>Three typefaces for English and three for Kannada.</dd></div>
+      <div><dt>Night</dt><dd>Pages can turn dark by themselves every evening, between hours you choose.</dd></div>
+      <div><dt>Privacy</dt><dd>There is no account. Your books, notes and what you read stay on your computer.</dd></div>
+      <div><dt>Size</dt><dd>An 8 MB download on Linux, written in Rust, with no web browser inside.</dd></div>
+      <div><dt>Not yet</dt><dd>Kruthi is a beta. It does not work with screen readers yet, it has no dictionary, and it cannot open copy-protected books. An Android app is being tested.</dd></div>
     </dl>
   </section>
 
   <section id="download">
     <picture>
-      <source media="(max-width: 860px)" srcset="img/door-tall.jpg" width="1200" height="2330">
+      <source media="(max-width: 980px)" srcset="img/door-tall.jpg" width="1200" height="1880">
       <img src="img/door-wide.jpg" width="2880" height="1500" loading="lazy" alt="A book standing open like a doorway, with yellow light coming out and a small figure about to step in.">
     </picture>
     <div class="get">
-      <h2><a href="https://github.com/bebhuvan/vellum/releases/latest/download/kruthi-linux-x86_64.tar.gz">Download for&nbsp;Linux</a></h2>
-      <p>For 64-bit Intel and AMD computers. Unpack it, then run ./install.sh in the folder.</p>
+      <h2>Download the&nbsp;beta</h2>
+      <ul>
+        <li><a href="https://github.com/bebhuvan/vellum/releases/download/beta/kruthi-linux-x86_64.tar.gz">Linux</a> 64-bit Intel and AMD</li>
+        <li><a href="https://github.com/bebhuvan/vellum/releases/download/beta/kruthi-beta-windows.zip">Windows</a> 64-bit Intel and AMD</li>
+        <li><a href="https://github.com/bebhuvan/vellum/releases/download/beta/kruthi-beta-mac.dmg">Mac</a> macOS 11 or later</li>
+      </ul>
+      <p>On Linux, unpack it and run ./install.sh in the folder. The Windows and Mac versions are newer and less tried. They are not signed yet, so your computer will warn you the first time you open one.</p>
       <p><a class="link" href="https://github.com/bebhuvan/vellum">Source code on GitHub</a></p>
     </div>
     <footer>

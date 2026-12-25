@@ -102,12 +102,14 @@ h1{height:var(--tall);display:flex;align-items:flex-end;font-size:var(--big);lin
 
 /* The door */
 #download{position:relative;background:#33307a;color:#f6efff;overflow:hidden}
-#download picture img{height:max(52vw,min(100svh,62vw));object-fit:cover;object-position:66% 50%}
+#download picture img{height:clamp(780px,60vw,1100px);object-fit:cover;object-position:62% 50%}
 .get{position:absolute;left:var(--edge);top:clamp(48px,9vw,130px);width:min(46vw,640px)}
 .get h2{font-size:clamp(52px,7vw,112px);line-height:.98;margin-bottom:.32em}
-.get h2 a{text-decoration-line:underline;text-decoration-thickness:.022em;text-underline-offset:.13em}
-.get h2 a:hover{color:#ffd84a}
-.get p{max-width:min(19em,36vw);font-size:clamp(20px,1.7vw,24px);line-height:1.4}.get p+p{margin-top:.8em}
+.get ul{list-style:none;margin-bottom:26px;font-size:clamp(19px,1.5vw,21px)}
+.get li{display:flex;align-items:baseline;gap:18px}
+.get li a{flex:none;width:4.2em;font-size:30px;line-height:46px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
+.get li a:hover{color:#ffd84a}
+.get p{max-width:min(23em,36vw);font-size:20px;line-height:28px}.get p+p{margin-top:.8em}
 footer{position:absolute;left:var(--edge);bottom:32px;width:min(40vw,30em);font-size:17px;line-height:24px}
 footer a{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
 
@@ -130,6 +132,13 @@ article .verse{text-align:left;line-height:39.5px}
 ::view-transition-group(cover){animation-duration:.42s;animation-timing-function:cubic-bezier(.2,.7,.1,1)}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.25s}
 
+/* Where the words do not fit beside the door they stand above it, on the same wall. */
+@media(max-width:980px){
+  #download{display:flex;flex-direction:column;background:#303075}
+  .get{position:static;order:-1;width:auto;padding:clamp(44px,8vw,80px) var(--edge) 0;z-index:1}.get p{max-width:26em}
+  #download picture img{height:118vw;object-position:50% 100%;-webkit-mask:linear-gradient(#0000,#000 7%);mask:linear-gradient(#0000,#000 7%)}
+  footer{width:auto;right:var(--edge);bottom:22px;font-size:15px;line-height:20px}
+}
 @media(max-width:860px){
   header{height:72px;font-size:18px}nav{gap:18px}
   .shelf{--tall:min(52svh,390px);--big:112px;padding-top:12px}
@@ -141,9 +150,6 @@ article .verse{text-align:left;line-height:39.5px}
   .papers button{padding:0 0 18px 7px}.papers button:first-child{padding-left:var(--edge)}
   .word{display:block}.kruthi{font-size:66vw}.word dl{margin-top:11vw}
   #contents dl div{display:block;padding:11px 0}#contents dt{font-size:27px}
-  #download picture img{height:auto;max-height:1150px;object-position:50% 100%}
-  .get{width:auto;right:var(--edge);top:44px}.get p{max-width:none}
-  footer{width:auto;right:var(--edge);bottom:22px;font-size:15px;line-height:20px}
   dialog[open]{display:block;overflow-y:auto}
   .front{width:min(56vw,34dvh);margin:72px auto 0}
   article{height:auto;padding:40px var(--edge) 110px;overflow:visible}article p{text-align:left}
