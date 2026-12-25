@@ -1,19 +1,23 @@
 //! What the app is showing, and what happens when the person does something.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::Timelike;
 use kruthi_core::{letters, BookCard, KruthiEngine, KruthiError};
 use vello_cpu::Pixmap;
 
-use crate::canvas::{font_set, Canvas, Face, Ink, Rect, Type};
+use crate::canvas::{font_set, Canvas, Ink, Rect, Type};
 use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
 use crate::library::{Folders, Library, ShelfKind};
+use crate::notes_screen::Notebook;
 use crate::reader::{Leaf, Panel, Reader};
-use crate::settings::{Palette, Paper, Settings, Size};
-use crate::worker::{CountJob, Done, Refusal, Wake, Workers};
+use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, Start};
+use crate::settings_screen::{NightEnd, SettingsPage};
+use crate::worker::{CountJob, Counts, Done, Refusal, Wake, Workers};
 
 /// Space at both sides of the library.
 pub(crate) const EDGE: f32 = 64.0;
@@ -23,11 +27,11 @@ pub(crate) const NAV: f32 = 84.0;
 const SETTLE: Duration = Duration::from_millis(250);
 /// How many plain covers in a row have different colours.
 const NEIGHBOURS: usize = 5;
-/// Turning pages quickly saves the place once, at the end.
 /// How long finished work is taken in before the window is drawn again.
 const TAKE_IN: Duration = Duration::from_millis(12);
 /// Page counts kept. More than this are from sizes that the window no longer has.
 const MAX_COUNTS: usize = 4000;
+/// Turning pages quickly saves the place once, at the end.
 const SAVE_AFTER: Duration = Duration::from_millis(1500);
 
 pub enum Input {
@@ -72,6 +76,14 @@ pub enum Request {
     PickFolder,
     PickPicture(String),
     OpenAddress(String),
+    /// Put text on the clipboard.
+    Copy(String),
+    /// Type what is on the clipboard.
+    Paste,
+    /// Write text to a file that the person chooses.
+    SaveText { name: String, text: String },
+    /// Show a folder in the system's file manager.
+    OpenFolder(PathBuf),
     ToggleFullScreen,
     Quit,
 }
@@ -83,6 +95,9 @@ pub enum Screen {
     Shelf(ShelfKind),
     Book(String),
     All,
+    /// Marked passages and notes of every book.
+    Notes,
+    Settings,
     Add,
     /// Books that have just arrived, waiting for a shelf.
     Arrivals,
@@ -117,11 +132,27 @@ pub(crate) enum Action {
     Close,
     GoBack,
     Panel(Panel),
-    Face(Face),
-    Size(Size),
-    Paper(Paper),
+    Choose(Choice),
+    OpenSettings,
+    LeaveSettings,
+    OpenHours(NightEnd),
+    ToggleCredits,
+    ResetSettings,
+    UndoReset,
     Contents(usize),
     GoTo(u32, u32),
+    /// Mark the open passage.
+    Mark(Colour),
+    WriteOnPassage,
+    WriteNote(String),
+    CopyPassage,
+    RemoveMark,
+    RestoreMark,
+    ToggleNotes,
+    OpenMark { book_id: String, mark_id: String },
+    /// Notes of one colour only, or of all again.
+    ShowColour(Colour),
+    SaveNotes,
     /// Swallows clicks on a surface that lies over others.
     Nothing,
 }
@@ -140,6 +171,28 @@ pub(crate) enum FieldId {
     ShelfName,
     Title,
     Author,
+    /// Beside a marked passage.
+    Note,
+    FindNotes,
+}
+
+impl FieldId {
+    /// The most that can be typed, in bytes.
+    fn limit(self) -> usize {
+        if self == FieldId::Note { 4000 } else { 500 }
+    }
+}
+
+/// Where the lines of a longer text are, while it is typed.
+#[derive(Debug, Clone, PartialEq)]
+struct Typing {
+    area: Rect,
+    leading: f32,
+    /// Lines end at the right edge.
+    is_right: bool,
+    lines: Vec<Range<usize>>,
+    /// The first line that is shown.
+    first: usize,
 }
 
 /// A line of text being typed.
@@ -155,9 +208,11 @@ impl Field {
         Self { text: text.to_string(), caret: text.len() }
     }
 
-    fn insert(&mut self, text: &str) {
-        let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if self.text.len() + text.len() <= 500 {
+    fn insert(&mut self, text: &str, limit: usize) {
+        // Everything is one paragraph, so the ends of lines in pasted text become spaces.
+        let plain = |c: char| if c.is_whitespace() { ' ' } else { c };
+        let text: String = text.chars().map(plain).filter(|c| !c.is_control()).collect();
+        if self.text.len() + text.len() <= limit {
             self.text.insert_str(self.caret, &text);
             self.caret += text.len();
         }
@@ -226,6 +281,8 @@ pub(crate) enum ScrollId {
     Arrivals,
     Choices,
     Contents,
+    Notes,
+    Settings,
 }
 
 impl ScrollId {
@@ -263,6 +320,12 @@ pub struct App {
     /// The book last looked at.
     pub(crate) current: Option<String>,
     pub(crate) reader: Option<Reader>,
+    pub(crate) notebook: Notebook,
+    pub(crate) settings_page: SettingsPage,
+    /// Another paper was chosen for the rest of this evening.
+    pub(crate) is_night_put_off: bool,
+    /// Tells the time. Tests have a clock of their own.
+    pub(crate) minute: fn() -> u32,
     pub(crate) import: Import,
     /// Something went wrong, in words for the person.
     pub(crate) notice: Option<String>,
@@ -278,6 +341,7 @@ pub struct App {
     pub(crate) chosen: Option<(Action, usize)>,
     pub(crate) field: Option<FieldId>,
     pub(crate) fields: HashMap<FieldId, Field>,
+    typing: Option<Typing>,
     /// See [`Input::Compose`].
     pub(crate) composing: String,
     /// Where the caret is, for the window of an input method.
@@ -294,11 +358,13 @@ pub struct App {
     pub(crate) is_moving: bool,
     /// The mouse is on a link in a book.
     pub(crate) is_over_link: bool,
+    /// The mouse is on words that can be marked.
+    pub(crate) is_over_text: bool,
     size: (u16, u16, f32),
     resized_at: Instant,
 
     /// Pages of each chapter and of the reading position, by [`CountJob::key`].
-    pub(crate) counts: HashMap<String, (Vec<u32>, Option<u32>)>,
+    pub(crate) counts: HashMap<String, Counts>,
     counts_asked: HashSet<String>,
     counts_wanted: Vec<CountJob>,
 }
@@ -306,8 +372,8 @@ pub struct App {
 impl App {
     pub fn new(folders: Folders, wake: Wake) -> Result<Self, KruthiError> {
         let engine = KruthiEngine::open(&folders.database().to_string_lossy())?;
-        let lib = Library::load(&engine, &folders)?;
         let settings = Settings::load(&folders.settings());
+        let lib = Library::load(&engine, &folders, settings.covers == Covers::Plain)?;
         let now = Instant::now();
         Ok(Self {
             cv: Canvas::default(),
@@ -320,6 +386,10 @@ impl App {
             pictures: Pictures::default(),
             current: None,
             reader: None,
+            notebook: Notebook::default(),
+            settings_page: SettingsPage::default(),
+            is_night_put_off: false,
+            minute: minute_of_day,
             import: Import::default(),
             notice: None,
             can_drop: true,
@@ -330,6 +400,7 @@ impl App {
             chosen: None,
             field: None,
             fields: HashMap::new(),
+            typing: None,
             composing: String::new(),
             caret_area: None,
             scrolls: HashMap::new(),
@@ -339,6 +410,7 @@ impl App {
             seconds: 0.0,
             is_moving: false,
             is_over_link: false,
+            is_over_text: false,
             size: (0, 0, 1.0),
             resized_at: now - SETTLE,
             counts: HashMap::new(),
@@ -349,6 +421,11 @@ impl App {
 
     pub fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    /// Tell the person that something went wrong.
+    pub fn notice(&mut self, words: String) {
+        self.notice = Some(words);
     }
 
     /// Add books from files or folders.
@@ -362,6 +439,21 @@ impl App {
         }
         self.import.running += 1;
         self.workers.import(paths);
+    }
+
+    /// Show what an import brought. One book is read at once, and several stand in a row.
+    fn show_import(&mut self) {
+        let import = &self.import;
+        let has_failures = import.protected > 0 || !import.unreadable.is_empty();
+        let mut books = import.new.iter().chain(&import.known);
+        let only = books.next().filter(|_| books.next().is_none() && !has_failures).cloned();
+        match only {
+            Some(id) => {
+                self.go(Screen::Book(id.clone()));
+                self.open_reader(&id, false);
+            }
+            None => self.go(Screen::Arrivals),
+        }
     }
 
     // ── Frames ───────────────────────────────────────────────────────────────
@@ -384,6 +476,7 @@ impl App {
         self.caret_area = None;
         self.cv.begin(size.0, size.1, scale);
         let whole = self.cv.clip();
+        self.is_night_put_off &= self.is_evening();
         let palette = self.palette();
         self.cv.fill(whole, palette.page);
         match self.screen.clone() {
@@ -391,6 +484,8 @@ impl App {
             Screen::Shelf(kind) => self.draw_shelf(&kind),
             Screen::Book(id) => self.draw_book(&id),
             Screen::All => self.draw_all(),
+            Screen::Notes => self.draw_notebook(),
+            Screen::Settings => self.draw_settings(),
             Screen::Add => self.draw_add(),
             Screen::Arrivals => self.draw_arrivals(),
             Screen::Edit(id) => self.draw_edit(&id),
@@ -408,15 +503,38 @@ impl App {
 
     /// The colours of the screen. Only pages take the colour of the chosen paper.
     pub(crate) fn palette(&self) -> Palette {
-        let paper = if self.screen == Screen::Reading { self.settings.paper } else { Paper::White };
+        let paper = if self.screen == Screen::Reading { self.paper() } else { Paper::White };
         paper.palette()
+    }
+
+    /// The paper that pages have now.
+    pub(crate) fn paper(&self) -> Paper {
+        if self.is_evening() && !self.is_night_put_off { Paper::Night } else { self.settings.paper }
+    }
+
+    pub(crate) fn is_evening(&self) -> bool {
+        self.settings.is_evening(((self.minute)() / 60) as u8)
+    }
+
+    /// Open the book that was read last, if that is what the person likes to start with.
+    pub fn resume(&mut self) {
+        let now = self.lib.rows().into_iter().find(|r| r.kind == ShelfKind::Now);
+        let last = now.and_then(|r| r.books.first().map(|&i| self.lib.books[i].id.clone()));
+        if let Some(id) = last.filter(|_| self.settings.start == Start::LastBook) {
+            self.go(Screen::Book(id.clone()));
+            self.open_reader(&id, false);
+        }
     }
 
     /// When to call [`Self::tick`], if nothing else happens before.
     pub fn wake_at(&self) -> Option<Instant> {
         let settle = (!self.counts_wanted.is_empty()).then(|| self.resized_at + SETTLE);
         let save = self.reader.as_ref().and_then(|r| r.moved_at).map(|at| at + SAVE_AFTER);
-        settle.into_iter().chain(save).min()
+        // Look at the clock each time an hour begins.
+        let to_hour = u64::from(60 - (self.minute)() % 60) * 60;
+        let hour = (self.settings.night == Night::Evenings)
+            .then(|| self.last_frame + Duration::from_secs(to_hour));
+        settle.into_iter().chain(save).chain(hour).min()
     }
 
     /// Take in finished work. Returns whether the window needs to be drawn again.
@@ -430,6 +548,7 @@ impl App {
             changed = true;
         }
         let now = Instant::now();
+        self.is_night_put_off &= self.is_evening();
         self.ask_for_counts(now);
         let is_due = |r: &Reader| r.moved_at.is_some_and(|at| at + SAVE_AFTER <= now);
         if self.reader.as_ref().is_some_and(is_due) {
@@ -455,12 +574,12 @@ impl App {
             Done::CoverKept { is_kept: false, .. } => {
                 self.notice = Some("That picture could not be read.".into());
             }
-            Done::Counted { key, pages, page } => {
+            Done::Counted { key, counts } => {
                 if self.counts.len() >= MAX_COUNTS {
                     self.counts.clear();
                     self.counts_asked.clear();
                 }
-                self.counts.insert(key, (pages, page));
+                self.counts.insert(key, counts);
             }
             Done::Arrived { name, result: Err(refusal) } => match refusal {
                 Refusal::CopyProtected => self.import.protected += 1,
@@ -516,21 +635,21 @@ impl App {
                 self.import.running = self.import.running.saturating_sub(1);
                 self.reload();
                 if self.import.running == 0 && self.screen != Screen::Reading {
-                    self.go(Screen::Arrivals);
+                    self.show_import();
                 }
             }
         }
     }
 
     pub(crate) fn reload(&mut self) {
-        match Library::load(&self.engine, &self.folders) {
+        match Library::load(&self.engine, &self.folders, self.settings.covers == Covers::Plain) {
             Ok(lib) => self.lib = lib,
             Err(err) => self.notice = Some(format!("The library could not be read ({err}).")),
         }
     }
 
     /// Pages of a book by [`CountJob::key`], asked for if they are not known yet.
-    pub(crate) fn count(&mut self, job: CountJob) -> Option<(Vec<u32>, Option<u32>)> {
+    pub(crate) fn count(&mut self, job: CountJob) -> Option<Counts> {
         let known = self.counts.get(&job.key).cloned();
         if known.is_none() && !self.counts_asked.contains(&job.key) {
             self.counts_wanted.push(job);
@@ -598,26 +717,34 @@ impl App {
 
     /// The app's name and the main places.
     pub(crate) fn nav(&mut self) {
+        self.nav_within(self.cv.width);
+    }
+
+    /// The same, in the left part of the window.
+    pub(crate) fn nav_within(&mut self, width: f32) {
         let Palette { ink, .. } = self.palette();
+        // Closer together where there is less room.
+        let (edge, gap) = if width < self.cv.width { (40.0, 28.0) } else { (EDGE, 36.0) };
         let t = Type::size(20.0);
         self.button((EDGE, 22.0, 44.0), "Kruthi", Type::size(24.0), ink, Action::Go(Screen::Shelves));
-        if self.lib.books.is_empty() {
-            return;
-        }
-        let mut x = self.cv.width - EDGE;
+        let mut x = width - edge;
         let places = [
+            ("Settings", Action::OpenSettings, Screen::Settings),
             ("Add books", Action::AddBooks, Screen::Add),
+            ("Notes", Action::Go(Screen::Notes), Screen::Notes),
             ("All books", Action::Go(Screen::All), Screen::All),
             ("Shelves", Action::Go(Screen::Shelves), Screen::Shelves),
         ];
-        for (name, action, screen) in places {
+        // Without books, only the settings are of any use.
+        let count = if self.lib.books.is_empty() { 1 } else { places.len() };
+        for (name, action, screen) in places.into_iter().take(count) {
             x -= self.text_width(name, t);
             if self.screen == screen {
                 self.link((x, 22.0, 44.0), name, t, ink, action);
             } else {
                 self.button((x, 22.0, 44.0), name, t, ink, action);
             }
-            x -= 36.0;
+            x -= gap;
         }
     }
 
@@ -646,17 +773,22 @@ impl App {
         self.fields.get(&id).map_or("", |f| f.text.as_str())
     }
 
-    /// A line that can be typed in, without a box around it.
-    pub(crate) fn draw_field(&mut self, id: FieldId, area: Rect, t: Type, hint: &str) {
-        let Palette { ink, quiet, .. } = self.palette();
+    /// A field with what an input method is putting together at its caret.
+    pub(crate) fn composed_field(&mut self, id: FieldId) -> Field {
         let mut field = self.fields.entry(id).or_default().clone();
-        let baseline = area.y + self.cv.setter.baseline(t, area.h);
-        let is_active = self.field == Some(id);
-        let composed_from = field.caret;
-        if is_active {
+        if self.field == Some(id) {
             field.text.insert_str(field.caret, &self.composing);
             field.caret += self.composing.len();
         }
+        field
+    }
+
+    /// A line that can be typed in, without a box around it.
+    pub(crate) fn draw_field(&mut self, id: FieldId, area: Rect, t: Type, hint: &str) {
+        let Palette { ink, quiet, .. } = self.palette();
+        let field = self.composed_field(id);
+        let baseline = area.y + self.cv.setter.baseline(t, area.h);
+        let is_active = self.field == Some(id);
         let to_caret = self.text_width(&field.text[..field.caret], t);
         // Keep the caret in sight in text that is wider than the field.
         let shift = (to_caret + 4.0 - area.w).max(0.0);
@@ -675,13 +807,112 @@ impl App {
             self.cv.fill(caret, ink);
             self.caret_area = Some(caret);
             if !self.composing.is_empty() {
-                let from = self.text_width(&field.text[..composed_from], t);
+                let from = field.caret - self.composing.len();
+                let from = self.text_width(&field.text[..from], t);
                 let x = area.x - shift + from;
                 self.cv.rule(x, baseline + t.size * 0.2, to_caret - from, ink);
             }
         }
         self.zone(area, Action::Focus(id));
         self.cv.pop_clip();
+    }
+
+    /// Text of several lines while it is typed. `lines` is how it is divided.
+    pub(crate) fn draw_typing(
+        &mut self,
+        id: FieldId,
+        area: Rect,
+        leading: f32,
+        is_right: bool,
+        lines: Vec<Range<usize>>,
+        hint: &str,
+    ) {
+        let red = self.palette().red;
+        let field = self.composed_field(id);
+        let at = line_at(&lines, field.caret);
+        let room = (area.h / leading).round().max(1.0) as usize;
+        let first = (at + 1).saturating_sub(room);
+        let typing = Typing { area, leading, is_right, lines, first };
+        if field.text.is_empty() {
+            let width = self.text_width(hint, TYPED);
+            let x = if is_right { area.x + area.w - width } else { area.x };
+            self.cv.text_in(x, area.y, leading, hint, TYPED, red.faded(0.65));
+        }
+        let composing = self.composing.clone();
+        for (i, line) in typing.lines.iter().enumerate().skip(first).take(room) {
+            let y = area.y + (i - first) as f32 * leading;
+            let x = self.typed_x(&typing, &field.text, i);
+            self.cv.text_in(x, y, leading, &field.text[line.clone()], TYPED, red);
+            if i == at {
+                let x = x + self.text_width(&field.text[line.start..field.caret], TYPED);
+                let baseline = y + self.cv.setter.baseline(TYPED, leading);
+                let caret = Rect::new(x, baseline - TYPED.size * 0.76, 1.5, TYPED.size * 0.98);
+                self.cv.fill(caret, red);
+                self.caret_area = Some(caret);
+                if !composing.is_empty() {
+                    let width = self.text_width(&composing, TYPED);
+                    self.cv.rule(x - width, baseline + 4.0, width, red);
+                }
+            }
+        }
+        let around = Rect::new(area.x - 4.0, area.y - 4.0, area.w + 8.0, area.h + leading);
+        self.zone(around, Action::Focus(id));
+        self.typing = Some(typing);
+    }
+
+    /// Where a line that is being typed starts.
+    fn typed_x(&self, typing: &Typing, text: &str, line: usize) -> f32 {
+        let Typing { area, lines, .. } = typing;
+        if !typing.is_right {
+            return area.x;
+        }
+        let mut words = &text[lines[line].clone()];
+        // The space at the end shows only where the next word will be typed.
+        if line + 1 < lines.len() {
+            words = words.trim_end();
+        }
+        area.x + area.w - self.text_width(words, TYPED)
+    }
+
+    /// Move the caret to the place in a line that is nearest to `x`.
+    fn put_caret(&mut self, id: FieldId, line: usize, x: f32) {
+        if !self.composing.is_empty() {
+            return; // The lines are not those of the text yet.
+        }
+        let Some(typing) = &self.typing else { return };
+        let Some(field) = self.fields.get(&id) else { return };
+        let Some(range) = typing.lines.get(line).filter(|r| r.end <= field.text.len()) else { return };
+        let text = &field.text[range.clone()];
+        let from = self.typed_x(typing, &field.text, line);
+        // Behind the last space of a line is the start of the next one.
+        let end = if line + 1 < typing.lines.len() { text.trim_end().len() } else { text.len() };
+        let places = letters(text).map(|(i, _)| i).filter(|&i| i < end).chain([end]);
+        let distance = |i: &usize| (from + self.text_width(&text[..*i], TYPED) - x).abs();
+        let caret = places.min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        let caret = range.start + caret.unwrap_or(0);
+        if let Some(field) = self.fields.get_mut(&id) {
+            field.caret = caret;
+        }
+    }
+
+    /// One line up or down in a text of several lines.
+    fn move_caret(&mut self, id: FieldId, by: i32) {
+        if !self.composing.is_empty() {
+            return; // The lines are not those of the text yet.
+        }
+        let (Some(typing), Some(field)) = (&self.typing, self.fields.get(&id)) else { return };
+        let at = line_at(&typing.lines, field.caret);
+        let to = at as i32 + by;
+        if to < 0 || to as usize >= typing.lines.len() {
+            let end = field.text.len();
+            if let Some(field) = self.fields.get_mut(&id) {
+                field.caret = if by < 0 { 0 } else { end };
+            }
+            return;
+        }
+        let before = &field.text[typing.lines[at].start..field.caret];
+        let x = self.typed_x(typing, &field.text, at) + self.text_width(before, TYPED);
+        self.put_caret(id, to as usize, x);
     }
 
     /// Draw the cover of a book, or its colour until the picture is ready.
@@ -760,7 +991,10 @@ impl App {
     /// Whether the mouse is on text that can be changed.
     pub fn is_on_field(&self) -> bool {
         let zone = self.mouse.and_then(|(x, y)| self.zone_at(x, y));
-        zone.is_some_and(|z| matches!(z.action, Action::Focus(_)))
+        match zone {
+            Some(zone) => matches!(zone.action, Action::Focus(_)),
+            None => self.screen == Screen::Reading && self.is_over_text,
+        }
     }
 
     /// Whether typing goes into a field.
@@ -774,6 +1008,7 @@ impl App {
             Input::Move(x, y) => {
                 self.mouse = Some((x, y));
                 self.point_at(x, y);
+                self.drag_to(x, y);
             }
             Input::Leave => self.mouse = None,
             Input::Press => {
@@ -788,14 +1023,23 @@ impl App {
                     self.field = None;
                 }
                 if !matches!(self.pressed, Some(Action::Focus(_)))
-                    && !matches!(self.screen, Screen::All | Screen::Arrivals)
+                    && !matches!(self.screen, Screen::All | Screen::Arrivals | Screen::Notes)
                 {
                     self.leave_field();
                 }
+                if self.screen == Screen::Reading {
+                    self.notice = None;
+                    if let (None, Some((x, y))) = (&self.pressed, self.mouse) {
+                        self.start_drag(x, y);
+                    }
+                }
             }
             Input::Release => {
-                let Some((x, y)) = self.mouse else { return };
                 let pressed = self.pressed.take();
+                if self.end_drag() {
+                    return;
+                }
+                let Some((x, y)) = self.mouse else { return };
                 match self.zone_at(x, y).cloned() {
                     Some(zone) if Some(&zone.action) == pressed.as_ref() => self.press(zone),
                     None if pressed.is_none() && self.screen == Screen::Reading => {
@@ -851,13 +1095,14 @@ impl App {
     fn type_text(&mut self, text: &str) {
         self.chosen = None;
         if let Some(id) = self.field {
-            self.fields.entry(id).or_default().insert(text);
+            self.fields.entry(id).or_default().insert(text, id.limit());
             self.field_changed(id);
             return;
         }
         match (self.screen.clone(), text) {
             (Screen::Reading, " ") => self.turn(1),
             (Screen::Reading, "t" | "T") => self.do_action(Action::Panel(Panel::Type), None),
+            (Screen::Reading, "n" | "N") => self.do_action(Action::ToggleNotes, None),
             (Screen::Reading, "c" | "C") => self.do_action(Action::Panel(Panel::Contents), None),
             // Typing anywhere in the library looks for a book.
             (_, text)
@@ -890,11 +1135,18 @@ impl App {
                 let book = &mut self.lib.books[index];
                 if id == FieldId::Title { book.title = text } else { book.author = text }
             }
-            FieldId::ShelfName => {}
+            FieldId::FindNotes => self.scroll_from(ScrollId::Notes, 0.0),
+            FieldId::ShelfName | FieldId::Note => {}
         }
     }
 
-    fn leave_field(&mut self) {
+    pub(crate) fn leave_field(&mut self) {
+        if self.field == Some(FieldId::Note) {
+            self.field = None;
+            self.typing = None;
+            self.composing.clear();
+            return self.keep_note();
+        }
         let Some(id @ (FieldId::Title | FieldId::Author)) = self.field else { return };
         self.field = None;
         self.composing.clear();
@@ -919,6 +1171,8 @@ impl App {
             Key::FullScreen => return self.requests.push(Request::ToggleFullScreen),
             Key::Command('q' | 'w') => return self.requests.push(Request::Quit),
             Key::Command('o') => return self.requests.push(Request::PickFiles),
+            Key::Command('v') if self.field.is_some() => return self.requests.push(Request::Paste),
+            Key::Command('c') if self.screen == Screen::Reading => return self.copy_passage(),
             Key::Command('f') if self.screen != Screen::Reading => return self.go(Screen::All),
             Key::Tab | Key::BackTab => return self.choose_next(key == Key::Tab),
             Key::Enter => {
@@ -931,6 +1185,9 @@ impl App {
             _ => self.chosen = None,
         }
         if let Some(id) = self.field {
+            if id == FieldId::Note && matches!(key, Key::Up | Key::Down) {
+                return self.move_caret(id, if key == Key::Up { -1 } else { 1 });
+            }
             if let Some(field) = self.fields.get_mut(&id) {
                 let before = field.text.clone();
                 if field.key(key) {
@@ -945,10 +1202,10 @@ impl App {
                 (FieldId::ShelfName, Key::Escape) => {
                     return self.do_action(Action::CancelShelf, None);
                 }
-                (FieldId::Title | FieldId::Author, Key::Enter | Key::Escape) => {
+                (FieldId::Title | FieldId::Author | FieldId::Note, Key::Enter | Key::Escape) => {
                     return self.leave_field();
                 }
-                (FieldId::Find, Key::Escape) if !self.field_text(id).is_empty() => {
+                (FieldId::Find | FieldId::FindNotes, Key::Escape) if !self.field_text(id).is_empty() => {
                     self.fields.insert(id, Field::default());
                     return self.field_changed(id);
                 }
@@ -971,8 +1228,9 @@ impl App {
             }
             (Screen::Edit(id), Key::Escape) => self.go(Screen::Book(id)),
             (Screen::Shelves, Key::Escape) => {}
+            (Screen::Settings, Key::Escape) => self.leave_settings(),
             (_, Key::Escape) => self.go(Screen::Shelves),
-            (Screen::Shelves, key) => {
+            (Screen::Shelves | Screen::Notes | Screen::Settings, key) => {
                 let step = match key {
                     Key::Up => -160.0,
                     Key::Down => 160.0,
@@ -982,7 +1240,12 @@ impl App {
                     Key::End => f32::MAX / 4.0,
                     _ => return,
                 };
-                self.scrolls.entry(ScrollId::Shelves).or_default().target += step;
+                let id = match self.screen {
+                    Screen::Notes => ScrollId::Notes,
+                    Screen::Settings => ScrollId::Settings,
+                    _ => ScrollId::Shelves,
+                };
+                self.scrolls.entry(id).or_default().target += step;
             }
             (Screen::Shelf(kind), Key::Left | Key::Right) => {
                 let step = if key == Key::Left { -400.0 } else { 400.0 };
@@ -1057,7 +1320,7 @@ impl App {
             self.fields.remove(&FieldId::ShelfName);
         }
         // Once the person has moved on, "New" is about whatever is on no shelf.
-        let is_elsewhere = matches!(screen, Screen::Shelves | Screen::Shelf(_) | Screen::All);
+        let is_elsewhere = matches!(screen, Screen::Shelves | Screen::Shelf(_) | Screen::All | Screen::Notes | Screen::Settings);
         if is_elsewhere && self.import.running == 0 {
             self.import = Import::default();
         }
@@ -1068,6 +1331,10 @@ impl App {
                 if self.current.is_none() {
                     self.current = self.lib.books.first().map(|b| b.id.clone());
                 }
+            }
+            Screen::Notes => {
+                self.load_notebook();
+                self.field = Some(FieldId::FindNotes);
             }
             Screen::Book(id) => self.current = Some(id.clone()),
             Screen::Edit(id) => {
@@ -1190,6 +1457,12 @@ impl App {
                     self.leave_field();
                     self.field = Some(id);
                 }
+                if id == FieldId::Note {
+                    let (Some(typing), Some((x, y))) = (&self.typing, self.mouse) else { return };
+                    let row = ((y - typing.area.y) / typing.leading).max(0.0) as usize;
+                    let line = (typing.first + row).min(typing.lines.len() - 1);
+                    return self.put_caret(id, line, x);
+                }
                 if let Some(field) = self.fields.get_mut(&id) {
                     field.caret = field.text.len();
                 }
@@ -1199,11 +1472,32 @@ impl App {
             Action::Close => self.close_reader(),
             Action::GoBack => self.go_back(),
             Action::Panel(panel) => self.toggle_panel(panel),
-            Action::Face(face) => self.set_type(|s| s.face = face),
-            Action::Size(size) => self.set_type(|s| s.size = size),
-            Action::Paper(paper) => self.set_type(|s| s.paper = paper),
+            Action::Choose(choice) => self.choose(choice),
+            Action::OpenSettings => self.open_settings(),
+            Action::LeaveSettings => self.leave_settings(),
+            Action::OpenHours(end) => {
+                let hour = &mut self.settings_page.hour;
+                *hour = (*hour != Some(end)).then_some(end);
+            }
+            Action::ToggleCredits => {
+                self.settings_page.shows_credits = !self.settings_page.shows_credits;
+            }
+            Action::ResetSettings => self.reset_settings(),
+            Action::UndoReset => self.undo_reset(),
             Action::Contents(index) => self.go_to_entry(index),
             Action::GoTo(chapter, offset) => self.go_to(chapter, offset, true),
+            Action::Mark(colour) => {
+                self.mark_passage(colour);
+            }
+            Action::WriteOnPassage => self.write_on_passage(),
+            Action::WriteNote(id) => self.write_note(&id),
+            Action::CopyPassage => self.copy_passage(),
+            Action::RemoveMark => self.remove_mark(),
+            Action::RestoreMark => self.restore_mark(),
+            Action::ToggleNotes => self.toggle_notes(),
+            Action::OpenMark { book_id, mark_id } => self.open_at_mark(&book_id, &mark_id),
+            Action::ShowColour(colour) => self.show_colour(colour),
+            Action::SaveNotes => self.save_notes(),
         }
     }
 
@@ -1217,7 +1511,7 @@ impl App {
         }
     }
 
-    fn set_type(&mut self, change: impl FnOnce(&mut Settings)) {
+    pub(crate) fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         if let Err(err) = self.settings.save(&self.folders.settings()) {
             self.notice = Some(format!("The setting could not be saved ({err})."));
@@ -1243,6 +1537,20 @@ impl App {
         }
     }
 }
+
+/// Minutes since midnight, where the person is.
+fn minute_of_day() -> u32 {
+    let now = chrono::Local::now();
+    now.hour() * 60 + now.minute()
+}
+
+/// The line that holds the character after the caret, or the last one.
+fn line_at(lines: &[Range<usize>], caret: usize) -> usize {
+    lines.iter().position(|line| caret < line.end).unwrap_or(lines.len().saturating_sub(1))
+}
+
+/// How a note is set while it is typed, which is also how it stays.
+const TYPED: Type = Type::size(18.0);
 
 /// Keeps light covers apart from the background.
 pub(crate) const COVER_EDGE: Ink = Ink(0x14161a, 0.13);

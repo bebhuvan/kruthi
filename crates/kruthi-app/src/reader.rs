@@ -1,18 +1,22 @@
 //! Reading: pages side by side, turning them, notes in the margin, and type and paper.
 
+mod marks;
+
 use std::collections::VecDeque;
 use std::time::Instant;
 
 use kruthi_core::{
-    CoreLocator, DisplayItemDto, KruthiError, LinkTargetDto, ReaderStyle, TextAlign, TocEntryDto,
+    CoreLocator, DisplayItemDto, HitTestResultDto, KruthiError, LinkTargetDto, ReaderStyle, TextAlign, TocEntryDto,
     Viewport,
 };
 
+pub(crate) use self::marks::{in_one_line, notes_by_mark};
+use self::marks::Marks;
 use crate::app::{Action, App, Key, Request, Screen, ScrollId, EDGE};
-use crate::canvas::{is_kannada, Face, Rect, Type};
+use crate::canvas::{families, is_kannada, Face, Rect, Type};
 use crate::covers::Cover;
-use crate::settings::{Paper, Size};
-use crate::worker::CountJob;
+use crate::settings::{Choice, Pages, Paper, Settings, Size};
+use crate::worker::{CountJob, Counts};
 
 /// Top of the text on a page.
 const TOP: f32 = 76.0;
@@ -20,6 +24,7 @@ const TOP: f32 = 76.0;
 const GUTTER: f32 = 96.0;
 /// Below this width one page is shown.
 const TWO_PAGES: f32 = 1080.0;
+const TWO_AT_LEAST: f32 = 920.0;
 /// How far one notch of a mouse wheel moves things.
 const NOTCH: f32 = 120.0;
 const T20: Type = Type::size(20.0);
@@ -53,7 +58,7 @@ pub(crate) struct Reader {
     /// The left page, or the only one.
     pub at: Leaf,
     /// First character of `at`, which stays when the page size or the type changes.
-    place: (u32, u32),
+    pub place: (u32, u32),
     /// [`Sheet::key`] that `at` belongs to.
     key: String,
     chapters: u32,
@@ -65,6 +70,9 @@ pub(crate) struct Reader {
     /// How visible the buttons at the top are.
     buttons: f32,
     note: Option<MarginNote>,
+    pub marks: Marks,
+    /// Where closing the book leads, if not to its own screen.
+    back_to: Option<Screen>,
     history: VecDeque<(u32, u32)>,
     /// When the page was turned, if the place has not been saved since.
     pub moved_at: Option<Instant>,
@@ -102,7 +110,12 @@ impl App {
         let (size, leading) = self.settings.size.measures();
         // Lines hold up to about 72 letters, and no more than are easy to follow.
         let widest = size * 25.5;
-        let is_double = w >= TWO_PAGES;
+        let is_double = match self.settings.pages {
+            Pages::One => false,
+            // As long as both can still be read.
+            Pages::Two => w >= TWO_AT_LEAST,
+            Pages::AsFit => w >= TWO_PAGES,
+        };
         let (width, x) = if is_double {
             let width = ((w - GUTTER) * 0.5 - 192.0).clamp(380.0, widest);
             let left = (w - GUTTER) * 0.5 - width;
@@ -126,25 +139,26 @@ impl App {
             ..Viewport::default()
         };
         let style = ReaderStyle {
-            font_family: Some(self.settings.face.family()),
+            font_family: Some(families(self.settings.face, self.settings.kannada)),
             line_height: Some(leading / size),
             text_align: Some(TextAlign::Justify),
             force_override: true,
             ..ReaderStyle::default()
         };
-        let key = format!("{width}/{lines}/{:?}/{:?}", self.settings.size, self.settings.face);
+        let Settings { size, face, kannada, .. } = self.settings;
+        let key = format!("{width}/{lines}/{size:?}/{face:?}/{kannada:?}");
         Sheet { is_double, x, top, width, leading, viewport, style, key }
     }
 
-    fn count_job(&self, index: usize, sheet: &Sheet, place: Option<(u32, u32)>) -> CountJob {
+    fn count_job(&self, index: usize, sheet: &Sheet, places: Vec<(u32, u32)>) -> CountJob {
         let book = &self.lib.books[index];
         CountJob {
             book_id: book.id.clone(),
             file: book.file.clone(),
-            key: format!("{}|{}|{place:?}", book.id, sheet.key),
+            key: format!("{}|{}|{places:?}", book.id, sheet.key),
             viewport: sheet.viewport,
             style: sheet.style.clone(),
-            place,
+            places,
         }
     }
 
@@ -152,10 +166,14 @@ impl App {
     pub(crate) fn place_of(&mut self, index: usize) -> Option<(u32, u32)> {
         let locator = &self.lib.books[index].progress.as_ref()?.locator;
         let place = (locator.chapter_index, locator.char_offset);
-        let job = self.count_job(index, &self.sheet(), Some(place));
-        let (pages, page) = self.count(job)?;
-        let before: u32 = pages.iter().take(place.0 as usize).sum();
-        Some((before + page? + 1, pages.iter().sum()))
+        let counts = self.pages_of(index, vec![place])?;
+        Some((counts.places.first().copied().flatten()?, counts.pages.iter().sum()))
+    }
+
+    /// The pages of places in a book, once they have been counted.
+    pub(crate) fn pages_of(&mut self, index: usize, places: Vec<(u32, u32)>) -> Option<Counts> {
+        let job = self.count_job(index, &self.sheet(), places);
+        self.count(job)
     }
 
     // ── Opening and closing ──────────────────────────────────────────────────
@@ -192,6 +210,8 @@ impl App {
             panel: None,
             buttons: 0.0,
             note: None,
+            marks: Marks::default(),
+            back_to: None,
             history: VecDeque::new(),
             moved_at: None,
             wheel: 0.0,
@@ -219,15 +239,17 @@ impl App {
         if let Some(reader) = &mut self.reader {
             reader.moved_at = Some(Instant::now());
         }
+        self.load_marks();
         Ok(())
     }
 
     pub(crate) fn close_reader(&mut self) {
+        self.leave_field();
         self.save_place();
         if let Some(reader) = self.reader.take() {
             self.engine.close_book(&reader.book_id);
             self.reload();
-            self.go(Screen::Book(reader.book_id));
+            self.go(reader.back_to.unwrap_or(Screen::Book(reader.book_id)));
         }
     }
 
@@ -270,8 +292,8 @@ impl App {
     /// Pages of each chapter, once they have been counted.
     fn book_pages(&mut self, sheet: &Sheet) -> Option<Vec<u32>> {
         let index = self.current_index()?;
-        let job = self.count_job(index, sheet, None);
-        self.count(job).map(|c| c.0)
+        let job = self.count_job(index, sheet, Vec::new());
+        self.count(job).map(|c| c.pages)
     }
 
     // ── Pages ────────────────────────────────────────────────────────────────
@@ -338,6 +360,7 @@ impl App {
     }
 
     fn set_leaf(&mut self, leaf: Leaf, sheet: &Sheet) {
+        self.leave_field();
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
         let place = match leaf {
@@ -351,6 +374,7 @@ impl App {
             reader.at = leaf;
             reader.place = place;
             reader.note = None;
+            reader.marks.close();
             reader.moved_at = Some(Instant::now());
         }
     }
@@ -367,6 +391,7 @@ impl App {
             reader.at = Leaf::Page { chapter, page };
             reader.place = (chapter, offset);
             reader.note = None;
+            reader.marks.close();
         }
     }
 
@@ -429,9 +454,11 @@ impl App {
     }
 
     pub(crate) fn toggle_panel(&mut self, panel: Panel) {
+        self.leave_field();
         if let Some(reader) = &mut self.reader {
             reader.panel = (reader.panel != Some(panel)).then_some(panel);
             reader.note = None;
+            reader.marks.close();
         }
     }
 
@@ -449,6 +476,11 @@ impl App {
             }
             Key::Escape => {
                 let Some(reader) = &mut self.reader else { return };
+                let has_passage = reader.marks.passage.is_some();
+                reader.marks.close();
+                if has_passage {
+                    return;
+                }
                 if reader.panel.take().is_none() && reader.note.take().is_none() {
                     self.close_reader();
                 }
@@ -486,30 +518,54 @@ impl App {
     }
 
     pub(crate) fn point_at(&mut self, x: f32, y: f32) {
-        self.is_over_link = self.screen == Screen::Reading && self.link_at(x, y).is_some();
+        self.is_over_link = false;
+        self.is_over_text = false;
+        if self.screen == Screen::Reading {
+            self.is_over_link = self.link_at(x, y).is_some() || self.mark_at(x, y).is_some();
+            self.is_over_text = !self.is_over_link && self.hit(x, y).is_some();
+        }
+    }
+
+    /// The page under a point, and the side it is on.
+    fn leaf_at(&mut self, x: f32, sheet: &Sheet) -> Option<(Leaf, usize)> {
+        let reader = self.reader.as_ref()?;
+        let (left, panel) = (reader.at, reader.panel);
+        let is_right = sheet.is_double && x >= sheet.x[1] - GUTTER * 0.5;
+        if panel.is_some() && (is_right || !sheet.is_double) {
+            return None;
+        }
+        let leaf = if is_right { self.after(left, sheet)? } else { left };
+        Some((leaf, usize::from(is_right)))
+    }
+
+    /// The character under a point, and the page it is on.
+    fn hit(&mut self, x: f32, y: f32) -> Option<(Leaf, HitTestResultDto)> {
+        let sheet = self.sheet();
+        let (leaf, side) = self.leaf_at(x, &sheet)?;
+        let Leaf::Page { chapter, page } = leaf else { return None };
+        let id = self.reader.as_ref()?.book_id.clone();
+        let (x, y) = (x - sheet.x[side], y - TOP);
+        let hit = self.engine.hit_test(&id, chapter, page, sheet.viewport, x, y).ok()??;
+        Some((leaf, hit))
     }
 
     /// The page under a point, and the character of the link there.
     fn link_at(&mut self, x: f32, y: f32) -> Option<(Leaf, u32)> {
-        let sheet = self.sheet();
-        let reader = self.reader.as_ref()?;
-        let (id, left, panel) = (reader.book_id.clone(), reader.at, reader.panel);
-        let is_right = sheet.is_double && x >= sheet.x[1];
-        if panel.is_some() && (is_right || !sheet.is_double) {
-            return None;
-        }
-        let leaf = if is_right { self.after(left, &sheet)? } else { left };
-        let Leaf::Page { chapter, page } = leaf else { return None };
-        let x = x - sheet.x[usize::from(is_right)];
-        let hit = self.engine.hit_test(&id, chapter, page, sheet.viewport, x, y - sheet.top).ok()??;
+        let (leaf, hit) = self.hit(x, y)?;
         hit.link_href.is_some().then_some((leaf, hit.char_offset))
     }
 
     pub(crate) fn press_page(&mut self, x: f32, y: f32) {
         if let Some(reader) = &mut self.reader {
             reader.note = None;
+            reader.marks.close();
         }
-        let Some((leaf @ Leaf::Page { chapter, .. }, offset)) = self.link_at(x, y) else { return };
+        let Some((leaf @ Leaf::Page { chapter, .. }, offset)) = self.link_at(x, y) else {
+            if let Some(mark) = self.mark_at(x, y) {
+                self.open_mark(&mark);
+            }
+            return;
+        };
         let sheet = self.sheet();
         let Some(id) = self.reader.as_ref().map(|r| r.book_id.clone()) else { return };
         let target = self.engine.follow_link(&id, chapter, offset, sheet.viewport);
@@ -558,10 +614,12 @@ impl App {
 
         let covers_page = panel.is_some() && !sheet.is_double;
         if !covers_page {
+            let mut shown = vec![(at, 0)];
             self.draw_leaf(at, 0, &sheet, pages.as_deref());
             if sheet.is_double && panel.is_none() {
                 if let Some(right) = self.after(at, &sheet) {
                     self.draw_leaf(right, 1, &sheet, pages.as_deref());
+                    shown.push((right, 1));
                 }
             }
             if panel.is_none() {
@@ -569,7 +627,8 @@ impl App {
                 self.zone(Rect::new(0.0, 90.0, margin, h - 180.0), Action::TurnBack);
                 self.zone(Rect::new(w - margin, 90.0, margin, h - 180.0), Action::TurnOn);
             }
-            self.draw_note(&sheet);
+            let taken = self.draw_footnote(&sheet);
+            self.draw_beside(&shown, &sheet, taken);
         }
         if let Some(panel) = panel {
             let left = if sheet.is_double { (w * 0.5).round() } else { 0.0 };
@@ -618,6 +677,12 @@ impl App {
                 self.button((x, 14.0, 44.0), words, T20, ink, Action::Panel(panel));
                 x -= 36.0;
             }
+            let place = (x - self.text_width("Notes", T20), 14.0, 44.0);
+            if self.settings.hides_notes {
+                self.button(place, "Notes", T20, ink, Action::ToggleNotes);
+            } else {
+                self.link(place, "Notes", T20, ink, Action::ToggleNotes);
+            }
         }
     }
 
@@ -630,6 +695,7 @@ impl App {
         let foot = self.cv.height - 62.0;
         match self.engine.get_page(&id, chapter, page, sheet.viewport) {
             Ok(content) => {
+                self.draw_marks((chapter, page), side, sheet);
                 let runs = self.engine.page_glyphs(&id, chapter, page, sheet.viewport);
                 let runs = runs.unwrap_or_default();
                 let mut next = runs.iter().peekable();
@@ -699,7 +765,7 @@ impl App {
 
     /// Pictures are dimmed at night.
     fn picture_opacity(&self) -> f32 {
-        if self.settings.paper == Paper::Night { 0.75 } else { 1.0 }
+        if self.paper() == Paper::Night { 0.75 } else { 1.0 }
     }
 
     /// The cover fills the left side of the window, as when a real book lies open.
@@ -714,21 +780,22 @@ impl App {
         let left = if sheet.is_double { 0.0 } else { (w - tall * ratio) * 0.5 };
         let r = Rect::new(left, 0.0, tall * ratio, tall);
         self.draw_cover(index, cover, r, r);
-        if self.settings.paper == Paper::Night {
+        if self.paper() == Paper::Night {
             self.cv.fill(r, self.palette().page.faded(0.25));
         }
     }
 
-    fn draw_note(&mut self, sheet: &Sheet) {
+    /// The footnote that was asked for. Returns the side it is on, and from where to where.
+    fn draw_footnote(&mut self, sheet: &Sheet) -> Option<(usize, f32, f32)> {
         let palette = self.palette();
-        let Some(note) = self.reader.as_ref().and_then(|r| r.note.clone()) else { return };
+        let note = self.reader.as_ref()?.note.clone()?;
         let is_right = Some(note.leaf) != self.reader.as_ref().map(|r| r.at);
         let t = Type::size(18.0);
-        let (w, h) = (self.cv.width, self.cv.height);
+        let h = self.cv.height;
         let leading = if is_kannada(&note.text) { 27.0 } else { 22.0 };
         let margin = sheet.x[0] - 20.0 - 24.0;
         let go = Action::GoTo(note.place.0, note.place.1);
-        let is_beside = sheet.is_double && margin >= 130.0;
+        let is_beside = margin >= 130.0;
         let width = if is_beside { margin.min(230.0) } else { sheet.width };
         let mut lines = self.cv.setter.wrap(&note.text, t, width);
         let most = if is_beside { ((h - sheet.top - 120.0) / leading) as usize } else { 7 };
@@ -748,11 +815,7 @@ impl App {
             (left, top)
         } else {
             // No room beside the page: along the foot of the window instead.
-            let top = h - height - 48.0;
-            let area = Rect::new(0.0, top, w, h - top);
-            self.cv.fill(area, palette.page);
-            self.cv.rule(0.0, top, w, palette.ink);
-            self.zone(area, Action::Nothing);
+            let top = self.foot(height + 48.0);
             (sheet.x[usize::from(is_right)], top + 22.0)
         };
         for text in &lines {
@@ -766,13 +829,16 @@ impl App {
             let text_width = self.text_width(words, t);
             let x = if is_beside && !is_right { left + width - text_width } else { left };
             self.link((x, y, leading), words, t, palette.blue, go);
+            y += leading;
         }
+        is_beside.then_some((usize::from(is_right), y - height, y))
     }
 
     fn draw_type_panel(&mut self, area: Rect) {
         let palette = self.palette();
         let x = area.x + if area.x > 0.0 { 48.0 } else { EDGE };
-        let settings = self.settings;
+        let (settings, current) = (self.settings, self.paper());
+        self.button((x, 14.0, 44.0), "All settings", T20, palette.ink, Action::OpenSettings);
         let ink = |is_on: bool| if is_on { palette.ink } else { palette.quiet };
         // In a low window the names stand closer together.
         let papers = (area.h * 380.0 / 900.0).clamp(130.0, 420.0);
@@ -782,7 +848,7 @@ impl App {
             let widest = (area.x + area.w - x - EDGE) / 7.0;
             let size = if face == Face::Garamond { 68.0 } else { 58.0_f32 };
             let t = Type::size(size.min(row * 0.8).min(widest)).face(face).tracked(-0.02);
-            self.button((x, y, row), face.name(), t, ink(face == settings.face), Action::Face(face));
+            self.button((x, y, row), face.name(), t, ink(face == settings.face), Action::Choose(Choice::Face(face)));
             y += row;
         }
         y += 24.0;
@@ -792,7 +858,7 @@ impl App {
             // On one baseline, whatever their size.
             let top = y + 40.0 - self.cv.setter.baseline(t, 64.0);
             let color = ink(size == settings.size);
-            left += self.button((left, top, 64.0), size.name(), t, color, Action::Size(size)) + 52.0;
+            left += self.button((left, top, 64.0), size.name(), t, color, Action::Choose(Choice::Size(size))) + 52.0;
         }
         let start = area.x + if area.x > 0.0 { 30.0 } else { 0.0 };
         let width = (area.x + area.w - start) / Paper::ALL.len() as f32;
@@ -802,10 +868,10 @@ impl App {
             self.cv.fill(r, colors.page);
             let (x, top) = (r.x + 18.0_f32.min(width * 0.15), area.h - 28.0 - 28.0);
             let name_width = self.cv.text_in(x, top, 28.0, paper.name(), T20, colors.ink);
-            if paper == settings.paper {
+            if paper == current {
                 self.underline(x, top, 28.0, name_width, T20, colors.ink);
             }
-            self.zone(r, Action::Paper(paper));
+            self.zone(r, Action::Choose(Choice::Paper(paper)));
         }
     }
 

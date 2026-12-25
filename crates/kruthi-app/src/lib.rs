@@ -9,8 +9,10 @@ pub mod canvas;
 pub mod covers;
 pub mod library;
 mod library_screens;
+mod notes_screen;
 mod reader;
 pub mod settings;
+mod settings_screen;
 pub mod window;
 pub mod worker;
 

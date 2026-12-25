@@ -333,17 +333,20 @@ impl FontSet {
         })
     }
 
-    /// The family to use for `family`: a name no font has means the usual text font.
+    /// The family to use for `family`, which can name several, divided by commas. Names
+    /// that no font has are left out, and none at all means the usual text font.
     /// This also bounds the number of chains, whatever names a book makes up.
     fn known_family(&self, family: &FontFamily) -> FontFamily {
         match family {
             FontFamily::Custom(name) => {
-                let wanted = name.trim().to_lowercase();
-                if self.faces.iter().any(|f| f.is_named(&wanted)) {
-                    FontFamily::Custom(wanted)
-                } else {
-                    FontFamily::Serif
+                let mut known: Vec<String> = Vec::new();
+                for wanted in name.split(',').map(|n| n.trim().to_lowercase()) {
+                    let has_font = self.faces.iter().any(|f| f.is_named(&wanted));
+                    if has_font && !known.contains(&wanted) {
+                        known.push(wanted);
+                    }
                 }
+                if known.is_empty() { FontFamily::Serif } else { FontFamily::Custom(known.join(",")) }
             }
             known => known.clone(),
         }
@@ -370,14 +373,18 @@ impl FontSet {
             .position(|c| matches(c, &family))
             .unwrap_or_else(|| {
                 let wanted_weight = if font.weight == FontWeight::Bold { 700.0 } else { 400.0 };
+                let names: Vec<&str> = match &family {
+                    FontFamily::Custom(names) => names.split(',').collect(),
+                    _ => Vec::new(),
+                };
                 let mut faces: Vec<u16> = (0..self.faces.len() as u16).collect();
                 faces.sort_by_key(|&i| {
                     let f = &self.faces[usize::from(i)];
-                    let family_rank = match &family {
-                        FontFamily::Custom(name) if f.is_named(name) => 0,
-                        wanted if f.family == *wanted => 0,
-                        _ if f.family == FontFamily::Serif => 1,
-                        _ => 2,
+                    let family_rank = match names.iter().position(|name| f.is_named(name)) {
+                        Some(place) => place,
+                        None if f.family == family => 0,
+                        None if f.family == FontFamily::Serif => names.len() + 1,
+                        None => names.len() + 2,
                     };
                     (
                         family_rank,

@@ -123,10 +123,12 @@ impl Book {
         card: BookCard,
         progress: Option<ReadingProgress>,
         folders: &Folders,
+        is_plain: bool,
     ) -> Self {
         let author = record.authors.join(", ");
-        let own_cover = covers::ratio(&folders.cover_file(&record.id));
-        let chosen_cover = covers::ratio(&folders.chosen_cover_file(&record.id));
+        let own_cover = covers::ratio(&folders.cover_file(&record.id)).filter(|_| !is_plain);
+        let chosen_cover =
+            covers::ratio(&folders.chosen_cover_file(&record.id)).filter(|_| !is_plain);
         let cover = Cover::choose(&record.id, card.cover.as_deref(), own_cover, chosen_cover);
         Self {
             title: card.title.clone().unwrap_or(record.title),
@@ -192,7 +194,12 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn load(engine: &KruthiEngine, folders: &Folders) -> Result<Self, KruthiError> {
+    /// With `all_plain`, books are shown as if they had come without a cover.
+    pub fn load(
+        engine: &KruthiEngine,
+        folders: &Folders,
+        all_plain: bool,
+    ) -> Result<Self, KruthiError> {
         let mut cards: HashMap<String, BookCard> =
             engine.list_book_cards()?.into_iter().map(|c| (c.book_id.clone(), c)).collect();
         let mut books = Vec::new();
@@ -202,7 +209,7 @@ impl Library {
                 ..BookCard::default()
             });
             let progress = engine.get_reading_progress(&record.id)?;
-            books.push(Book::new(record, card, progress, folders));
+            books.push(Book::new(record, card, progress, folders, all_plain));
         }
         books.sort_by_cached_key(|b| (b.sort_key(), b.author.clone(), b.id.clone()));
         Ok(Self { books, shelves: engine.list_shelves()? })
@@ -265,13 +272,20 @@ impl Library {
 
     /// Books whose title or author has all the words of `query`.
     pub fn find(&self, query: &str) -> Vec<usize> {
-        let words: Vec<String> = query.split_whitespace().map(plain_letters).collect();
-        let matches = |book: &Book| {
-            let text = plain_letters(&format!("{} {}", book.title, book.author));
-            words.iter().all(|w| text.contains(w.as_str()))
-        };
+        let words = search_words(query);
+        let matches = |book: &Book| has_words(&format!("{} {}", book.title, book.author), &words);
         (0..self.books.len()).filter(|&i| matches(&self.books[i])).collect()
     }
+}
+
+/// The words of a search, for [`has_words`].
+pub(crate) fn search_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(plain_letters).collect()
+}
+
+pub(crate) fn has_words(text: &str, words: &[String]) -> bool {
+    let text = plain_letters(text);
+    words.iter().all(|w| text.contains(w.as_str()))
 }
 
 /// Lower case and without the accents of European languages, so `bronte` finds Brontë.

@@ -1,0 +1,97 @@
+# Tests the desktop app on each system, and builds the betas to download.
+#
+# Moving the tag `beta` to a commit also puts its betas on the public page:
+#   git tag -f beta && git push -f origin beta
+name: Desktop betas
+
+on:
+  pull_request:
+    paths: ["crates/**", "packaging/**", "Cargo.*", ".github/workflows/beta.yml"]
+  push:
+    tags: [beta]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: windows
+            runner: windows-latest
+            file: kruthi-beta-windows.zip
+          - system: mac
+            runner: macos-latest
+            file: kruthi-beta-mac.dmg
+          - system: linux
+            runner: ubuntu-latest
+            file: kruthi-linux-x86_64.tar.gz
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Get what the Linux build needs
+        if: matrix.system == 'linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild ziglang
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          rustup target add x86_64-unknown-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-x11-0 imagemagick
+      - name: Test
+        run: cargo test --locked -p kruthi-app -p kruthi-core -p kruthi-store -p kruthi-epub -p kruthi-layout
+      - name: Build
+        run: packaging/${{ matrix.system }}/package.sh
+      - name: Open the app and take a picture of it
+        run: packaging/${{ matrix.system }}/try.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kruthi-beta-${{ matrix.system }}
+          path: target/${{ matrix.file }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: picture-${{ matrix.system }}
+          path: target/window.png
+
+  publish:
+    if: github.ref == 'refs/tags/beta'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Put the betas on the public page
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'kruthi-beta-*' --dir betas
+          about=(--title "Kruthi beta" --notes-file packaging/beta.md --prerelease)
+          if gh release view beta >/dev/null 2>&1; then
+              gh release upload beta betas/*/* --clobber
+              gh release edit beta "${about[@]}"
+          else
+              gh release create beta betas/*/* --verify-tag --latest=false "${about[@]}"
+          fi

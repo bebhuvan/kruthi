@@ -17,8 +17,14 @@ softbuffer = { workspace = true }
 vello_cpu = { workspace = true }
 image = { workspace = true }
 rfd = { workspace = true }
+arboard = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+# Only where the build itself runs on Windows, which has the tool it needs.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { workspace = true }
 
 [dev-dependencies]
 kruthi-epub = { workspace = true }

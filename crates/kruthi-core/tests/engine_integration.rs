@@ -833,3 +833,48 @@ fn a_chapter_listed_many_times_is_indexed_once() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].chapter_index, 0);
 }
+
+#[test]
+fn passages_are_found_on_every_page_they_reach() {
+    let config = StressConfig { chapters: 2, words_per_chapter: 1500, seed: 3, version: EpubVersion::V3 };
+    let bytes = generate_stress_epub(&config).expect("stress epub");
+    let mut engine = KruthiEngine::open_in_memory().expect("engine");
+    engine.open_book_bytes("book", bytes).expect("open");
+    let vp = Viewport { width: 300.0, height: 400.0, ..Viewport::default() };
+    let first = engine.get_page("book", 0, 0, vp).expect("page");
+    let end = first.char_offset_end;
+
+    // Marked from the first page into the second.
+    let on = |engine: &mut KruthiEngine, page| {
+        engine.passage_rects("book", 0, page, vp, end - 60, end + 60).expect("rects")
+    };
+    assert!(!on(&mut engine, 0).is_empty());
+    assert!(!on(&mut engine, 1).is_empty());
+    assert!(on(&mut engine, 2).is_empty());
+
+    // Points around the text lead to the characters at its edges.
+    let near = |engine: &mut KruthiEngine, x, y| {
+        engine.nearest_char("book", 0, 0, vp, x, y).expect("near").expect("text")
+    };
+    assert_eq!(near(&mut engine, -500.0, -500.0), first.char_offset_start);
+    assert!(near(&mut engine, 5000.0, 5000.0) > end - 80);
+
+    let text = engine.chapter_text("book", 0).expect("text");
+    let here = engine.create_highlight_from_range("book", 0, 100, 160, "yellow").expect("made");
+    assert_eq!(here.anchor.exact, text.chars().skip(100).take(60).collect::<String>());
+    // Another one, whose words have moved since.
+    let mut moved = here.clone();
+    moved.id = String::new();
+    moved.anchor.start.char_offset += 7;
+    moved.anchor.end.char_offset += 7;
+    engine.create_highlight(&moved).expect("made");
+    let found = engine.resolve_highlights("book").expect("found");
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|f| (f.start_char, f.end_char) == (Some(100), Some(160))));
+
+    engine.recolor_highlight(&here.id, "blue").expect("recolored");
+    assert_eq!(engine.get_highlight(&here.id).expect("read").expect("there").color, "blue");
+    engine.update_highlight_note(&here.id, "A thought").expect("note");
+    assert!(engine.delete_highlight(&here.id).expect("deleted"));
+    assert!(engine.list_notes("book").expect("notes").is_empty(), "its note went with it");
+}

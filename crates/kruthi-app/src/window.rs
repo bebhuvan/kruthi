@@ -28,6 +28,8 @@ enum Message {
     Work,
     Add(Vec<PathBuf>),
     Cover(String, PathBuf),
+    /// Something went wrong, in words for the person.
+    Notice(String),
     /// A dialog was closed.
     Answered,
 }
@@ -44,6 +46,8 @@ struct Desk {
     shown: Option<Shown>,
     frame: Pixmap,
     modifiers: ModifiersState,
+    /// Opened when it is first needed. It holds what was copied from here.
+    clipboard: Option<arboard::Clipboard>,
     /// A dialog is open. There is never more than one.
     is_asking: bool,
     /// Where the window of an input method was last placed.
@@ -64,6 +68,9 @@ pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
     };
     let mut app = App::new(folders, wake)?;
     app.can_drop = can_drop(&events);
+    if files.is_empty() {
+        app.resume();
+    }
     app.add(files);
     let context = Context::new(events.owned_display_handle())?;
     let mut desk = Desk {
@@ -73,12 +80,12 @@ pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
         shown: None,
         frame: Pixmap::new(1, 1),
         modifiers: ModifiersState::empty(),
+        clipboard: None,
         is_asking: false,
         caret_area: None,
         failure: None,
     };
     events.run_app(&mut desk)?;
-    desk.app.finish();
     desk.failure.map_or(Ok(()), Err)
 }
 
@@ -93,17 +100,34 @@ fn can_drop<T>(_: &EventLoop<T>) -> bool {
     true
 }
 
-fn icon() -> Option<Icon> {
-    let picture = crate::covers::decode(include_bytes!("../assets/icon-256.png"))?.to_rgba8();
+fn icon(file: &[u8]) -> Option<Icon> {
+    let picture = crate::covers::decode(file)?.to_rgba8();
     let (width, height) = picture.dimensions();
     Icon::from_rgba(picture.into_raw(), width, height).ok()
+}
+
+/// Windows shrinks a large icon badly, so give it the ones drawn for the sizes it shows.
+#[cfg(windows)]
+fn set_icons(window: &Window) {
+    use winit::platform::windows::WindowExtWindows;
+    let nearest = |points: f64| -> &[u8] {
+        match (points * window.scale_factor()) as u32 {
+            ..24 => include_bytes!("../assets/icon-16.png"),
+            24..32 => include_bytes!("../assets/icon-24.png"),
+            32..48 => include_bytes!("../assets/icon-32.png"),
+            48..64 => include_bytes!("../assets/icon-48.png"),
+            _ => include_bytes!("../assets/icon-64.png"),
+        }
+    };
+    window.set_window_icon(icon(nearest(16.0)));
+    window.set_taskbar_icon(icon(nearest(32.0)));
 }
 
 impl Desk {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, Error> {
         let attributes = Window::default_attributes()
             .with_title("Kruthi")
-            .with_window_icon(icon())
+            .with_window_icon(icon(include_bytes!("../assets/icon-256.png")))
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(720.0, 560.0));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -113,6 +137,8 @@ impl Desk {
             attributes.with_name("kruthi", "kruthi")
         };
         let window = Rc::new(events.create_window(attributes)?);
+        #[cfg(windows)]
+        set_icons(&window);
         window.set_ime_allowed(true);
         let surface = Surface::new(&self.context, Rc::clone(&window))?;
         Ok(Shown { window, surface })
@@ -166,8 +192,15 @@ impl Desk {
 
     fn answer(&mut self, request: Request, events: &ActiveEventLoop) {
         let Some(shown) = &self.shown else { return };
-        let is_question =
-            matches!(request, Request::PickFiles | Request::PickFolder | Request::PickPicture(_));
+        let is_question = !matches!(
+            request,
+            Request::OpenAddress(_)
+                | Request::Copy(_)
+                | Request::Paste
+                | Request::OpenFolder(_)
+                | Request::ToggleFullScreen
+                | Request::Quit
+        );
         if is_question && std::mem::replace(&mut self.is_asking, true) {
             return;
         }
@@ -202,13 +235,51 @@ impl Desk {
                 let dialog = dialog.set_title("Choose a cover").add_filter("Pictures", kinds);
                 ask(Box::new(|| dialog.pick_file().map(|f| Message::Cover(id, f))));
             }
+            Request::SaveText { name, text } => {
+                let dialog = dialog.set_title("Save your notes").set_file_name(name);
+                ask(Box::new(move || {
+                    let err = std::fs::write(dialog.save_file()?, text).err()?;
+                    Some(Message::Notice(format!("The file could not be written ({err}).")))
+                }));
+            }
+            Request::Copy(text) => {
+                let copied = self.clipboard().map(|c| c.set_text(text));
+                if !matches!(copied, Some(Ok(()))) {
+                    self.app.notice("The words could not be copied.".into());
+                }
+            }
+            Request::Paste => {
+                // Nothing happens if there is no text to paste.
+                if let Some(Ok(text)) = self.clipboard().map(arboard::Clipboard::get_text) {
+                    self.app.input(Input::Text(text));
+                }
+            }
             Request::OpenAddress(address) => open_address(&address),
+            Request::OpenFolder(folder) => {
+                let program = if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(target_os = "windows") {
+                    "explorer"
+                } else {
+                    "xdg-open"
+                };
+                if !run_beside(std::process::Command::new(program).arg(folder)) {
+                    self.app.notice("The folder could not be opened.".into());
+                }
+            }
             Request::ToggleFullScreen => {
                 let is_full = shown.window.fullscreen().is_some();
                 shown.window.set_fullscreen((!is_full).then_some(Fullscreen::Borderless(None)));
             }
             Request::Quit => events.exit(),
         }
+    }
+
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()
     }
 
     fn update_cursor(&self) {
@@ -239,10 +310,15 @@ fn open_address(address: &str) {
     } else {
         ("xdg-open", &[])
     };
+    run_beside(std::process::Command::new(program).args(before).arg(address));
+}
+
+/// Start another program. Returns whether it is there.
+fn run_beside(command: &mut std::process::Command) -> bool {
+    let Ok(mut child) = command.spawn() else { return false };
     // Waited for on another thread, so that it does not linger after it ends.
-    if let Ok(mut child) = std::process::Command::new(program).args(before).arg(address).spawn() {
-        std::thread::spawn(move || child.wait());
-    }
+    std::thread::spawn(move || child.wait());
+    true
 }
 
 fn named_key(key: &NamedKey, shift: bool) -> Option<Key> {
@@ -294,6 +370,7 @@ impl ApplicationHandler<Message> for Desk {
             }
             Message::Add(files) => self.app.add(files),
             Message::Cover(id, file) => self.app.choose_cover(&id, &file),
+            Message::Notice(words) => self.app.notice(words),
             Message::Answered => self.is_asking = false,
         }
         self.redraw();
@@ -380,6 +457,11 @@ impl ApplicationHandler<Message> for Desk {
             WindowEvent::DroppedFile(path) => self.input(Input::Drop(path), events),
             _ => {}
         }
+    }
+
+    /// Also when Quit is chosen from the menu on a Mac, after which `run` never returns.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.app.finish();
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {

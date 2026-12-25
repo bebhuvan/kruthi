@@ -53,6 +53,9 @@ softbuffer = "0.4"
 vello_cpu = "0.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 rfd = "0.18"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+winresource = "0.1"
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 [profile.release]
 opt-level = 3
