@@ -7,12 +7,12 @@ use kruthi_epub::{generate_sample_epub, generate_stress_epub, EpubVersion, Stres
 use vello_cpu::Pixmap;
 
 use crate::app::described::Kind;
-use crate::app::{Action, App, Field, FieldId, Input, Key, Request, Screen};
+use crate::app::{Action, App, Field, FieldId, Input, Key, Request, Screen, Spoken};
 use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
 use crate::canvas::{Face, Kannada};
 use crate::settings::{Align, Lines, Margins, Choice, Colour, Covers, Finished, Night, Pages, Paper, Settings, Size, Start};
-use crate::reader::Answer;
+use crate::reader::{Answer, Panel};
 use crate::settings_screen::NightEnd;
 
 mod phone;
@@ -1110,4 +1110,64 @@ fn a_screen_reader_is_told_what_is_on_the_screen() {
     let shelf = app.describe();
     let title = app.lib.books[0].title.clone();
     assert!(shelf.nodes.iter().any(|n| n.name.contains(&title)), "{shelf:?}");
+}
+
+#[test]
+fn a_book_is_read_aloud_page_after_page() {
+    let home = Home::new("aloud");
+    let mut app = read(&home, &home.long_book());
+    let next = |app: &mut App| {
+        app.requests.drain(..).find_map(|r| if let Request::Say(speech) = r { Some(speech) } else { None })
+    };
+    draw(&mut app);
+    app.do_action(Action::TurnOn, None);
+    let place = app.reader.as_ref().unwrap().place;
+    app.go_to(place.0, place.1 + 200, false);
+    let start = app.reading_at();
+    press(&mut app, &Action::Panel(Panel::Type));
+    press(&mut app, &Action::ReadAloud);
+    let first = next(&mut app).unwrap();
+    assert_eq!((first.language.as_str(), first.pace), ("en", 100));
+    assert!(app.reader.as_ref().unwrap().hit.is_some(), "the sentence is not shown");
+    // From the top of the page, and not from the word that is remembered in it.
+    let (chapter, page) = start.unwrap();
+    let text = app.leaf_text(crate::reader::Leaf::Page { chapter, page });
+    let words = |text: &str| text.split_whitespace().take(3).map(String::from).collect::<Vec<_>>();
+    assert_eq!(words(&first.text), words(&text));
+
+    // One sentence after another, which turns the page.
+    let mut speech = first.clone();
+    let mut said = 0;
+    while app.reading_at() == start {
+        app.spoken(speech.id, Spoken::Done);
+        speech = next(&mut app).unwrap();
+        assert!(!speech.text.is_empty());
+        said += 1;
+        assert!(said < 1000);
+    }
+    assert!(said > 3);
+    draw(&mut app);
+
+    // One that ended after another began changes nothing.
+    app.spoken(first.id, Spoken::Done);
+    assert!(next(&mut app).is_none());
+
+    // It goes on from where the person has gone.
+    app.do_action(Action::TurnOn, None);
+    app.do_action(Action::TurnOn, None);
+    let place = app.reading_at();
+    app.spoken(speech.id, Spoken::Done);
+    let speech = next(&mut app).unwrap();
+    assert_eq!(app.reading_at(), place);
+
+    // It says when there is no voice, and stops.
+    app.spoken(speech.id, Spoken::NoVoice);
+    assert!(!app.is_reading_aloud() && app.notice.as_ref().unwrap().contains("no voice"));
+    app.requests.clear();
+
+    // Leaving the book stops it.
+    app.do_action(Action::ReadAloud, None);
+    assert!(next(&mut app).is_some());
+    app.do_action(Action::Close, None);
+    assert!(!app.is_reading_aloud() && app.requests.contains(&Request::Hush));
 }

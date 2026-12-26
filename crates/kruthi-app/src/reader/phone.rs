@@ -68,7 +68,7 @@ impl App {
     }
 
     /// Top of the page number.
-    fn number_top(&self) -> f32 {
+    pub(super) fn number_top(&self) -> f32 {
         self.cv.height - (self.phone.insets.bottom + 34.0).max(56.0)
     }
 
@@ -251,6 +251,9 @@ impl App {
             self.cv.pop_clip();
         } else {
             self.draw_way_through(&sheet, pages.as_deref());
+            if self.aloud.is_some() {
+                self.draw_aloud(&sheet);
+            }
         }
         if shift != 0.0 {
             if let Some(leaf) = self.beside(shift, &sheet) {
@@ -324,7 +327,7 @@ impl App {
         self.draw_stars((chapter, page), &moved);
         self.draw_phone_ribbon(leaf, shift, sheet);
         // While a finger is on the line, the words follow it and not the page.
-        if self.phone.seek.is_none() {
+        if self.phone.seek.is_none() && self.aloud.is_none() {
             self.draw_foot((chapter, page), shift, pages);
         }
     }
@@ -459,8 +462,8 @@ impl App {
         self.cv.rule(SIDE, y, right - SIDE, palette.line);
         let words = "All settings";
         self.cv.text_in(SIDE, y + 2.0, 48.0, words, BODY, palette.ink);
-        self.cv.sign((right - 5.0, y + 26.0), &[(-3.0, -5.5), (2.5, 0.0), (-3.0, 5.5)], palette.quiet);
-        self.zone(Rect::new(0.0, y + 1.0, w, 48.0), Action::OpenSettings);
+        self.zone(Rect::new(0.0, y + 1.0, w * 0.5, 48.0), Action::OpenSettings);
+        self.draw_read_aloud(right, y + 2.0, 48.0);
     }
 
     fn draw_find_screen(&mut self) {

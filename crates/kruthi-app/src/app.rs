@@ -16,8 +16,9 @@ use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
 use crate::library::{Folders, Library, ShelfKind};
 use crate::looks::{seen_on, Looks};
 use crate::notes_screen::Notebook;
-use crate::reader::{Leaf, Panel, Reader, Track};
+use crate::reader::{Aloud, Leaf, Panel, Reader, Track};
 use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, Start};
+pub use crate::reader::{Speech, Spoken};
 use crate::settings_screen::{NightEnd, SettingsPage};
 use crate::worker::{CountJob, Counts, Done, Refusal, Wake, Workers};
 
@@ -81,6 +82,10 @@ pub enum Request {
     PickFolder,
     PickPicture(String),
     PickDictionary,
+    /// Speak, and call [`App::spoken`] when it has ended.
+    Say(Speech),
+    /// Stop speaking.
+    Hush,
     OpenAddress(String),
     /// Put text on the clipboard.
     Copy(String),
@@ -153,6 +158,7 @@ pub(crate) enum Action {
     Contents(usize),
     /// One of the places where words were found.
     GoToFound(usize),
+    ReadAloud,
     ToggleBookmark,
     GoToBookmark(usize),
     GoTo(u32, u32),
@@ -342,6 +348,8 @@ pub struct App {
     pub(crate) engine: KruthiEngine,
     /// Opened when a word is first looked up.
     pub(crate) dictionaries: Option<Dictionaries>,
+    pub(crate) aloud: Option<Aloud>,
+    pub(crate) last_speech: u32,
     pub(crate) folders: Folders,
     pub(crate) settings: Settings,
     pub(crate) lib: Library,
@@ -419,6 +427,8 @@ impl App {
             cv: Canvas::default(),
             engine: engine.with_fonts(font_set()),
             dictionaries: None,
+            aloud: None,
+            last_speech: 0,
             workers: Workers::start(&folders, wake),
             looks: Looks::load(&folders.looks()),
             turned: None,
@@ -1205,6 +1215,7 @@ impl App {
             (Screen::Reading, "n" | "N") => self.do_action(Action::ToggleNotes, None),
             (Screen::Reading, "f" | "F" | "/") => self.do_action(Action::Panel(Panel::Find), None),
             (Screen::Reading, "b" | "B") => self.do_action(Action::ToggleBookmark, None),
+            (Screen::Reading, "r" | "R") => self.do_action(Action::ReadAloud, None),
             (Screen::Reading, "c" | "C") => self.do_action(Action::Panel(Panel::Contents), None),
             // Typing anywhere in the library looks for a book.
             (_, text)
@@ -1633,6 +1644,7 @@ impl App {
             Action::WriteNote(id) => self.write_note(&id),
             Action::CopyPassage => self.copy_passage(),
             Action::LookUp => self.look_up(),
+            Action::ReadAloud => self.toggle_aloud(),
             Action::GetDictionary => self.get_dictionary(),
             Action::RemoveMark => self.remove_mark(),
             Action::RestoreMark => self.restore_mark(),
@@ -1667,6 +1679,7 @@ impl App {
 
     /// Save what is not saved yet, before the window closes.
     pub fn finish(&mut self) {
+        self.stop_aloud();
         self.leave_field();
         self.save_place();
     }

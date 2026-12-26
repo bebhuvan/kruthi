@@ -106,6 +106,35 @@ impl Weight {
     }
 }
 
+/// How fast the book is read aloud.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Pace {
+    Slowest,
+    Slow,
+    #[default]
+    Usual,
+    Fast,
+    Faster,
+    Fastest,
+}
+
+impl Pace {
+    pub const ALL: [Pace; 6] =
+        [Pace::Slowest, Pace::Slow, Pace::Usual, Pace::Fast, Pace::Faster, Pace::Fastest];
+
+    /// Of how fast people usually speak.
+    pub fn percent(self) -> u16 {
+        match self {
+            Pace::Slowest => 60,
+            Pace::Slow => 80,
+            Pace::Usual => 100,
+            Pace::Fast => 125,
+            Pace::Faster => 150,
+            Pace::Fastest => 200,
+        }
+    }
+}
+
 /// Room between letters, or between words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Apart {
@@ -413,6 +442,7 @@ pub enum Choice {
     Start(Start),
     Covers(Covers),
     Finished(Finished),
+    Pace(Pace),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +467,7 @@ pub struct Settings {
     pub start: Start,
     pub covers: Covers,
     pub finished: Finished,
+    pub pace: Pace,
     /// Marks and notes are left out of the pages.
     pub hides_notes: bool,
     /// The colour a passage was marked in last.
@@ -463,6 +494,7 @@ impl Default for Settings {
             start: Start::default(),
             covers: Covers::default(),
             finished: Finished::default(),
+            pace: Pace::Usual,
             hides_notes: false,
             colour: Colour::default(),
         }
@@ -489,6 +521,7 @@ impl Settings {
             Choice::Start(start) => self.start = start,
             Choice::Covers(covers) => self.covers = covers,
             Choice::Finished(finished) => self.finished = finished,
+            Choice::Pace(pace) => self.pace = pace,
         }
     }
 

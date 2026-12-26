@@ -58,6 +58,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private SurfaceView screen;
     private Typing typing;
     private Described described;
+    private Voice voice;
     private Object back;
     private String pictureFor;
 
@@ -103,6 +104,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
         engine.setListener(this);
         described = new Described(screen, engine);
+        voice = new Voice(this, engine);
         if (state != null || !take(getIntent())) {
             engine.run(Native::resume);
         }
@@ -130,6 +132,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     protected void onDestroy() {
         engine.setListener(null);
         described.close();
+        voice.close();
         super.onDestroy();
     }
 
@@ -228,6 +231,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
             JSONObject news = new JSONObject(text);
             setBars(news.getBoolean("isReading"), news.getBoolean("isDark"));
             setCanGoBack(news.getBoolean("canGoBack"));
+            // Nobody touches it meanwhile.
+            screen.setKeepScreenOn(news.getBoolean("isAloud"));
             setField(
                     news.isNull("field") ? null : news.getString("field"),
                     news.optString("text", ""));
@@ -275,6 +280,16 @@ public final class MainActivity extends Activity implements Engine.Listener {
                         .setType("text/markdown")
                         .putExtra(Intent.EXTRA_TITLE, request.getString("name"));
                 start(file, SAVE_TEXT);
+                break;
+            case "say":
+                voice.say(
+                        request.getInt("id"),
+                        request.getString("text"),
+                        request.getString("language"),
+                        request.getInt("pace") / 100f);
+                break;
+            case "hush":
+                voice.hush();
                 break;
             case "caught":
                 screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);

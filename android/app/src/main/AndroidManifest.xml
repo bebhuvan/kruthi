@@ -3,8 +3,11 @@
 
     <!-- No permissions: books come through the system's file picker, and nothing is sent. -->
 
-    <!-- To open links in books. -->
+    <!-- To open links in books, and to read them aloud with the voices of the phone. -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />

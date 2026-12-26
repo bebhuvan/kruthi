@@ -52,6 +52,9 @@ Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux, `%L
 | :--- | :--- |
 | Right, Space, Page Down / Left, Page Up | Turn the page |
 | T / C | Type and paper / Contents |
+| F, / | Find words in the book |
+| B | Bookmark the page |
+| R | Read aloud from this page, or stop |
 | N | Show or hide your notes beside the page |
 | Ctrl+C / Ctrl+V | Copy the chosen passage / Paste into a note |
 | Backspace | Back to where a link was followed |
@@ -60,7 +63,7 @@ Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux, `%L
 | F11 | Full screen |
 | Any letter in the library | Find a book |
 
-Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Settings hold the type for English (six typefaces, among them Atkinson Hyperlegible for weak eyesight and OpenDyslexic) and Kannada (three), its size, line spacing, margins, whether lines end evenly, the background, when pages turn dark, one page or two, what Kruthi opens with, covers, and whether finished books show their spines. Notes in the library lists every mark from every book, and saves them as a text file.
+Drag over a passage, or press a word twice, to colour it, write a note beside it, copy it, or see what a word means. Settings hold the type for English (six typefaces, among them Atkinson Hyperlegible for weak eyesight and OpenDyslexic) and Kannada (three), its size and weight, the room between lines, letters and words, margins, whether lines end evenly, the background, when pages turn dark, one page or two, what Kruthi opens with, covers, and whether finished books show their spines. Notes in the library lists every mark from every book, and saves them as a text file.
 
 On a Mac, use Command in place of Ctrl.
 
@@ -68,7 +71,13 @@ The [betas](https://github.com/bebhuvan/kruthi/releases/tag/beta) for Windows, M
 
 To look at the screens without a window, see `crates/kruthi-app/examples/screens.rs`.
 
-Not built yet: support for screen readers, and dropping files on the window under Wayland.
+**Dictionaries.** Kruthi comes without one. Meaning offers a free one for Kannada (Alar) or English (Open English WordNet), which your browser fetches and you then choose in Kruthi, as the app itself never uses the internet. See [tools/dictionaries](tools/dictionaries/README.md).
+
+**Reading aloud** uses the voices of your system. Windows, Macs and Android phones come with some, though not always for Kannada. On Linux it needs Speech Dispatcher (`spd-say`) or eSpeak NG.
+
+**Screen readers** are told what is on the screen: through AccessKit on a computer, and through Android's own interface for TalkBack. This is new, and has not been tried yet by people who use one every day. Links and footnotes inside a page cannot be followed with one yet. Please [say what does not work](https://github.com/bebhuvan/kruthi/issues).
+
+Not built yet: dropping files on the window under Wayland.
 
 ## Build & Test
 

@@ -1,5 +1,6 @@
 //! Reading: pages side by side, turning them, notes in the margin, and type and paper.
 
+mod aloud;
 mod bookmarks;
 mod controls;
 mod find;
@@ -18,6 +19,8 @@ pub use self::find::ChapterText;
 #[cfg(test)]
 pub(crate) use self::marks::Answer;
 pub(crate) use self::marks::{in_one_line, notes_by_mark};
+pub(crate) use self::aloud::Aloud;
+pub use self::aloud::{Speech, Spoken};
 use self::bookmarks::Bookmark;
 use self::find::Find;
 use self::marks::Marks;
@@ -312,6 +315,7 @@ impl App {
 
     pub(crate) fn close_reader(&mut self) {
         self.leave_field();
+        self.stop_aloud();
         self.save_place();
         if let Some(reader) = self.reader.take() {
             self.engine.close_book(&reader.book_id);
@@ -732,6 +736,9 @@ impl App {
                 }
             }
             self.draw_read_line(h - READ_LINE, &sheet);
+            if self.aloud.is_some() {
+                self.draw_aloud(&sheet);
+            }
             if !has_list && panel != Some(Panel::Type) {
                 self.draw_page_ribbon(&sheet);
             }
@@ -848,7 +855,7 @@ impl App {
                 self.cv.text_in(x, sheet.top, sheet.leading, words, BODY, palette.quiet);
             }
         }
-        if self.is_phone() {
+        if self.is_phone() || self.aloud.is_some() {
             return;
         }
         if let Some(pages) = pages {
@@ -982,7 +989,8 @@ impl App {
         self.zone(area, Action::Nothing);
         let (x, right) = (area.x + 22.0, area.x + area.w - 22.0);
         let y = self.draw_type_controls(x, right, area.y + 22.0) + 10.0;
-        self.button((x, y, 44.0), "All settings", BODY, palette.quiet, Action::OpenSettings);
+        self.button((x, y, 44.0), "All settings", BODY, palette.ink, Action::OpenSettings);
+        self.draw_read_aloud(right, y, 44.0);
     }
 
     /// A surface that lies over the page.

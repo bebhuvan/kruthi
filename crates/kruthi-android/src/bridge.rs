@@ -8,7 +8,7 @@ use jni::errors::{Error, ThrowRuntimeExAndDefault};
 use jni::objects::{JClass, JFloatArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{jni_sig, jni_str, Env, EnvUnowned, JavaVM};
-use kruthi_app::app::{App, Request};
+use kruthi_app::app::{App, Request, Spoken};
 use kruthi_app::library::Folders;
 use kruthi_app::app::phone::{Insets, Touch};
 use ndk::hardware_buffer_format::HardwareBufferFormat;
@@ -232,6 +232,23 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_pressNode<'a>(
     });
 }
 
+/// A sentence was read aloud, or there is no voice for it.
+#[no_mangle]
+extern "system" fn Java_io_github_bebhuvan_kruthi_Native_spoken<'a>(
+    env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    handle: jlong,
+    id: jint,
+    is_spoken: jboolean,
+) {
+    with(env, handle, |_, phone| {
+        let how = if is_spoken { Spoken::Done } else { Spoken::NoVoice };
+        // It is a number from here, which Java has no unsigned type for.
+        phone.app.spoken(id as u32, how);
+        Ok(())
+    });
+}
+
 /// The person went back. Returns whether there was somewhere to go in the app.
 #[no_mangle]
 extern "system" fn Java_io_github_bebhuvan_kruthi_Native_back<'a>(
@@ -374,6 +391,14 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
                 Request::OpenAddress(address) => {
                     Some(json!({"kind": "address", "address": address}))
                 }
+                Request::Say(speech) => Some(json!({
+                    "kind": "say",
+                    "id": speech.id,
+                    "text": speech.text,
+                    "language": speech.language,
+                    "pace": speech.pace,
+                })),
+                Request::Hush => Some(json!({"kind": "hush"})),
                 Request::Copy(text) => Some(json!({"kind": "copy", "text": text})),
                 Request::SaveText { name, text } => {
                     Some(json!({"kind": "save", "name": name, "text": text}))
@@ -390,6 +415,7 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
             "canGoBack": app.can_go_back(),
             "isDark": app.is_dark(),
             "isReading": app.is_reading(),
+            "isAloud": app.is_reading_aloud(),
             "field": app.typing().map(|(name, _)| name),
             "requests": requests,
         });

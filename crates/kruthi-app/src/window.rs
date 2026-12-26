@@ -16,11 +16,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy,
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Icon, Window, WindowId};
 
-use crate::app::{App, Input, Key, Request};
+use self::voice::Voice;
+use crate::app::{App, Input, Key, Request, Spoken};
 use crate::canvas::Rect;
 use crate::library::Folders;
 
 mod spoken;
+mod voice;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -33,6 +35,8 @@ enum Message {
     Cover(String, PathBuf),
     /// From a screen reader.
     Reader(accesskit_winit::WindowEvent),
+    /// A sentence was read aloud, or could not be.
+    Spoken(u32, Spoken),
     /// Something went wrong, in words for the person.
     Notice(String),
     /// A dialog was closed.
@@ -61,6 +65,7 @@ struct Desk {
     modifiers: ModifiersState,
     /// Opened when it is first needed. It holds what was copied from here.
     clipboard: Option<arboard::Clipboard>,
+    voice: Voice,
     /// A dialog is open. There is never more than one.
     is_asking: bool,
     /// Where the window of an input method was last placed.
@@ -94,6 +99,7 @@ pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
         frame: Pixmap::new(1, 1),
         modifiers: ModifiersState::empty(),
         clipboard: None,
+        voice: Voice::default(),
         is_asking: false,
         caret_area: None,
         failure: None,
@@ -217,6 +223,8 @@ impl Desk {
             request,
             Request::OpenAddress(_)
                 | Request::Copy(_)
+                | Request::Say(_)
+                | Request::Hush
                 | Request::Paste
                 | Request::OpenFolder(_)
                 | Request::ToggleFullScreen
@@ -280,6 +288,13 @@ impl Desk {
                 }
             }
             Request::OpenAddress(address) => open_address(&address),
+            Request::Say(speech) => {
+                let proxy = self.proxy.clone();
+                self.voice.say(speech, move |id, how| {
+                    let _ = proxy.send_event(Message::Spoken(id, how));
+                });
+            }
+            Request::Hush => self.voice.hush(),
             Request::OpenFolder(folder) => {
                 let program = if cfg!(target_os = "macos") {
                     "open"
@@ -404,13 +419,14 @@ impl ApplicationHandler<Message> for Desk {
                         accesskit::Action::Focus => self.app.focus_node(request.target_node.0),
                         _ => {}
                     }
-                    for request in std::mem::take(&mut self.app.requests) {
-                        self.answer(request, events);
-                    }
                 }
             },
+            Message::Spoken(id, how) => self.app.spoken(id, how),
             Message::Notice(words) => self.app.notice(words),
             Message::Answered => self.is_asking = false,
+        }
+        for request in std::mem::take(&mut self.app.requests) {
+            self.answer(request, events);
         }
         self.redraw();
     }
@@ -504,6 +520,7 @@ impl ApplicationHandler<Message> for Desk {
     /// Also when Quit is chosen from the menu on a Mac, after which `run` never returns.
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.app.finish();
+        self.voice = Voice::default();
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {

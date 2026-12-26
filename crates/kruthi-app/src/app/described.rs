@@ -385,6 +385,7 @@ fn words_for(choice: &Choice) -> (&'static str, &'static str) {
         Choice::Pages(pages) => ("Pages side by side", pages.name()),
         Choice::Start(start) => ("Kruthi opens with", start.name()),
         Choice::Covers(covers) => ("Covers", covers.name()),
+        Choice::Pace(_) => ("Reading aloud", ""),
         Choice::Finished(finished) => ("Finished books", finished.name()),
     }
 }
