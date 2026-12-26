@@ -85,10 +85,10 @@ final class Engine {
         }
     }
 
-    /** A window that closes late does not take the place of the one that was opened after it. */
-    void removeListener(Listener listener) {
-        if (this.listener == listener) {
-            this.listener = null;
+    /** A new activity can have signed in before the old one says goodbye. */
+    void removeListener(Listener old) {
+        if (listener == old) {
+            listener = null;
         }
     }
 
@@ -123,7 +123,10 @@ final class Engine {
                 });
     }
 
-    /** Returns once nothing is drawn any more, as the surface goes away after that. */
+    /**
+     * Returns once nothing is drawn on it any more, as it goes away after that. That of another
+     * activity stays.
+     */
     void removeSurface(Surface old) {
         CountDownLatch done = new CountDownLatch(1);
         handler.postAtFrontOfQueue(

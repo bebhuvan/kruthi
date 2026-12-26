@@ -106,7 +106,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
         engine.setListener(this);
         described = new Described(screen, engine);
         voice = new Voice(this, engine);
-        if (state != null || !take(getIntent())) {
+        // From the list of recent apps comes the intent of long ago, whose file was already taken.
+        boolean isOld =
+                (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        if (state != null || isOld || !take(getIntent())) {
             engine.run(Native::resume);
         }
     }
@@ -275,8 +278,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 clipboard.setPrimaryClip(ClipData.newPlainText(null, request.getString("text")));
                 break;
             case "save":
-                if (!keepToSave(request.getString("text"))) {
-                    tellNotSaved(this);
+                if (!keep(request.getString("text"))) {
+                    Toast.makeText(this, R.string.not_saved, Toast.LENGTH_LONG).show();
                     break;
                 }
                 Intent file = new Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -307,15 +310,15 @@ public final class MainActivity extends Activity implements Engine.Listener {
     }
 
     /**
-     * Where text waits while the person chooses a file for it. The system can end the app
-     * meanwhile, so it cannot wait in memory.
+     * Where text waits while the person chooses a file for it. The system can stop the app
+     * meanwhile, so it is not only kept in memory.
      */
-    private static File toSave(Context context) {
-        return new File(context.getNoBackupFilesDir(), "to-save.txt");
+    private static File textToSave(Context context) {
+        return new File(context.getNoBackupFilesDir(), "text-to-save");
     }
 
-    private boolean keepToSave(String text) {
-        try (OutputStream out = new FileOutputStream(toSave(this))) {
+    private boolean keep(String text) {
+        try (OutputStream out = new FileOutputStream(textToSave(this))) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
             return true;
         } catch (IOException e) {
@@ -323,15 +326,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
         }
     }
 
-    private static void tellNotSaved(Context context) {
-        Toast.makeText(context, R.string.not_saved, Toast.LENGTH_LONG).show();
-    }
-
-    /** Write that text to the file that was chosen, away from the main thread. */
+    /** Write the text to the file that the person has chosen, away from the main thread. */
     private void save(Uri file) {
         Context app = getApplicationContext();
         new Thread(() -> {
-            File text = toSave(app);
+            File text = textToSave(app);
             try (InputStream in = new FileInputStream(text);
                     OutputStream out = app.getContentResolver().openOutputStream(file, "wt")) {
                 if (out == null) {
@@ -342,11 +341,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 while ((count = in.read(buffer)) > 0) {
                     out.write(buffer, 0, count);
                 }
+                text.delete();
             } catch (IOException | RuntimeException e) {
-                new Handler(Looper.getMainLooper()).post(() -> tellNotSaved(app));
-                return;
+                new Handler(Looper.getMainLooper()).post(() ->
+                        Toast.makeText(app, R.string.not_saved, Toast.LENGTH_LONG).show());
             }
-            text.delete();
         }).start();
     }
 
@@ -408,10 +407,6 @@ public final class MainActivity extends Activity implements Engine.Listener {
      * were any.
      */
     private boolean take(Intent intent) {
-        // From the list of recent apps, the book that was opened long ago comes along once more.
-        if (intent != null && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
-            return false;
-        }
         String action = intent == null ? null : intent.getAction();
         if (Intent.ACTION_VIEW.equals(action)
                 || Intent.ACTION_SEND.equals(action)

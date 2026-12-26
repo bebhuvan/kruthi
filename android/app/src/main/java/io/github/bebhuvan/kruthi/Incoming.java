@@ -21,6 +21,10 @@ final class Incoming {
     /** One at a time, in the order in which they were chosen. */
     private static final ExecutorService COPIER = Executors.newSingleThreadExecutor();
 
+    /** In bytes. More than the app would open, so that nothing else can fill the phone. */
+    private static final long LARGEST_BOOK = 1L << 30;
+    private static final long LARGEST_PICTURE = 200L << 20;
+
     private Incoming() {}
 
     static void addBooks(Context context, List<Uri> files) {
@@ -41,7 +45,7 @@ final class Incoming {
                 () -> {
                     File copy = new File(folder(app), UUID.randomUUID() + ".picture");
                     try {
-                        copy(app, picture, copy);
+                        copy(app, picture, copy, LARGEST_PICTURE);
                     } catch (IOException | RuntimeException e) {
                         // The app says that it cannot read the picture, as the file is not there.
                         copy.delete();
@@ -77,14 +81,15 @@ final class Incoming {
         folder.mkdirs();
         File file = new File(folder, name(context, uri) + ".epub");
         try {
-            copy(context, uri, file);
+            copy(context, uri, file, LARGEST_BOOK);
         } catch (IOException | RuntimeException e) {
             file.delete();
         }
         return file;
     }
 
-    private static void copy(Context context, Uri uri, File to) throws IOException {
+    private static void copy(Context context, Uri uri, File to, long largest)
+            throws IOException {
         // Another app could name one of our own files here.
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
             throw new IOException("not a shared file");
@@ -95,8 +100,13 @@ final class Incoming {
                 throw new IOException("nothing to read");
             }
             byte[] buffer = new byte[1 << 16];
+            long size = 0;
             int count;
             while ((count = in.read(buffer)) > 0) {
+                size += count;
+                if (size > largest) {
+                    throw new IOException("too large");
+                }
                 out.write(buffer, 0, count);
             }
         }

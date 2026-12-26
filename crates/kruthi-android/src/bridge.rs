@@ -82,8 +82,9 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_open<'a>(
         let class = env.new_global_ref(class)?;
         let folders = Folders::new(PathBuf::from(root.to_string()))
             .map_err(|err| Failure(err.to_string()))?;
+        let folder = folders.root().to_path_buf();
         let app = App::new(folders, Arc::new(move || wake(&vm, &class)))
-            .map_err(|err| Failure(err.to_string()))?;
+            .map_err(|err| Failure(kruthi_app::why_not_open(&err, &folder)))?;
         let phone = Phone {
             app,
             frame: Pixmap::new(1, 1),
@@ -232,17 +233,22 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_pressNode<'a>(
     });
 }
 
-/// A sentence was read aloud, or there is no voice for it.
+/// A sentence was read aloud, or was not. `how` is one of the constants of `Native.java`.
 #[no_mangle]
 extern "system" fn Java_io_github_bebhuvan_kruthi_Native_spoken<'a>(
     env: EnvUnowned<'a>,
     _: JClass<'a>,
     handle: jlong,
     id: jint,
-    is_spoken: jboolean,
+    how: jint,
 ) {
     with(env, handle, |_, phone| {
-        let how = if is_spoken { Spoken::Done } else { Spoken::NoVoice };
+        let how = match how {
+            0 => Spoken::Done,
+            1 => Spoken::NoVoice,
+            2 => Spoken::Failed,
+            _ => Spoken::Stopped,
+        };
         // It is a number from here, which Java has no unsigned type for.
         phone.app.spoken(id as u32, how);
         Ok(())

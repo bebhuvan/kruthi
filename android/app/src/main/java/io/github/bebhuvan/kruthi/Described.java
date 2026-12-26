@@ -20,7 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Tells TalkBack what is on the screen. The app draws everything itself on one surface, so the
+ * Tells TalkBack, Switch Access and others what is on the screen. The app draws everything itself on one surface, so the
  * system sees no buttons or text. The app describes them, and they are passed on as if each was a
  * view. Used on the main thread only.
  */
@@ -51,7 +51,7 @@ final class Described extends View.AccessibilityDelegate {
     private final View screen;
     private final Engine engine;
     private final AccessibilityManager manager;
-    private final AccessibilityManager.TouchExplorationStateChangeListener listener =
+    private final AccessibilityManager.AccessibilityStateChangeListener listener =
             isOn -> update();
     private final Provider provider = new Provider();
 
@@ -67,17 +67,17 @@ final class Described extends View.AccessibilityDelegate {
                 screen.getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
         screen.setAccessibilityDelegate(this);
         screen.setOnHoverListener((view, event) -> hover(event));
-        manager.addTouchExplorationStateChangeListener(listener);
+        manager.addAccessibilityStateChangeListener(listener);
         update();
     }
 
     void close() {
-        manager.removeTouchExplorationStateChangeListener(listener);
+        manager.removeAccessibilityStateChangeListener(listener);
     }
 
-    /** Nothing is described while nobody listens. */
+    /** Nothing is described while nobody listens. Not only TalkBack does: so does Switch Access. */
     private void update() {
-        engine.setDescribed(manager.isTouchExplorationEnabled());
+        engine.setDescribed(manager.isEnabled());
     }
 
     /** What is on the screen now, as JSON. */

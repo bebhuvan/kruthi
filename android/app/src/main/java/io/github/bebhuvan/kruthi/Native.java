@@ -52,8 +52,14 @@ final class Native {
     /** What has changed about the screen and what the app asks for, as JSON, or null. */
     static native String news(long app);
 
-    /** A sentence that the app asked for was read aloud, or there is no voice for it. */
-    static native void spoken(long app, int id, boolean isSpoken);
+    // How the speaking of a sentence ended.
+    static final int DONE = 0;
+    static final int NO_VOICE = 1;
+    static final int FAILED = 2;
+    static final int STOPPED = 3;
+
+    /** A sentence that the app asked for has ended. */
+    static native void spoken(long app, int id, int how);
 
     /** Whether to describe what is on the screen, which takes a little longer to draw. */
     static native void setDescribed(long app, boolean isDescribed);
