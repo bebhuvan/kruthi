@@ -10,31 +10,29 @@ A free, open source ebook reader for Linux, Windows and Mac, in English and Kann
 | :--- | :--- |
 | ![The Notes page, with passages from two books](site/img/notes-w.webp) | ![Settings, beside a page that shows the result](site/img/settings-w.webp) |
 
-**A lean, native, zero-bloat open-source e-book engine.**
+Kruthi is written in Rust and draws its pages itself, without a web browser inside. There is an app for Linux, Windows and Mac, and one for Android from the same code, which is not in a store yet.
 
-Kruthi is built from the ground up in Rust to be the fastest, cleanest, most robust e-book reading engine across Desktop (Linux, Windows, macOS), Mobile (Android, iOS), and Web (WASM)—with **zero WebView shells**, **zero Electron/Tauri bloat**, and **zero gimmicks**.
+## Principles
 
-## Core Principles
-
-1. **Pure Native Performance:** No embedded web browsers. Dedicated book typesetting (Knuth-Plass optimal line breaking, deterministic pagination, sub-millisecond page turns) in a lean Rust core.
-2. **Reuse Commodity Plumbing, Own the Hard Parts:** Battle-tested crates for ZIP, HTML5, CSS parsing, Unicode, and SQLite FTS5. Custom-built typesetting, pagination, highlight anchoring, local-first sync, and book-native AI.
-3. **EPUB First, Done to Perfection:** v1 focuses exclusively on reflowable EPUB 2 & 3 with a format-agnostic data model so fixed-layout formats (like PDF) can plug in later without compromising EPUB quality.
-4. **Future-Proof Native AI:** Direct BYOK & local-model support (OpenAI, Anthropic, Gemini, OpenRouter, Ollama) with dynamic model discovery + arbitrary model IDs and spoiler-free reading boundaries.
-5. **Open Source From Day One:** Clean architecture, strict performance budgets, and zero mandatory SaaS lock-in.
+1. **The text comes first.** Lines are broken over a whole paragraph at once, as in a well-made printed book, and pages stay the same for the same size and type.
+2. **Reuse the ordinary parts, build the hard ones.** ZIP, HTML5, CSS, Unicode and SQLite come from well-tried packages. Typesetting, pages, and marks that stay with their words are Kruthi's own.
+3. **EPUB, done well.** Kruthi reads EPUB 2 and 3 with flowing text. Other formats, such as PDF, are not supported.
+4. **Yours alone.** No account, no tracking, and no use of the internet. Everything is in one folder on your computer.
 
 ## Workspace Crates
 
-Strict one-way DAG (`{kruthi-app, kruthi-cli} -> kruthi-core -> {kruthi-epub, kruthi-layout, kruthi-store, kruthi-ai}`):
+Strict one-way DAG (`{kruthi-android -> kruthi-app, kruthi-cli} -> kruthi-core -> {kruthi-epub, kruthi-layout, kruthi-store, kruthi-ai}`):
 
 | Crate | Role |
 | :--- | :--- |
 | `kruthi-epub` | Lazy EPUB 2 & 3 reader (`META-INF/container.xml`, OPF, NCX/Nav TOC), HTML5 `ArenaSink` -> Document IR, book CSS cascade, synthetic stress-EPUB generator |
 | `kruthi-layout` | Text shaping with real fonts (`FontSet`), Kannada syllables and hyphenation, Knuth-Plass optimal line breaking, widow/orphan & heading `keep-with-next` pagination, renderer-agnostic Display List + hit-testing, resilient 4-tier `Locator` / `HighlightAnchor` |
 | `kruthi-store` | SQLite + external-content FTS5 (~750-word chunks, BM25 snippets), library catalog, reading progress, highlights/notes CRUD, append-only HLC sync op-log |
-| `kruthi-ai` | Multi-provider streaming client (OpenAI, Anthropic, Gemini, OpenRouter, Ollama/OpenAI-compatible), dynamic `/models` discovery + arbitrary custom model IDs, fail-closed spoiler-free context builder |
+| `kruthi-ai` | An experiment that no app uses yet: a client for language models that keeps to what has been read. The apps are built without its network part |
 | `kruthi-core` | Unified `Send`, FFI-ready `KruthiEngine` facade with bounded chapter display-list LRU cache (`1..=6` chapters) and streaming chapter-by-chapter FTS5 indexing |
 | `kruthi-cli` | Zero-bloat CLI (`inspect`, `paginate`, `links`, `search`, `bench`) with hand-rolled argument parser and strict budget verification |
 | `kruthi-app` | The desktop reader, `kruthi`: shelves, covers and pages drawn in Rust with `vello_cpu` in a `winit` window |
+| `kruthi-android` | Lets the Android app in `android/` call `kruthi-app` |
 
 ## The Desktop App
 
@@ -85,8 +83,8 @@ Not built yet: dropping files on the window under Wayland.
 # Run the full workspace test suite
 cargo test --workspace
 
-# Lint with zero warnings
-cargo clippy --workspace --all-targets -- -D warnings
+# Everything that is checked before a change is given out
+tools/verify.sh
 
 # Build optimized release binary (opt-level = 3, lto = "thin", codegen-units = 1)
 cargo build --release -p kruthi-cli
@@ -139,7 +137,8 @@ The pictures of the app in `site/img/` were drawn by the app itself with its `sc
 ## Documentation
 
 - [Architecture & Engineering Specification](docs/ARCHITECTURE.md)
+- [How a new version is released](docs/RELEASING.md)
 
 ## Licence
 
-Kruthi is free to use, change and share under either the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever suits you. The fonts in `crates/kruthi-app/fonts/` keep their own licence, the SIL Open Font License, which stands beside them.
+Kruthi is free to use, change and share under either the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever suits you. The fonts in `crates/kruthi-app/fonts/` keep their own licence, the SIL Open Font License, which stands beside them. The software that Kruthi is built with is listed in [packaging/THIRD-PARTY.txt](packaging/THIRD-PARTY.txt) with its licences, which go into every download. After a change to `Cargo.lock`, run `tools/licences/build.py` to write it again.
