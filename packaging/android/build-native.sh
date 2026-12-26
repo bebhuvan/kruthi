@@ -31,9 +31,10 @@ for abi in "$@"; do
     "$tools/llvm-strip" --strip-unneeded -o "$out/$abi/libkruthi.so" \
         "target/$target/release/libkruthi.so"
 done
-# The licences of Kruthi and of its typefaces go into the app.
+# The licences of Kruthi, of its typefaces and of the software inside it go into the app.
 licences=android/app/src/main/assets/licenses
 rm -rf "$licences"
 mkdir -p "$licences"
-cp LICENSE-MIT LICENSE-APACHE crates/kruthi-app/fonts/*.txt "$licences/"
+test -s packaging/THIRD-PARTY.txt
+cp LICENSE-MIT LICENSE-APACHE packaging/THIRD-PARTY.txt crates/kruthi-app/fonts/*.txt "$licences/"
 ls -l "$out"/*
