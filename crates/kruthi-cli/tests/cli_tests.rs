@@ -225,3 +225,57 @@ fn adversarial_bench_unbounded_args_exit_code_2_with_empty_stdout() {
     }
 }
 
+
+/// The sample book, with an entry in its contents repeated.
+fn book_file(name: &str, title: &str, repeats: usize) -> std::path::PathBuf {
+    let bytes = generate_sample_epub(EpubVersion::V3).expect("sample epub");
+    let mut old = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let path = std::env::temp_dir().join(format!("kruthi-cli-{name}-{}.epub", std::process::id()));
+    let mut new = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for i in 0..old.len() {
+        let mut entry = old.by_index(i).unwrap();
+        let entry_name = entry.name().unwrap().into_owned();
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
+        if entry_name.ends_with("nav.xhtml") {
+            let text = String::from_utf8(content).unwrap();
+            let item = format!("<li><a href=\"chapter1.xhtml\">{title}</a></li>");
+            content = text.replacen("<ol>", &format!("<ol>{}", item.repeat(repeats)), 1).into_bytes();
+        }
+        new.start_file(entry_name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut new, &content).unwrap();
+    }
+    new.finish().unwrap();
+    path
+}
+
+#[test]
+fn text_from_a_book_cannot_change_the_terminal() {
+    let book = book_file("control", "\u{9b}31mRed\u{9d}0;title\u{9c}", 1);
+    let out = Command::new(cli_bin()).arg("inspect").arg(&book).output().expect("run inspect");
+    std::fs::remove_file(&book).unwrap();
+    let shown = String::from_utf8(out.stdout).unwrap();
+    assert!(shown.contains("Red"), "{shown}");
+    assert!(shown.chars().all(|c| !c.is_control() || c == '\n'), "{shown:?}");
+}
+
+#[test]
+fn a_reader_that_stops_early_is_no_error() {
+    use std::io::Read;
+    // More than a pipe holds.
+    let book = book_file("pipe", &"Long title ".repeat(20), 2000);
+    let mut run = Command::new(cli_bin())
+        .arg("inspect")
+        .arg(&book)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run inspect");
+    let mut stdout = run.stdout.take().unwrap();
+    stdout.read_exact(&mut [0; 10]).unwrap();
+    drop(stdout);
+    let out = run.wait_with_output().unwrap();
+    std::fs::remove_file(&book).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -1,13 +1,35 @@
 //! Kruthi CLI inspector, paginator, search tool, and benchmark runner.
 
+/// Like the ones of the standard library, for text that can come from a book.
+macro_rules! print {
+    ($($text:tt)*) => { $crate::show(&format!($($text)*)) };
+}
+macro_rules! println {
+    () => { $crate::show("\n") };
+    ($($text:tt)*) => { $crate::show(&(format!($($text)*) + "\n")) };
+}
+
 mod args;
 mod commands;
 mod metrics;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use args::{help_text, parse_args, Command};
 use commands::{run_bench, run_inspect, run_links, run_paginate, run_search, CmdOutcome};
+
+/// Print without the characters that change what a terminal does.
+fn show(text: &str) {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() && !matches!(c, '\n' | '\t') { '\u{FFFD}' } else { c })
+        .collect();
+    if let Err(err) = std::io::stdout().write_all(text.as_bytes()) {
+        // The other program has read enough, as in `kruthi-cli … | head`.
+        std::process::exit(if err.kind() == std::io::ErrorKind::BrokenPipe { 0 } else { 1 });
+    }
+}
 
 fn main() -> ExitCode {
     let cli_args = std::env::args().skip(1);
