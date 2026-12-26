@@ -1,0 +1,5 @@
+# For `cargo deny check advisories`, which looks for known faults in packages.
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono has no maintainer any more. Only used for the hour of the day, and no fault is known" },
+]
