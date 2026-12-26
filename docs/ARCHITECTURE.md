@@ -108,6 +108,7 @@ kruthi-android ─▶ kruthi-app ──┐
    - Three things are Kruthi's own. The line under a book, and at the foot of its pages, is thicker as far as the book has been read, in the main colour of its cover. Finished books stand with their spines out, as thick as they are long. Books in Kannada are counted in Kannada numerals.
    - Adding books, counting pages, reading pictures, and finding a cover's main colour and a book's length happen on two other threads (`worker.rs`), which have engines of their own and never write to the library.
    - The library is a folder: `library.sqlite`, `books/`, `covers/`, `settings.json` and `looks.json`. The last holds the colours and lengths that were found (`looks.rs`), and is made again if it is lost.
+   - The controls for type and page are drawn by `reader/controls.rs` wherever they appear: in the panel of a phone, in the one of a computer, and in the settings.
    - Comes with its own fonts, under the SIL Open Font License: EB Garamond, Source Serif 4, Hanken Grotesk and Tiro Kannada.
 7. **The Android Reader (`kruthi-android`, `android/`):**
    - In windows narrower than 600 the app draws its phone screens, in the `phone.rs` files of `kruthi-app`. They share the library, the reader and the look of the desktop.

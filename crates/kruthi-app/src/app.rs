@@ -15,7 +15,7 @@ use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
 use crate::library::{Folders, Library, ShelfKind};
 use crate::looks::{seen_on, Looks};
 use crate::notes_screen::Notebook;
-use crate::reader::{Leaf, Panel, Reader};
+use crate::reader::{Leaf, Panel, Reader, Track};
 use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, Start};
 use crate::settings_screen::{NightEnd, SettingsPage};
 use crate::worker::{CountJob, Counts, Done, Refusal, Wake, Workers};
@@ -363,6 +363,8 @@ pub struct App {
     scrolls: HashMap<ScrollId, Scroll>,
     /// Scrolling areas on screen, and whether they move sideways.
     scroll_areas: Vec<(Rect, ScrollId, bool)>,
+    /// What a finger can be drawn along on this frame.
+    pub(crate) tracks: Vec<(Rect, Track)>,
 
     /// When the cover started to grow, and from where.
     pub(crate) growth: Option<(Instant, Rect)>,
@@ -375,7 +377,7 @@ pub struct App {
     /// The mouse is on words that can be marked.
     pub(crate) is_over_text: bool,
     size: (u16, u16, f32),
-    resized_at: Instant,
+    pub(crate) resized_at: Instant,
     pub(crate) phone: phone::Phone,
 
     /// Pages of each chapter and of the reading position, by [`CountJob::key`].
@@ -422,6 +424,7 @@ impl App {
             caret_area: None,
             scrolls: HashMap::new(),
             scroll_areas: Vec::new(),
+            tracks: Vec::new(),
             growth: None,
             last_frame: now,
             seconds: 0.0,
@@ -490,6 +493,7 @@ impl App {
         self.is_moving = false;
         self.zones.clear();
         self.scroll_areas.clear();
+        self.tracks.clear();
         self.counts_wanted.clear();
         self.caret_area = None;
         self.cv.begin(size.0, size.1, scale);

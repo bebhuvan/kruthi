@@ -6,33 +6,126 @@ use serde::{Deserialize, Serialize};
 
 use crate::canvas::{Face, Ink, Kannada};
 
+/// Sizes of type, from one that fills a page to one that can be read without glasses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Size {
+    Smallest,
+    Smaller,
     Small,
     #[default]
     Medium,
     Large,
+    Larger,
+    Largest,
+    Huge,
 }
 
 impl Size {
-    pub const ALL: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Size::Small => "Small",
-            Size::Medium => "Medium",
-            Size::Large => "Large",
-        }
-    }
+    pub const ALL: [Size; 8] = [
+        Size::Smallest,
+        Size::Smaller,
+        Size::Small,
+        Size::Medium,
+        Size::Large,
+        Size::Larger,
+        Size::Largest,
+        Size::Huge,
+    ];
 
     /// Type size in Garamond, and the distance from one line to the next.
-    pub fn measures(self) -> (f32, f32) {
+    fn measures(self) -> (f32, f32) {
         match self {
+            Size::Smallest => (16.0, 23.0),
+            Size::Smaller => (18.0, 26.0),
             Size::Small => (20.0, 29.0),
             Size::Medium => (22.0, 32.0),
             Size::Large => (25.0, 36.0),
+            Size::Larger => (28.0, 40.0),
+            Size::Largest => (33.0, 47.0),
+            Size::Huge => (39.0, 55.0),
         }
     }
+
+    /// The same on a phone, which is held closer.
+    fn phone_measures(self) -> (f32, f32) {
+        match self {
+            Size::Smallest => (15.0, 22.0),
+            Size::Smaller => (17.0, 24.0),
+            Size::Small => (19.0, 27.0),
+            Size::Medium => (21.0, 30.0),
+            Size::Large => (24.0, 34.0),
+            Size::Larger => (27.0, 38.0),
+            Size::Largest => (31.0, 43.0),
+            Size::Huge => (36.0, 50.0),
+        }
+    }
+}
+
+/// How far apart lines stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Lines {
+    Close,
+    #[default]
+    Usual,
+    Open,
+}
+
+impl Lines {
+    pub const ALL: [Lines; 3] = [Lines::Close, Lines::Usual, Lines::Open];
+
+    fn scale(self) -> f32 {
+        match self {
+            Lines::Close => 0.88,
+            Lines::Usual => 1.0,
+            Lines::Open => 1.18,
+        }
+    }
+}
+
+/// Room at the sides of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Margins {
+    Narrow,
+    #[default]
+    Usual,
+    Wide,
+}
+
+impl Margins {
+    pub const ALL: [Margins; 3] = [Margins::Narrow, Margins::Usual, Margins::Wide];
+
+    /// The longest line, in sizes of its type.
+    pub fn longest_line(self) -> f32 {
+        match self {
+            Margins::Narrow => 31.0,
+            // About 72 letters, and no more than are easy to follow.
+            Margins::Usual => 25.5,
+            Margins::Wide => 20.5,
+        }
+    }
+
+    /// Room at both sides on a phone.
+    pub fn on_phone(self) -> f32 {
+        match self {
+            Margins::Narrow => 16.0,
+            Margins::Usual => 26.0,
+            Margins::Wide => 42.0,
+        }
+    }
+}
+
+/// Where lines end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Align {
+    /// All at the same place, as in most printed books.
+    #[default]
+    Even,
+    /// Where their words do, which leaves the space between words alone.
+    Ragged,
+}
+
+impl Align {
+    pub const ALL: [Align; 2] = [Align::Even, Align::Ragged];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -252,6 +345,9 @@ pub enum Choice {
     Face(Face),
     Kannada(Kannada),
     Size(Size),
+    Lines(Lines),
+    Margins(Margins),
+    Align(Align),
     Paper(Paper),
     Night(Night),
     NightFrom(u8),
@@ -268,6 +364,9 @@ pub struct Settings {
     pub face: Face,
     pub kannada: Kannada,
     pub size: Size,
+    pub lines: Lines,
+    pub margins: Margins,
+    pub align: Align,
     pub paper: Paper,
     pub night: Night,
     /// The hours when the evening begins and the night ends, from 0 to 23.
@@ -289,6 +388,9 @@ impl Default for Settings {
             face: Face::default(),
             kannada: Kannada::default(),
             size: Size::default(),
+            lines: Lines::default(),
+            margins: Margins::default(),
+            align: Align::default(),
             paper: Paper::default(),
             night: Night::default(),
             night_from: 20,
@@ -309,6 +411,9 @@ impl Settings {
             Choice::Face(face) => self.face = face,
             Choice::Kannada(kannada) => self.kannada = kannada,
             Choice::Size(size) => self.size = size,
+            Choice::Lines(lines) => self.lines = lines,
+            Choice::Margins(margins) => self.margins = margins,
+            Choice::Align(align) => self.align = align,
             Choice::Paper(paper) => self.paper = paper,
             Choice::Night(night) => self.night = night,
             Choice::NightFrom(hour) => self.night_from = hour,
@@ -318,6 +423,13 @@ impl Settings {
             Choice::Covers(covers) => self.covers = covers,
             Choice::Finished(finished) => self.finished = finished,
         }
+    }
+
+    /// Type size in Garamond, and the distance from one line to the next.
+    pub fn measures(&self, is_phone: bool) -> (f32, f32) {
+        let (size, leading) =
+            if is_phone { self.size.phone_measures() } else { self.size.measures() };
+        (size, (leading * self.lines.scale()).round())
     }
 
     /// Whether pages turn dark by themselves at `hour`.

@@ -10,7 +10,7 @@ use crate::app::{Action, App, Field, FieldId, Input, Key, Request, Screen};
 use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
 use crate::canvas::{Face, Kannada};
-use crate::settings::{Choice, Colour, Covers, Finished, Night, Pages, Paper, Settings, Size, Start};
+use crate::settings::{Align, Lines, Margins, Choice, Colour, Covers, Finished, Night, Pages, Paper, Settings, Size, Start};
 use crate::settings_screen::NightEnd;
 
 mod phone;
@@ -852,4 +852,30 @@ fn finished_books_show_their_spines() {
     draw(&mut app);
     app.close_reader();
     assert_eq!(app.lib.rows()[0].kind, ShelfKind::Now);
+}
+
+#[test]
+fn pages_can_be_set_in_every_way() {
+    let home = Home::new("ways");
+    let mut app = read(&home, &home.long_book());
+    key(&mut app, Key::Right);
+    for size in Size::ALL {
+        for (lines, (margins, align)) in
+            Lines::ALL.into_iter().zip(Margins::ALL.into_iter().zip([Align::Even, Align::Ragged, Align::Even]))
+        {
+            app.choose(Choice::Size(size));
+            app.choose(Choice::Lines(lines));
+            app.choose(Choice::Margins(margins));
+            app.choose(Choice::Align(align));
+            for (width, height) in [(1440, 900), (640, 480), (320, 480)] {
+                draw_at(&mut app, width, height);
+                assert!(app.reading_at().is_some());
+            }
+        }
+    }
+    app.finish();
+    drop(app);
+    let app = home.open();
+    let (lines, margins) = (app.settings.lines, app.settings.margins);
+    assert_eq!((app.settings.size, lines, margins), (Size::Huge, Lines::Open, Margins::Wide));
 }

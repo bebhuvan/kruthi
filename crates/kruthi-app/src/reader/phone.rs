@@ -1,21 +1,26 @@
 //! Reading on a phone: one page at a time, turned by a touch at its side or by pulling it.
 
-use kruthi_core::{DisplayItemDto, ReaderStyle, TextAlign, Viewport};
+use kruthi_core::{DisplayItemDto, Viewport};
 
-use super::{Leaf, Panel, Sheet};
+use super::controls::Track;
+use super::{entry_at, Leaf, Panel, Sheet};
 use crate::app::{Action, App, Screen, ScrollId};
-use crate::canvas::{families, is_kannada, Face, Rect, Type};
+use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::library::place_words;
-use crate::settings::{Choice, Paper, Settings, Size};
+use crate::settings::Paper;
 
-/// Space at both sides of a page.
+/// Space at both sides of everything but the words of the book.
 const SIDE: f32 = 26.0;
 const BODY: Type = Type::size(15.0);
-const SMALL: Type = Type::size(13.0);
+const SMALL: Type = Type::size(12.5);
 /// Height of the row of buttons above the page.
-const BUTTONS: f32 = 46.0;
+const BUTTONS: f32 = 48.0;
 /// Height of the panel for type and paper.
-const PANEL: f32 = 330.0;
+const PANEL: f32 = 368.0;
+/// How far the shadow of the panel reaches above it.
+const SHADOW: f32 = 16.0;
+/// How far down a finger pulls the panel to put it away.
+const PULLED: f32 = 70.0;
 /// Fingers are less exact than a mouse, and links and marks in books can be small.
 pub(super) const NEAR: [(f32, f32); 9] = [
     (0.0, 0.0),
@@ -29,22 +34,14 @@ pub(super) const NEAR: [(f32, f32); 9] = [
     (12.0, 12.0),
 ];
 
-/// Type size in Garamond, and the distance from one line to the next.
-pub(crate) fn measures(size: Size) -> (f32, f32) {
-    match size {
-        Size::Small => (19.0, 27.0),
-        Size::Medium => (21.0, 30.0),
-        Size::Large => (24.0, 34.0),
-    }
-}
-
 impl App {
-    pub(super) fn phone_sheet(&self) -> Sheet {
+    pub(crate) fn phone_sheet(&self) -> Sheet {
         let w = self.cv.width;
-        let (size, leading) = measures(self.settings.size);
-        let width = (w - 2.0 * SIDE).clamp(120.0, size * 25.5).floor();
+        let (size, leading) = self.settings.measures(true);
+        let margins = self.settings.margins;
+        let width = (w - 2.0 * margins.on_phone()).min(size * margins.longest_line()).max(120.0).floor();
         let top = self.page_top();
-        let foot = self.number_top() - 16.0;
+        let foot = self.number_top() - 22.0;
         let lines = ((foot - top) / leading).floor().max(4.0);
         let size = size * self.settings.face.scale();
         let viewport = Viewport {
@@ -57,22 +54,15 @@ impl App {
             base_font_size: size,
             ..Viewport::default()
         };
-        let style = ReaderStyle {
-            font_family: Some(families(self.settings.face, self.settings.kannada)),
-            line_height: Some(leading / size),
-            text_align: Some(TextAlign::Justify),
-            force_override: true,
-            ..ReaderStyle::default()
-        };
-        let Settings { size, face, kannada, .. } = self.settings;
-        let key = format!("phone/{width}/{lines}/{size:?}/{face:?}/{kannada:?}");
+        let style = self.page_style(size, leading, width);
+        let key = format!("phone/{}", self.page_key(width, lines));
         let x = [((w - width) * 0.5).round(); 2];
         Sheet { is_double: false, top: top - self.phone.raised, x, width, leading, viewport, style, key }
     }
 
     /// Top of the text, clear of the buttons, which come and go.
     pub(super) fn page_top(&self) -> f32 {
-        self.phone.insets.top + BUTTONS + 2.0
+        self.phone.insets.top + BUTTONS + 6.0
     }
 
     /// Top of the page number.
@@ -164,6 +154,56 @@ impl App {
         }
     }
 
+    /// The page at a part of the way through the book, once its pages have been counted.
+    fn page_at(part: f32, pages: &[u32]) -> Option<(u32, u32)> {
+        let last = pages.iter().sum::<u32>().checked_sub(1)?;
+        let mut page = (part * last as f32).round() as u32;
+        for (chapter, &count) in pages.iter().enumerate() {
+            if page < count {
+                return Some((chapter as u32, page));
+            }
+            page -= count;
+        }
+        None
+    }
+
+    /// A finger was lifted from the line at the foot. There is a way back from where it leads.
+    pub(crate) fn go_to_part(&mut self, part: f32) {
+        self.phone.seek = None;
+        let sheet = self.sheet();
+        let Some(pages) = self.book_pages(&sheet) else { return };
+        let Some((chapter, page)) = Self::page_at(part, &pages) else { return };
+        let leaf = Leaf::Page { chapter, page };
+        let Some(reader) = &mut self.reader else { return };
+        if reader.at != leaf {
+            reader.remember_place();
+            self.set_leaf(leaf, &sheet);
+        }
+    }
+
+    /// The panel follows a finger down.
+    pub(crate) fn pull_panel(&mut self, by: f32) {
+        self.phone.lowered = by.max(0.0);
+    }
+
+    pub(crate) fn let_go_of_panel(&mut self, speed: f32) {
+        if self.phone.lowered > PULLED || speed > 500.0 {
+            self.close_what_covers_the_page();
+        }
+    }
+
+    pub(crate) fn is_on_panel(&self, y: f32) -> bool {
+        let is_open = self.reader.as_ref().is_some_and(|r| r.panel == Some(Panel::Type));
+        is_open && y > self.cv.height - PANEL - self.phone.insets.bottom
+    }
+
+    /// The name of the chapter that has a page.
+    fn chapter_name(&self, chapter: u32) -> Option<&str> {
+        let contents = &self.reader.as_ref()?.contents;
+        let (_, entry) = &contents[entry_at(contents, chapter)?];
+        Some(entry.title.trim()).filter(|t| !t.is_empty())
+    }
+
     // ── Drawing ──────────────────────────────────────────────────────────────
 
     pub(crate) fn draw_phone_reading(&mut self) {
@@ -191,7 +231,7 @@ impl App {
         }
         let (w, h, shift) = (self.cv.width, self.cv.height, self.phone.shift.round());
         let covered = match panel {
-            Some(Panel::Type) => Some(h - PANEL - self.phone.insets.bottom),
+            Some(Panel::Type) => Some(h - PANEL - self.phone.insets.bottom - SHADOW),
             _ => covered,
         };
         // Only whole lines are shown above what covers the page, and none behind the buttons.
@@ -201,12 +241,10 @@ impl App {
             self.cv.push_clip(Rect::new(0.0, top, w, end - top));
         }
         self.draw_phone_leaf(at, shift, &sheet, pages.as_deref());
-        let line = self.number_top() - 6.0;
-        if covered.is_none() {
-            self.draw_read_line(line, &sheet);
-        }
         if covered.is_some() {
             self.cv.pop_clip();
+        } else {
+            self.draw_way_through(&sheet, pages.as_deref());
         }
         if shift != 0.0 {
             if let Some(leaf) = self.beside(shift, &sheet) {
@@ -278,81 +316,136 @@ impl App {
         let moved = Sheet { x: sheet.x.map(|x| x + shift), ..sheet.clone() };
         self.draw_leaf(leaf, 0, &moved, None);
         self.draw_stars((chapter, page), &moved);
-        let Some(pages) = pages else { return };
-        let before: u32 = pages.iter().take(chapter as usize).sum();
-        let Some(index) = self.current_index() else { return };
-        let title = self.lib.books[index].title.clone();
-        let words = place_words(before + page + 1, pages.iter().sum(), &title);
-        let left = w - SIDE - self.text_width(&words, SMALL);
-        let title = self.cv.setter.shorten(&title, SMALL, left - SIDE - 24.0);
-        self.cv.text_in(shift + SIDE, self.number_top(), 26.0, &title, SMALL, palette.quiet);
-        self.cv.text_in(shift + left, self.number_top(), 26.0, &words, SMALL, palette.quiet);
+        // While a finger is on the line, the words follow it and not the page.
+        if self.phone.seek.is_none() {
+            self.draw_foot((chapter, page), shift, pages);
+        }
     }
 
+    /// The chapter and the number of a page.
+    fn draw_foot(&mut self, (chapter, page): (u32, u32), shift: f32, pages: Option<&[u32]>) {
+        let quiet = self.palette().quiet;
+        let Some(index) = self.current_index() else { return };
+        let title = self.lib.books[index].title.clone();
+        let words = pages.map_or(String::new(), |pages| {
+            let before: u32 = pages.iter().take(chapter as usize).sum();
+            place_words(before + page + 1, pages.iter().sum(), &title)
+        });
+        let left = self.cv.width - SIDE - self.text_width(&words, SMALL);
+        let name = self.chapter_name(chapter).unwrap_or(&title).to_string();
+        let name = self.cv.setter.shorten(&name, SMALL, left - SIDE - 24.0);
+        self.cv.text_in(shift + SIDE, self.number_top(), 26.0, &name, SMALL, quiet);
+        self.cv.text_in(shift + left, self.number_top(), 26.0, &words, SMALL, quiet);
+    }
+
+    /// How far the book has been read. With the buttons it has a handle, which leads anywhere.
+    fn draw_way_through(&mut self, sheet: &Sheet, pages: Option<&[u32]>) {
+        let (left, right) = (SIDE, self.cv.width - SIDE);
+        let y = self.number_top() - 6.0;
+        let part = self.phone.seek.unwrap_or_else(|| self.part_read(sheet) as f32);
+        self.draw_line_to(left, right, y, part);
+        let (true, Some(pages)) = (self.phone.has_buttons, pages) else { return };
+        let x = left + (right - left) * part;
+        let page = self.palette().page;
+        if let Some(index) = self.current_index() {
+            let ink = self.line_colour(index);
+            let radius = if self.phone.seek.is_some() { 10.0 } else { 7.0 };
+            self.cv.disc((x, y), radius + 2.0, page);
+            self.cv.disc((x, y), radius, ink);
+        }
+        let area = Rect::new(left, y - 20.0, right - left, 52.0);
+        self.tracks.push((area, Track::Book));
+        if let Some(place) = self.phone.seek.and_then(|part| Self::page_at(part, pages)) {
+            self.draw_foot(place, 0.0, Some(pages));
+        }
+    }
+
+    /// The way out, the name of the book or the way back from a link, and the panels.
     fn draw_phone_buttons(&mut self) {
         let palette = self.palette();
         let w = self.cv.width;
         let top = self.phone.insets.top;
         let strip = Rect::new(0.0, 0.0, w, top + BUTTONS);
         self.cv.fill(strip, palette.page);
+        self.cv.rule(0.0, top + BUTTONS - 1.0, w, palette.line);
         self.zone(strip, Action::Nothing);
-        let can_go_back = self.reader.as_ref().is_some_and(|r| !r.history.is_empty());
-        let place = |x| (x, top + 1.0, 44.0);
-        let x = SIDE + self.button(place(SIDE), "Shelves", BODY, palette.ink, Action::Close) + 24.0;
-        if can_go_back {
-            self.button(place(x), "Back", BODY, palette.ink, Action::GoBack);
+        let y = top + BUTTONS * 0.5 - 1.0;
+        let left = self.draw_way_out(y, Action::Close);
+
+        let mut x = w - SIDE - 11.0;
+        let aa = Type::size(19.0);
+        let width = self.text_width("Aa", aa);
+        self.cv.text(x + 11.0 - width, y + 6.5, "Aa", aa, palette.ink);
+        self.zone(around(x, y), Action::Panel(Panel::Type));
+        x -= 48.0;
+        self.draw_note_sign(x, y);
+        self.zone(around(x, y), Action::ToggleNotes);
+        x -= 48.0;
+        for dy in [-5.5, 0.0, 5.5] {
+            self.cv.fill(Rect::new(x - 9.0, y + dy - 0.75, 2.0, 1.5), palette.ink);
+            self.cv.fill(Rect::new(x - 4.0, y + dy - 0.75, 13.0, 1.5), palette.ink);
         }
-        let mut x = w - SIDE;
-        for (words, panel) in [("Aa", Panel::Type), ("Contents", Panel::Contents)] {
-            x -= self.text_width(words, BODY);
-            self.button(place(x), words, BODY, palette.ink, Action::Panel(panel));
-            x -= 24.0;
+        self.zone(around(x, y), Action::Panel(Panel::Contents));
+
+        let room = x - 28.0 - left;
+        if self.reader.as_ref().is_some_and(|r| !r.history.is_empty()) {
+            let words = if room > 150.0 { "Back to your page" } else { "Back" };
+            let place = (left, y - 22.0, 44.0);
+            self.button(place, words, SMALL, palette.ink, Action::GoBack);
+        } else if let Some(index) = self.current_index() {
+            let title = self.cv.setter.shorten(self.lib.books[index].short_title(), SMALL, room);
+            self.cv.text_in(left, y - 22.0, 44.0, &title, SMALL, palette.quiet);
         }
-        let place = place(x - self.text_width("Notes", BODY));
-        // On a small phone it gives way to the way back.
-        if can_go_back && place.0 < SIDE + 130.0 {
-            return;
-        }
-        if self.settings.hides_notes {
-            self.button(place, "Notes", BODY, palette.ink, Action::ToggleNotes);
-        } else {
-            self.link(place, "Notes", BODY, palette.ink, Action::ToggleNotes);
+    }
+
+    /// An arrow at the left of the top. Returns where there is room beside it.
+    fn draw_way_out(&mut self, y: f32, action: Action) -> f32 {
+        let ink = self.palette().ink;
+        self.cv.sign((SIDE + 4.0, y), &[(4.0, -7.5), (-3.5, 0.0), (4.0, 7.5)], ink);
+        self.zone(around(SIDE + 4.0, y), action);
+        SIDE + 28.0
+    }
+
+    /// A slip of paper with writing, struck through while notes are hidden.
+    fn draw_note_sign(&mut self, x: f32, y: f32) {
+        let palette = self.palette();
+        let is_hidden = self.settings.hides_notes;
+        let ink = if is_hidden { palette.quiet } else { palette.ink };
+        let slip = [(8.0, 2.0), (8.0, -8.0), (-8.0, -8.0), (-8.0, 8.0), (2.0, 8.0), (8.0, 2.0), (2.0, 2.0), (2.0, 8.0)];
+        self.cv.sign((x, y), &slip, ink);
+        self.cv.fill(Rect::new(x - 4.5, y - 4.25, 9.0, 1.5), ink);
+        self.cv.fill(Rect::new(x - 4.5, y - 0.75, 5.0, 1.5), ink);
+        if is_hidden {
+            self.cv.sign((x, y), &[(-11.0, 9.0), (11.0, -9.0)], ink);
         }
     }
 
     fn draw_phone_type(&mut self) {
         let palette = self.palette();
         let (w, h, below) = (self.cv.width, self.cv.height, self.phone.insets.bottom);
-        let top = h - PANEL - below;
-        let area = Rect::new(0.0, top, w, h - top);
-        self.cv.fill(area, palette.page);
-        self.cv.rule(0.0, top, w, palette.line);
-        self.zone(area, Action::Nothing);
-        let (settings, current) = (self.settings, self.paper());
-        let ink = |is_on: bool| if is_on { palette.ink } else { palette.quiet };
-        for (i, face) in Face::ALL.into_iter().enumerate() {
-            let is_on = face == settings.face;
-            let t = Type::size(if face == Face::Garamond { 21.0 } else { 18.0 }).face(face);
-            let (y, choice) = (top + 12.0 + i as f32 * 46.0, Action::Choose(Choice::Face(face)));
-            let width = self.button((SIDE, y, 46.0), face.name(), t, ink(is_on), choice);
-            if is_on {
-                self.underline(SIDE, y, 46.0, width, t, palette.ink);
+        // It rises from the foot, and comes back up when a finger lets go of it.
+        if !self.phone.is_pulling() && self.phone.lowered > 0.0 {
+            self.phone.lowered *= (-self.seconds * 18.0).exp();
+            if self.phone.lowered < 0.5 {
+                self.phone.lowered = 0.0;
+            } else {
+                self.is_moving = true;
             }
         }
+        let top = h - PANEL - below + self.phone.lowered.round();
+        // Its foot is out of sight, with the corners there.
+        let area = Rect::new(-1.0, top, w + 2.0, PANEL + below + 40.0);
+        self.draw_raised(area, 20.0);
+        self.zone(area, Action::Nothing);
+        let handle: Ink = palette.quiet.faded(0.4);
+        self.cv.round_fill(Rect::new(w * 0.5 - 18.0, top + 9.0, 36.0, 4.0), 2.0, handle);
         let right = w - SIDE;
-        self.cv.rule(SIDE, top + 160.0, right - SIDE, palette.line);
-        self.cv.text_in(SIDE, top + 170.0, 44.0, "Size", BODY, palette.quiet);
-        self.draw_sizes(right, top + 170.0);
-        self.cv.rule(SIDE, top + 224.0, right - SIDE, palette.line);
-        self.cv.text_in(SIDE, top + 238.0, 24.0, "Background", BODY, palette.quiet);
-        let name = right - self.text_width(current.name(), BODY);
-        self.cv.text_in(name, top + 238.0, 24.0, current.name(), BODY, palette.ink);
-        self.draw_papers_in(SIDE - 8.0, right + 8.0, top + 270.0);
-        // Last, as its place reaches over the first name.
-        let x = right - self.text_width("Done", BODY);
-        self.button((x, top + 12.0, 44.0), "Done", BODY, palette.ink, Action::Panel(Panel::Type));
-        let x = right - self.text_width("Settings", BODY);
-        self.button((x, top + 58.0, 44.0), "Settings", BODY, palette.ink, Action::OpenSettings);
+        let y = self.draw_type_controls(SIDE, right, top + 30.0) + 12.0;
+        self.cv.rule(SIDE, y, right - SIDE, palette.line);
+        let words = "All settings";
+        self.cv.text_in(SIDE, y + 2.0, 48.0, words, BODY, palette.ink);
+        self.cv.sign((right - 5.0, y + 26.0), &[(-3.0, -5.5), (2.5, 0.0), (-3.0, 5.5)], palette.quiet);
+        self.zone(Rect::new(0.0, y + 1.0, w, 48.0), Action::OpenSettings);
     }
 
     fn draw_phone_contents(&mut self, pages: Option<&[u32]>) {
@@ -367,8 +460,7 @@ impl App {
         let total: f32 =
             contents.iter().map(|(_, e)| height(&e.title)).sum::<f32>() + insets.bottom + 24.0;
         let at = self.scrolled(ScrollId::Contents, list, false, total - list.h);
-        // The last entry that starts in or before the chapter on screen.
-        let current = contents.iter().rposition(|(_, e)| e.spine_index.is_some_and(|c| c <= here));
+        let current = entry_at(&contents, here);
         self.cv.push_clip(list);
         let mut y = list.y - at;
         for (i, (depth, entry)) in contents.iter().enumerate() {
@@ -399,8 +491,13 @@ impl App {
             self.cv.text_in(SIDE, list.y, 36.0, words, BODY, palette.quiet);
         }
         self.cv.pop_clip();
-        let right = w - SIDE - self.text_width("Done", BODY);
-        let done = Action::Panel(Panel::Contents);
-        self.button((right, insets.top + 4.0, 44.0), "Done", BODY, palette.ink, done);
+        let y = insets.top + BUTTONS * 0.5 - 1.0;
+        let left = self.draw_way_out(y, Action::Panel(Panel::Contents));
+        self.cv.text_in(left, y - 22.0, 44.0, "Contents", BODY, palette.ink);
     }
+}
+
+/// Where a finger hits a sign.
+fn around(x: f32, y: f32) -> Rect {
+    Rect::new(x - 23.0, y - 23.0, 46.0, 46.0)
 }

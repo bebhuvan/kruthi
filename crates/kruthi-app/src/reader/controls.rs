@@ -1,0 +1,188 @@
+//! The controls for how pages look. They are the same in the panel of a phone, in the one of
+//! a computer, and in the settings.
+
+use std::time::Instant;
+
+use crate::app::{Action, App};
+use crate::canvas::{Face, Rect, Type};
+use crate::settings::{Align, Choice, Lines, Margins, Paper, Size};
+
+const SMALL: Type = Type::size(12.0);
+/// Height of the cards for the typefaces.
+pub(crate) const CARDS: f32 = 76.0;
+/// Height of a row that a finger can hit.
+pub(crate) const ROW: f32 = 44.0;
+/// Width of one picture in a row of them.
+pub(crate) const PICTURE: f32 = 46.0;
+
+/// Something that a finger can be drawn along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Track {
+    /// Through the pages of the book.
+    Book,
+    Size,
+}
+
+impl App {
+    /// A card for each typeface, with letters set in it.
+    pub(crate) fn draw_faces(&mut self, left: f32, right: f32, top: f32) {
+        let palette = self.palette();
+        let gap = 10.0;
+        let count = Face::ALL.len() as f32;
+        let width = (right - left + gap) / count - gap;
+        for (i, face) in Face::ALL.into_iter().enumerate() {
+            let is_on = face == self.settings.face;
+            let card = Rect::new(left + i as f32 * (width + gap), top, width, CARDS);
+            let ink = if is_on { palette.ink } else { palette.quiet };
+            let edge = if is_on { palette.ink } else { palette.line };
+            self.cv.round_outline(card, 12.0, if is_on { 1.5 } else { 1.0 }, edge);
+            let t = Type::size(30.0 * face.scale()).face(face);
+            let x = card.x + (width - self.text_width("Aa", t)) * 0.5;
+            self.cv.text(x, top + 40.0, "Aa", t, palette.ink);
+            let name = self.cv.setter.shorten(face.short_name(), SMALL, width - 8.0);
+            let x = card.x + (width - self.text_width(&name, SMALL)) * 0.5;
+            self.cv.text(x, top + 61.0, &name, SMALL, ink);
+            self.zone(card, Action::Choose(Choice::Face(face)));
+        }
+    }
+
+    /// The sizes of type along a line, between a small letter and a large one.
+    pub(crate) fn draw_sizes(&mut self, left: f32, right: f32, top: f32) {
+        let palette = self.palette();
+        let middle = top + ROW * 0.5;
+        let current = self.settings.size;
+        let (small, large) = (Type::size(14.0), Type::size(23.0));
+        let from = left + 32.0;
+        let to = right - 36.0;
+        let at = Size::ALL.iter().position(|&s| s == current).unwrap_or(0);
+        let last = Size::ALL.len() - 1;
+        let step = (to - from) / last as f32;
+        self.cv.text(left, middle + 5.0, "A", small, palette.quiet);
+        let x = right - self.text_width("A", large);
+        self.cv.text(x, middle + 8.0, "A", large, palette.quiet);
+        // The letters lead one size down and up.
+        let smaller = Size::ALL[at.saturating_sub(1)];
+        let larger = Size::ALL[(at + 1).min(last)];
+        self.zone(Rect::new(left - 8.0, top, 40.0 - step * 0.5 + 8.0, ROW), choose(smaller));
+        self.zone(Rect::new(to + step * 0.5, top, right + 8.0 - to - step * 0.5, ROW), choose(larger));
+        self.cv.rule(from, middle - 0.5, to - from, palette.quiet.faded(0.5));
+        for (i, size) in Size::ALL.into_iter().enumerate() {
+            let x = from + i as f32 * step;
+            self.cv.disc((x, middle), 2.0, palette.quiet);
+            self.zone(Rect::new(x - step * 0.5, top, step, ROW), choose(size));
+        }
+        self.cv.disc((from + at as f32 * step, middle), 9.0, palette.ink);
+        self.tracks.push((Rect::new(from, top, to - from, ROW), Track::Size));
+    }
+
+    /// A dot of each paper, with a ring around the one that pages have now.
+    pub(crate) fn draw_papers_in(&mut self, left: f32, right: f32, top: f32) {
+        let palette = self.palette();
+        let current = self.paper();
+        let (radius, ring) = (14.0, 18.0);
+        // The rings, and not the space around them, end where everything else does.
+        let step = (right - left - 2.0 * ring) / (Paper::ALL.len() - 1) as f32;
+        for (i, paper) in Paper::ALL.into_iter().enumerate() {
+            let middle = (left + ring + i as f32 * step, top + ROW * 0.5);
+            self.cv.disc(middle, radius, paper.palette().page);
+            self.cv.ring(middle, radius, 1.0, palette.quiet.faded(0.4));
+            if paper == current {
+                self.cv.ring(middle, ring - 0.75, 1.5, palette.ink);
+            }
+            let area = Rect::new(middle.0 - step * 0.5, top, step, ROW);
+            self.zone(area, Action::Choose(Choice::Paper(paper)));
+        }
+    }
+
+    /// Three pictures of lines that stand closer together or further apart.
+    pub(crate) fn draw_lines(&mut self, left: f32, top: f32, each: f32) {
+        let current = self.settings.lines;
+        let choices = Lines::ALL.map(|l| (l == current, Choice::Lines(l)));
+        self.draw_pictures((left, top, each), &choices, |i| {
+            let gap = [3.5, 5.0, 7.0][i];
+            [-1.5, -0.5, 0.5, 1.5].map(|n: f32| (n * gap, -9.0, 18.0)).to_vec()
+        });
+    }
+
+    /// Three pictures of pages with less room at their sides, or more.
+    pub(crate) fn draw_margins(&mut self, left: f32, top: f32, each: f32) {
+        let current = self.settings.margins;
+        let choices = Margins::ALL.map(|m| (m == current, Choice::Margins(m)));
+        self.draw_pictures((left, top, each), &choices, |i| {
+            let half = [11.0, 8.0, 5.0][i];
+            [-1.5, -0.5, 0.5, 1.5].map(|n: f32| (n * 4.5, -half, 2.0 * half)).to_vec()
+        });
+    }
+
+    /// Lines that all end at the same place, or where their words do.
+    pub(crate) fn draw_aligns(&mut self, left: f32, top: f32, each: f32) {
+        let current = self.settings.align;
+        let choices = Align::ALL.map(|a| (a == current, Choice::Align(a)));
+        self.draw_pictures((left, top, each), &choices, |i| {
+            let widths = [[18.0; 4], [18.0, 12.0, 16.0, 10.0]][i];
+            let heights = [-6.75, -2.25, 2.25, 6.75];
+            heights.into_iter().zip(widths).map(|(y, width)| (y, -9.0, width)).collect()
+        });
+    }
+
+    /// Choices as small pictures of lines, each `(y, x, width)` around its middle, side by side
+    /// in one frame, `each` as wide.
+    fn draw_pictures(
+        &mut self,
+        (left, top, each): (f32, f32, f32),
+        choices: &[(bool, Choice)],
+        lines: impl Fn(usize) -> Vec<(f32, f32, f32)>,
+    ) {
+        let palette = self.palette();
+        let width = choices.len() as f32 * each;
+        self.cv.round_outline(Rect::new(left, top, width, ROW), 12.0, 1.0, palette.line);
+        for (i, &(is_on, choice)) in choices.iter().enumerate() {
+            let area = Rect::new(left + i as f32 * each, top, each, ROW);
+            let ink = if is_on { palette.ink } else { palette.quiet };
+            let middle = (area.x + each * 0.5, top + ROW * 0.5);
+            for (y, x, width) in lines(i) {
+                self.cv.fill(Rect::new(middle.0 + x, middle.1 + y - 0.75, width, 1.5), ink);
+            }
+            if is_on {
+                self.cv.round_outline(area, 12.0, 1.5, palette.ink);
+            }
+            self.zone(area, Action::Choose(choice));
+        }
+    }
+
+    /// Everything about type and page, from `top` down. Returns where it ends.
+    pub(super) fn draw_type_controls(&mut self, left: f32, right: f32, mut top: f32) -> f32 {
+        let quiet = self.palette().quiet;
+        self.draw_faces(left, right, top);
+        top += CARDS + 14.0;
+        self.draw_sizes(left, right, top);
+        top += ROW + 10.0;
+        self.draw_papers_in(left - 4.0, right + 4.0, top);
+        top += ROW + 18.0;
+        let each = PICTURE.min((right - left - 20.0) / 6.0).floor();
+        let width = 3.0 * each;
+        self.draw_lines(left, top, each);
+        self.draw_margins(right - width, top, each);
+        top += ROW + 4.0;
+        for (words, x) in [("Line spacing", left), ("Margins", right - width)] {
+            let x = x + (width - self.text_width(words, SMALL)) * 0.5;
+            self.cv.text_in(x, top, 20.0, words, SMALL, quiet);
+        }
+        top + 20.0
+    }
+
+    /// Choose the size nearest to a place along its track.
+    pub(crate) fn slide_size(&mut self, part: f32) {
+        let last = (Size::ALL.len() - 1) as f32;
+        let size = Size::ALL[(part * last).round() as usize];
+        if size != self.settings.size {
+            self.choose(Choice::Size(size));
+            // The pages are counted when the finger has come to rest, and not at every size.
+            self.resized_at = Instant::now();
+        }
+    }
+}
+
+fn choose(size: Size) -> Action {
+    Action::Choose(Choice::Size(size))
+}

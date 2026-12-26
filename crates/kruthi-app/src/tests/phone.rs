@@ -315,9 +315,91 @@ fn the_type_panel_cuts_no_line_in_half() {
             row.iter().all(|p| *p == row[0])
         };
         // From above the panel up to the last line that is still shown.
-        let panel = whole.height() as usize - 24 - 330;
+        let panel = whole.height() as usize - 24 - 368 - 16;
         let last = (100..panel - 2).rev().find(|&row| !is_blank(&covered, row));
         let last = last.expect("some of the page is still shown");
         assert!(is_blank(&whole, last + 1), "a line is cut at {last}");
+    }
+}
+
+/// Draw a finger along, and lift it after a rest.
+fn slide(app: &mut App, (x, y): (f32, f32), (to_x, to_y): (f32, f32)) {
+    draw(app);
+    app.touch(Touch::Down, x, y, 0.0);
+    for i in 1..=10 {
+        let part = i as f32 / 10.0;
+        app.touch(Touch::Move, x + (to_x - x) * part, y + (to_y - y) * part, part);
+    }
+}
+
+#[test]
+fn the_line_at_the_foot_leads_through_the_book_and_back() {
+    use crate::app::Action;
+    let home = Home::new("phone-seek");
+    let mut app = read(&home);
+    app.phone.has_buttons = true;
+    // Counting pages waits until the window has kept its size for a moment.
+    for _ in 0..100 {
+        draw(&mut app);
+        if !app.tracks.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.tick();
+    }
+    assert!(!app.tracks.is_empty(), "the pages were not counted");
+    let start = app.reading_at();
+    let line = app.tracks[0].0;
+    let y = line.y + 20.0;
+    slide(&mut app, (line.x, y), (line.x + line.w * 0.5, y));
+    // The page waits until the finger is lifted.
+    assert_eq!(app.reading_at(), start);
+    app.touch(Touch::Up, line.x + line.w * 0.5, y, 1.2);
+    draw(&mut app);
+    let middle = app.reading_at();
+    assert_ne!(middle, start);
+
+    let (x, y) = place_of(&app, |a| *a == Action::GoBack);
+    tap(&mut app, x, y);
+    assert_eq!(app.reading_at(), start);
+    // Touching the line leads there at once.
+    tap(&mut app, line.x + line.w * 0.5, line.y + 20.0);
+    assert_eq!(app.reading_at(), middle);
+}
+
+#[test]
+fn the_panel_is_worked_with_a_finger() {
+    use crate::app::Action;
+    use crate::reader::Panel;
+    let home = Home::new("phone-sheet");
+    let mut app = read(&home);
+    app.do_action(Action::Panel(Panel::Type), None);
+    draw(&mut app);
+    let line = app.tracks[0].0;
+    let y = line.y + line.h * 0.5;
+    slide(&mut app, (line.x + line.w * 0.43, y), (line.x + line.w, y));
+    app.touch(Touch::Up, line.x + line.w, y, 1.2);
+    assert_eq!(app.settings.size, Size::Huge);
+    assert!(app.has_panel());
+
+    // Pulled a little it comes back, and pulled further it goes.
+    let top = f32::from(HEIGHT) - 24.0 - 368.0 + 10.0;
+    for (by, stays) in [(30.0, true), (160.0, false)] {
+        slide(&mut app, (200.0, top), (200.0, top + by));
+        app.touch(Touch::Up, 200.0, top + by, 1.2);
+        draw(&mut app);
+        assert_eq!(app.has_panel(), stays);
+    }
+}
+
+#[test]
+fn lines_of_a_few_large_words_have_no_holes() {
+    use kruthi_core::TextAlign;
+    let home = Home::new("phone-holes");
+    let mut app = read(&home);
+    for (size, align) in [(Size::Medium, TextAlign::Justify), (Size::Huge, TextAlign::Left)] {
+        app.choose(Choice::Size(size));
+        draw(&mut app);
+        assert_eq!(app.phone_sheet().style.text_align, Some(align));
     }
 }

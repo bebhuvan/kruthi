@@ -3,15 +3,15 @@
 use super::{NightEnd, CREDITS, SAMPLE_KANNADA};
 use crate::app::{Action, App, Screen, ScrollId};
 use crate::canvas::{is_kannada, Face, Ink, Kannada, Rect, Type};
-use crate::reader::phone_measures;
-use crate::settings::{clock, Choice, Colour, Covers, Finished, Night, Paper, Size, Start};
+use crate::reader::{CONTROL_ROW, PICTURE};
+use crate::settings::{clock, Choice, Colour, Covers, Finished, Night, Paper, Start};
 
 const SIDE: f32 = 26.0;
 const SMALL: Type = Type::size(14.0);
 const BODY: Type = Type::size(16.0);
 /// Height of a line of choices.
 const ROW: f32 = 46.0;
-/// Height of the sample, below what belongs to the system.
+/// Least height of the sample, below what belongs to the system. Large type makes it taller.
 const SAMPLE: f32 = 234.0;
 /// What is between bars is marked.
 const WORDS: &str = "She wanted to swim far out, |where no woman had swum before.|";
@@ -22,7 +22,7 @@ type Offer = (&'static str, Type, bool, Choice);
 impl App {
     pub(crate) fn draw_phone_settings(&mut self) {
         let (w, h, insets) = (self.cv.width, self.cv.height, self.phone.insets);
-        let top = insets.top + SAMPLE;
+        let top = insets.top + self.settings_page.sample.max(SAMPLE);
         let area = Rect::new(0.0, top, w, h - top);
         let limit = self.settings_page.length - area.h;
         let at = self.scrolled(ScrollId::Settings, area, false, limit);
@@ -33,11 +33,13 @@ impl App {
         let length = end + at - top;
         self.is_moving |= (self.settings_page.length - length).abs() > 0.5;
         self.settings_page.length = length;
-        self.draw_phone_sample(top);
+        let sample = self.draw_phone_sample(top) - insets.top;
+        self.is_moving |= (self.settings_page.sample - sample).abs() > 0.5;
+        self.settings_page.sample = sample;
     }
 
-    /// A few words as they will look in a book.
-    fn draw_phone_sample(&mut self, bottom: f32) {
+    /// A few words as they will look in a book. Returns where they end.
+    fn draw_phone_sample(&mut self, bottom: f32) -> f32 {
         let w = self.cv.width;
         let paper = self.paper();
         let palette = paper.palette();
@@ -49,7 +51,7 @@ impl App {
         let words = if has_book { "Back to the book" } else { "Shelves" };
         self.button((SIDE, row, 44.0), words, BODY, palette.ink, Action::LeaveSettings);
 
-        let (points, leading) = phone_measures(self.settings.size);
+        let (points, leading) = self.settings.measures(true);
         let face = self.settings.face;
         let t = Type::size(points * face.scale()).face(face);
         let space = self.text_width("a b", t) - self.text_width("ab", t);
@@ -74,10 +76,18 @@ impl App {
             is_marked &= !word.ends_with('|');
         }
         let kannada = Type::size(points).face(face).kannada(self.settings.kannada);
-        let line = SAMPLE_KANNADA[0];
-        self.cv.text_in(SIDE, y + leading + 8.0, points * 1.9, line, kannada, palette.ink);
+        // As many words as there is room for, on one line.
+        let mut line = SAMPLE_KANNADA[0];
+        while self.text_width(line, kannada) > w - 2.0 * SIDE {
+            let Some((shorter, _)) = line.rsplit_once(' ') else { break };
+            line = shorter;
+        }
+        y += leading + 8.0;
+        self.cv.text_in(SIDE, y, points * 1.9, line, kannada, palette.ink);
+        y += points * 1.9 + 16.0;
         // The page below is always white.
         self.cv.rule(0.0, bottom - 1.0, w, Paper::White.palette().line);
+        y
     }
 
     /// Everything below the sample, from `y` down. Returns where it ends.
@@ -96,12 +106,21 @@ impl App {
         let kannada = Kannada::ALL
             .map(|k| ("ಕನ್ನಡ", Type::size(19.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
         y = self.phone_offer("Kannada", &kannada, y, 34.0);
-        let mut points = 12.0;
-        let sizes = Size::ALL.map(|s| {
-            points += 4.0;
-            (s.name(), Type::size(points), s == settings.size, Choice::Size(s))
-        });
-        y = self.phone_offer("Size", &sizes, y, 34.0);
+        let (quiet, right) = (palette.quiet, self.cv.width - SIDE);
+        self.cv.text_in(SIDE, y + 12.0, 22.0, "Size", SMALL, quiet);
+        self.draw_sizes(SIDE, right, y + 34.0);
+        y += 34.0 + CONTROL_ROW + 4.0;
+        for name in ["Line spacing", "Margins", "Line ends"] {
+            self.cv.text_in(SIDE, y + 8.0, CONTROL_ROW, name, SMALL, quiet);
+            let x = right - 3.0 * PICTURE;
+            match name {
+                "Line spacing" => self.draw_lines(x, y + 8.0, PICTURE),
+                "Margins" => self.draw_margins(x, y + 8.0, PICTURE),
+                _ => self.draw_aligns(right - 2.0 * PICTURE, y + 8.0, PICTURE),
+            }
+            y += CONTROL_ROW + 12.0;
+        }
+        y += 4.0;
         y = self.draw_phone_papers(y, room);
         let nights = Night::ALL.map(|n| (n.name(), BODY, n == settings.night, Choice::Night(n)));
         y = self.phone_offer("Night", &nights, y, 26.0);

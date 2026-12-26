@@ -4,7 +4,8 @@ mod phone;
 
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, EDGE, NAV};
 use crate::canvas::{is_kannada, Face, Ink, Kannada, Rect, Type};
-use crate::settings::{clock, Choice, Colour, Covers, Finished, Night, Pages, Palette, Paper, Settings, Size, Start};
+use crate::settings::{clock, Align, Choice, Colour, Covers, Finished, Night, Pages, Palette, Paper, Settings, Start};
+use crate::reader::{CONTROL_ROW, PICTURE};
 
 const SMALL: Type = Type::size(14.0);
 const BODY: Type = Type::size(15.0);
@@ -48,6 +49,8 @@ pub(crate) struct SettingsPage {
     pub before: Option<Settings>,
     /// How tall everything was when it was last drawn.
     length: f32,
+    /// How tall the sample on a phone has to be.
+    sample: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,12 +172,7 @@ impl App {
         let kannada = Kannada::ALL
             .map(|k| ("ಕನ್ನಡ", Type::size(19.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
         y = self.offer("Kannada", &kannada, y, room);
-        let mut points = 10.0;
-        let sizes = Size::ALL.map(|s| {
-            points += 3.5;
-            (s.name(), Type::size(points), s == settings.size, Choice::Size(s))
-        });
-        y = self.offer("Size", &sizes, y, room);
+        y = self.draw_page_settings(y, left);
         y = self.draw_papers(y + 12.0, room, palette) + 12.0;
         let nights = Night::ALL.map(|n| (n.name(), BODY, n == settings.night, Choice::Night(n)));
         y = self.offer("Night", &nights, y, room);
@@ -237,6 +235,25 @@ impl App {
             self.hover_button((left, y + 8.0, ROW), words, BODY, palette.ink, Action::ResetSettings);
         }
         y + 16.0 + ROW
+    }
+
+    /// Size, spacing and margins. Returns where they end.
+    fn draw_page_settings(&mut self, mut y: f32, left: f32) -> f32 {
+        let tall = CONTROL_ROW + 14.0;
+        let row = |y: f32| y + (CONTROL_ROW - ROW) * 0.5;
+        y += 10.0;
+        self.name_setting("Size", row(y));
+        self.draw_sizes(left, left + 380.0, y);
+        y += tall;
+        self.name_setting("Line spacing", row(y));
+        self.draw_lines(left, y, PICTURE);
+        y += tall;
+        self.name_setting("Margins", row(y));
+        self.draw_margins(left, y, PICTURE);
+        y += tall;
+        self.name_setting("Line ends", row(y));
+        self.draw_aligns(left, y, PICTURE);
+        y + tall
     }
 
     fn name_setting(&mut self, name: &str, y: f32) {
@@ -344,7 +361,7 @@ impl App {
         let palette = paper.palette();
         self.cv.push_clip(area);
         self.cv.fill(area, palette.page);
-        let (points, leading) = self.settings.size.measures();
+        let (points, leading) = self.settings.measures(false);
         let t = Type::size(points * self.settings.face.scale()).face(self.settings.face);
         let x = area.x + 58.0;
         let width = (area.w - 116.0).min(440.0);
@@ -377,7 +394,8 @@ impl App {
                 let start = if i == 0 { indent } else { 0.0 };
                 let words: f32 = line.iter().map(|w| w.1).sum();
                 let gaps = line.len().saturating_sub(1).max(1) as f32;
-                let gap = if i + 1 == count { space } else { (width - start - words) / gaps };
+                let is_ragged = i + 1 == count || self.settings.align == Align::Ragged;
+                let gap = if is_ragged { space } else { (width - start - words) / gaps };
                 let mut places = Vec::new();
                 let mut left = x + start;
                 for &(word, word_width, marked) in &line {

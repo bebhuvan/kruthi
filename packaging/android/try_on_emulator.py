@@ -156,7 +156,7 @@ def main():
     phone.picture("reading-with-buttons")
     phone.tap(-45, down(72))
     phone.picture("type-and-paper")
-    phone.tap(-45, -62)
+    phone.tap(-40, -196)
     phone.back()
     phone.picture("night")
 
@@ -169,7 +169,7 @@ def main():
 
     phone.tap(phone.width / 2, 450)
     phone.tap(-45, down(72))
-    phone.tap(-53, -274)
+    phone.tap(-60, -51)
     phone.picture("settings")
     phone.tap(176, 323)
     phone.swipe(200, 800, 200, 300)

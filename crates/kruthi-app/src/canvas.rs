@@ -9,7 +9,7 @@ use kruthi_core::{
     TextMeasurer,
 };
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, BezPath, Circle, Rect as KRect, Shape, Stroke};
+use vello_cpu::kurbo::{Affine, BezPath, Circle, Rect as KRect, RoundedRect, Shape, Stroke};
 use vello_cpu::peniko::{Blob, Extend, FontData, ImageQuality, ImageSampler};
 use vello_cpu::{Glyph, Image, ImageSource, Pixmap, RenderContext, Resources};
 
@@ -74,6 +74,15 @@ impl Face {
             Face::Garamond => "EB Garamond",
             Face::SourceSerif => "Source Serif",
             Face::Hanken => "Hanken Grotesk",
+        }
+    }
+
+    /// Its name where there is little room.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Face::Garamond => "Garamond",
+            Face::SourceSerif => "Source Serif",
+            Face::Hanken => "Hanken",
         }
     }
 
@@ -317,6 +326,13 @@ impl Setter {
     }
 }
 
+/// A shape with round corners, `inside` the edges of `r`.
+fn rounded(r: Rect, radius: f32, inside: f32) -> BezPath {
+    let (x, y) = (f64::from(r.x + inside), f64::from(r.y + inside));
+    let (right, foot) = (f64::from(r.x + r.w - inside), f64::from(r.y + r.h - inside));
+    RoundedRect::new(x, y, right, foot, f64::from(radius - inside)).to_path(0.05)
+}
+
 /// One frame being drawn.
 pub struct Canvas {
     ctx: RenderContext,
@@ -513,6 +529,30 @@ impl Canvas {
         self.ctx.set_paint(ink.color());
         self.ctx.fill_path(&circle.to_path(0.05));
         self.ctx.reset_transform();
+    }
+
+    /// A line around a shape with round corners, inside its edge.
+    pub fn round_outline(&mut self, r: Rect, radius: f32, width: f32, ink: Ink) {
+        self.stroke(&rounded(r, radius, width * 0.5), width, ink);
+    }
+
+    pub fn round_fill(&mut self, r: Rect, radius: f32, ink: Ink) {
+        self.ctx.set_transform(Affine::scale(f64::from(self.scale)));
+        self.ctx.set_paint(ink.color());
+        self.ctx.fill_path(&rounded(r, radius, 0.0));
+        self.ctx.reset_transform();
+    }
+
+    /// Lines from point to point, around a middle.
+    pub fn sign(&mut self, (x, y): (f32, f32), points: &[(f32, f32)], ink: Ink) {
+        let at = |p: &(f32, f32)| (f64::from(x + p.0), f64::from(y + p.1));
+        let mut path = BezPath::new();
+        let mut points = points.iter();
+        if let Some(first) = points.next() {
+            path.move_to(at(first));
+            points.for_each(|p| path.line_to(at(p)));
+            self.stroke(&path, 1.5, ink);
+        }
     }
 
     /// The signs for searching and adding, around a middle.
