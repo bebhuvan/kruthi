@@ -11,6 +11,7 @@ pub mod ir;
 pub mod limits;
 pub mod links;
 pub mod opf;
+pub mod pictures;
 pub mod protection;
 pub mod source;
 pub mod synth;
@@ -22,7 +23,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub use error::EpubError;
 pub use ir::{
@@ -58,6 +59,8 @@ pub struct EpubBook<R: Read + Seek> {
     warnings: Vec<String>,
     /// Lazily populated CSS stylesheet cache (`normalized archive path -> Arc<Stylesheet>`).
     css_cache: Mutex<CssCache>,
+    /// Sizes of the pictures in chapters that were loaded, or `None` for those without one.
+    picture_sizes: Mutex<HashMap<String, Option<(u32, u32)>>>,
 }
 
 /// Parsed stylesheets, or `None` for those that could not be read.
@@ -109,6 +112,7 @@ impl<R: Read + Seek> EpubBook<R> {
             toc,
             warnings: warnings.into_vec(),
             css_cache: Mutex::default(),
+            picture_sizes: Mutex::default(),
         })
     }
 
@@ -332,6 +336,7 @@ impl<R: Read + Seek> EpubBook<R> {
             |rel_href| self.load_cached_stylesheet(chapter_dir, rel_href),
         )?;
 
+        self.size_pictures(&mut doc.blocks);
         if doc.title.is_none() {
             doc.title = find_toc_title_for_spine(&self.toc, spine_index);
         }
@@ -343,6 +348,38 @@ impl<R: Read + Seek> EpubBook<R> {
         }
 
         Ok(doc)
+    }
+
+    /// Give every picture the shape it has, at the size that the book asks for, if any.
+    fn size_pictures(&self, blocks: &mut [Block]) {
+        for block in blocks {
+            if let BlockKind::Image { src, width, height, .. } = &mut block.kind {
+                self.size_picture(src, width, height);
+            }
+            for inline in &mut block.inlines {
+                if let Inline::Image { src, width, height, .. } = inline {
+                    self.size_picture(src, width, height);
+                }
+            }
+            self.size_pictures(&mut block.children);
+        }
+    }
+
+    fn size_picture(&self, src: &str, width: &mut Option<u32>, height: &mut Option<u32>) {
+        let mut sizes = self.picture_sizes.lock().unwrap_or_else(PoisonError::into_inner);
+        let size = match sizes.get(src) {
+            Some(size) => *size,
+            None => {
+                let head = self.container.read_head(src, pictures::HEAD_BYTES).unwrap_or_default();
+                let size = pictures::size(&head);
+                sizes.insert(src.to_string(), size);
+                size
+            }
+        };
+        if let Some(size) = size {
+            let (w, h) = pictures::shown(size, *width, *height);
+            (*width, *height) = (Some(w), Some(h));
+        }
     }
 
     fn load_cached_stylesheet(&self, chapter_dir: &str, rel_href: &str) -> Option<Arc<Stylesheet>> {

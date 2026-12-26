@@ -1993,3 +1993,44 @@ fn deeply_nested_groups_are_measured_once() {
     assert!(!layout_html(&body).pages.is_empty());
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
+
+/// Every page of a chapter with tables, whose words are all shown once and inside the page.
+fn check_table_pages(rows: &str) -> usize {
+    let html = format!("<html><body><p>Before.</p><table>{rows}</table><p>After.</p></body></html>");
+    let doc = kruthi_epub::html::html_to_chapter_document(0, "a.xhtml", &html, &ReaderStyle::default(), |_| None).unwrap();
+    let viewport = Viewport { width: 360.0, height: 640.0, ..Viewport::default() };
+    let layout = layout_chapter(&doc, &viewport, &ProportionalMeasurer);
+    let mut shown = Vec::new();
+    for page in &layout.pages {
+        for item in &page.items {
+            if let DisplayItem::TextRun { y, height, char_offset_start, char_offset_end, .. } = item {
+                assert!(y + height <= page.height - viewport.margin_bottom + 1.0, "below the page: {y}");
+                shown.extend(*char_offset_start..*char_offset_end);
+            }
+        }
+    }
+    let count = shown.len();
+    shown.sort_unstable();
+    shown.dedup();
+    assert_eq!(shown.len(), count, "shown twice");
+    let is_shown: BTreeSet<usize> = shown.into_iter().collect();
+    for (i, c) in doc.plain_text.chars().enumerate() {
+        assert!(c.is_whitespace() || is_shown.contains(&i), "{c} at {i} is not shown");
+    }
+    layout.pages.len()
+}
+
+#[test]
+fn tall_table_cells_go_on_over_several_pages() {
+    let long = |n: usize| "<p>Several words that fill a line or two of the page.</p>".repeat(n);
+    assert!(check_table_pages(&format!("<tr><td>{}</td></tr>", long(40))) >= 3);
+    assert!(check_table_pages(&format!("<tr><td>{}</td><td>{}</td></tr>", long(30), long(30))) >= 3);
+    let inner = format!("<table><tr><td>{}</td><td>b</td></tr></table>", long(30));
+    let mut nested = inner;
+    for _ in 0..12 {
+        nested = format!("<table><tr><td>{nested}</td><td>c</td></tr></table>");
+    }
+    check_table_pages(&format!("<tr><td>{nested}</td></tr>"));
+    // A small one stays as it is.
+    assert_eq!(check_table_pages("<tr><td>a</td><td>b</td></tr>"), 1);
+}

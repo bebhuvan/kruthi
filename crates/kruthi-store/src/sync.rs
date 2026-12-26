@@ -450,6 +450,15 @@ pub(crate) fn record_local_op_tx(
     created_at: i64,
 ) -> Result<SyncOp> {
     let op_id = Uuid::now_v7().to_string();
+    // Another window can have written since, with a clock that was ahead.
+    let last: Option<String> = tx
+        .prepare_cached("SELECT value FROM store_meta WHERE key = ?1")?
+        .query_row(params![META_LAST_HLC], |row| row.get(0))
+        .optional()?;
+    if let Some(last) = last {
+        // One that cannot be read is replaced below.
+        let _ = clock.observe(&last);
+    }
     let hlc_ts = clock.tick();
     let device_id = clock.device_id().to_string();
 

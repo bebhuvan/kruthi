@@ -30,10 +30,20 @@ struct Speaker {
 impl Voice {
     /// Speak on another thread, and tell `done` how it ended, unless it was stopped.
     pub fn say(&mut self, speech: Speech, done: impl FnOnce(u32, Spoken) + Send + 'static) {
-        self.hush();
+        let before = self.now.take();
+        if let Some((stop, _)) = &before {
+            stop.store(true, Ordering::Relaxed);
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let is_stopped = Arc::clone(&stop);
         let waiting = std::thread::spawn(move || {
+            // Silencing the one before would also silence this one.
+            if let Some((_, before)) = before {
+                let _ = before.join();
+            }
+            if is_stopped.load(Ordering::Relaxed) {
+                return;
+            }
             for speaker in speakers(&speech) {
                 let is_spoken = run(speaker, &speech.text, &is_stopped);
                 if is_stopped.load(Ordering::Relaxed) {
@@ -73,6 +83,8 @@ fn pace(speech: &Speech) -> f32 {
 /// Returns whether the program is there and could speak.
 fn run(speaker: Speaker, text: &str, stop: &AtomicBool) -> bool {
     let Speaker { mut command, reads_input } = speaker;
+    // Speech Dispatcher speaks for its program, and goes on without it.
+    let is_spoken_by_another = cfg!(target_os = "linux") && !reads_input;
     command.stdin(if reads_input { Stdio::piped() } else { Stdio::null() });
     command.stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -90,7 +102,7 @@ fn run(speaker: Speaker, text: &str, stop: &AtomicBool) -> bool {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
             Ok(None) if stop.load(Ordering::Relaxed) => {
-                end(&mut child);
+                end(&mut child, is_spoken_by_another);
                 return true;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(30)),
@@ -99,13 +111,13 @@ fn run(speaker: Speaker, text: &str, stop: &AtomicBool) -> bool {
     }
 }
 
-fn end(child: &mut Child) {
+fn end(child: &mut Child, is_spoken_by_another: bool) {
     let _ = child.kill();
     let _ = child.wait();
-    // Speech Dispatcher speaks for the program, and goes on without it.
-    #[cfg(target_os = "linux")]
-    if let Ok(mut cancel) = Command::new("spd-say").arg("-C").stderr(Stdio::null()).spawn() {
-        let _ = cancel.wait();
+    if is_spoken_by_another {
+        if let Ok(mut cancel) = Command::new("spd-say").arg("-C").stderr(Stdio::null()).spawn() {
+            let _ = cancel.wait();
+        }
     }
 }
 
@@ -166,7 +178,10 @@ fn speakers(speech: &Speech) -> Vec<Speaker> {
         $speaker.Speak([Console]::In.ReadToEnd())";
     // From -10 to 10, where 10 is three times as fast.
     let rate = (pace(speech).ln() / 3.0_f32.ln() * 10.0).round();
-    let mut command = Command::new("powershell.exe");
+    // By its full path, so that no other program of that name is started.
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let program = std::path::Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = Command::new(program);
     command.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
     command.env("KRUTHI_LANGUAGE", &speech.language).env("KRUTHI_RATE", rate.to_string());
     vec![Speaker { command, reads_input: true }]

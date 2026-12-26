@@ -109,6 +109,10 @@ pub fn decode(data: &[u8]) -> Option<DynamicImage> {
     limits.max_alloc = Some(MAX_PICTURE_BYTES);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    // The limit only counts what the decoder needs besides the picture itself.
+    if decoder.total_bytes() > MAX_PICTURE_BYTES {
+        return None;
+    }
     let turned = decoder.orientation().ok();
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     if let Some(turned) = turned {
@@ -142,9 +146,9 @@ pub fn ready(picture: &DynamicImage, width: u32, height: u32) -> Option<Pixmap> 
         picture.to_rgba8()
     } else {
         // Shrinking a very large picture in two steps is much faster and looks the same.
-        let near = (width.saturating_mul(3), height.saturating_mul(3));
-        let small = (picture.width() > near.0 && picture.height() > near.1)
-            .then(|| picture.thumbnail_exact(near.0, near.1));
+        // Either side counts, as a long strip is large too.
+        let near = (picture.width().min(width.saturating_mul(3)), picture.height().min(height.saturating_mul(3)));
+        let small = (near != (picture.width(), picture.height())).then(|| picture.thumbnail_exact(near.0, near.1));
         small.as_ref().unwrap_or(picture).resize_exact(width, height, FilterType::Lanczos3).to_rgba8()
     };
     let metadata = PixelMetadata {
@@ -152,6 +156,28 @@ pub fn ready(picture: &DynamicImage, width: u32, height: u32) -> Option<Pixmap> 
         alpha_type: ImageAlphaType::Alpha,
     };
     Some(Pixmap::from_parts(fitted.into_raw(), w, h, metadata))
+}
+
+/// The same without stretching it: if the room has another shape, some of it stays empty.
+fn ready_whole(picture: &DynamicImage, width: u32, height: u32) -> Option<Pixmap> {
+    let (pw, ph) = (picture.width() as f32, picture.height() as f32);
+    let scale = (width as f32 / pw.max(1.0)).min(height as f32 / ph.max(1.0));
+    let fit = |side: f32, most: u32| ((side * scale).round() as u32).clamp(1, most.max(1));
+    let (w, h) = (fit(pw, width), fit(ph, height));
+    // A pixel or two is only rounding.
+    if w.abs_diff(width) <= 2 && h.abs_diff(height) <= 2 {
+        return ready(picture, width, height);
+    }
+    let small = ready(picture, w, h)?;
+    let mut whole = Pixmap::new(u16::try_from(width).ok()?, u16::try_from(height).ok()?);
+    let (x, y) = ((width - w) as usize / 2, (height - h) as usize / 2);
+    let (w, width) = (w as usize, width as usize);
+    for (row, line) in small.data().chunks_exact(w).enumerate() {
+        let start = (y + row) * width + x;
+        whole.data_mut()[start..start + w].copy_from_slice(line);
+    }
+    whole.recompute_may_have_transparency();
+    Some(whole)
 }
 
 /// Which picture, at which size in pixels.
@@ -302,5 +328,6 @@ pub fn prepare(
         Some(address) => from_book(&key.file, address).ok()?,
         None => std::fs::read(&key.file).ok()?,
     };
-    ready(&decode(&data)?, key.width, key.height)
+    let picture = decode(&data)?;
+    if key.inside.is_some() { ready_whole(&picture, key.width, key.height) } else { ready(&picture, key.width, key.height) }
 }

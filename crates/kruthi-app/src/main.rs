@@ -23,15 +23,23 @@ fn main() -> ExitCode {
         }
     }
     let Some(root) = Folders::usual() else {
-        eprintln!("kruthi: there is no home folder to keep the library in. Set KRUTHI_HOME.");
+        tell("There is no home folder to keep the library in. Set KRUTHI_HOME.");
         return ExitCode::FAILURE;
     };
+    let place = root.display().to_string();
     let result = Folders::new(root)
         .map_err(Into::into)
         .and_then(|folders| kruthi_app::window::run(folders, files));
     if let Err(err) = result {
-        eprintln!("kruthi: {err}");
+        tell(&kruthi_app::window::why_not_started(err.as_ref(), &place));
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// Say why it does not start. Few people start it where they would see an error.
+fn tell(words: &str) {
+    eprintln!("kruthi: {words}");
+    let message = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Kruthi");
+    message.set_description(words).show();
 }

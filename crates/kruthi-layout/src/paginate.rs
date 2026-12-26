@@ -141,6 +141,7 @@ pub fn layout_chapter_with_config(
         bg: None,
         left_accent: None,
         depth: 0,
+        tables: 0,
     };
 
     let mut flow = Vec::with_capacity((doc.blocks.len() * 2).min(MAX_INITIAL_CAPACITY));
@@ -194,6 +195,9 @@ impl Stage1Arena {
     }
 }
 
+/// Tables inside each other beyond this have their cells one below the other.
+const MAX_TABLES_INSIDE: usize = 3;
+
 #[derive(Debug, Clone, Copy)]
 struct BoxContext {
     x: f32,
@@ -201,6 +205,8 @@ struct BoxContext {
     bg: Option<Color>,
     left_accent: Option<(f32, Color)>,
     depth: usize,
+    /// How many tables with cells side by side this is in.
+    tables: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -438,6 +444,7 @@ fn inset_context(ctx: BoxContext, block: &Block, font_px: f32, viewport: &Viewpo
         bg: block.style.background_color.or(ctx.bg),
         left_accent: ctx.left_accent,
         depth: ctx.depth,
+        tables: ctx.tables,
     }
 }
 
@@ -1170,6 +1177,112 @@ fn lower_table(
     }
 }
 
+/// What is in a table cell, as if it stood alone.
+#[allow(clippy::too_many_arguments)]
+fn lower_cell(
+    cell: &Block,
+    ctx: BoxContext,
+    viewport: &Viewport,
+    measurer: &dyn TextMeasurer,
+    kp_config: &KnuthPlassConfig,
+    scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
+    out: &mut Vec<FlowItem>,
+) {
+    if !cell.children.is_empty() {
+        lower_blocks(
+            &cell.children,
+            ctx,
+            viewport,
+            measurer,
+            kp_config,
+            scratch,
+            arena,
+            out,
+        );
+    } else if !cell.inlines.is_empty() {
+        let (line_start, line_len, item_start) = typeset_inlines(
+            &cell.inlines,
+            &cell.style,
+            ctx.x,
+            ctx.width,
+            0.0,
+            viewport,
+            measurer,
+            kp_config,
+            scratch,
+            arena,
+        );
+        if line_len > 0 {
+            out.push(FlowItem {
+                margin_top: 0.0,
+                margin_bottom: 0.0,
+                break_before: BreakBehavior::Auto,
+                break_after: BreakBehavior::Auto,
+                break_inside_avoid: false,
+                keep_with_next: false,
+                orphans: 1,
+                widows: 1,
+                char_offset_start: cell.char_offset,
+                char_offset_end: cell.char_offset + cell.char_len,
+                content: FlowContent::Lines {
+                    line_start,
+                    line_len,
+                    item_start,
+                    decoration: None,
+                    list_marker: None,
+                },
+            });
+        }
+    }
+}
+
+/// The cells of a row one below the other, which can go on over several pages.
+#[allow(clippy::too_many_arguments)]
+fn lower_cells_in_turn(
+    row: &Block,
+    inner: BoxContext,
+    viewport: &Viewport,
+    measurer: &dyn TextMeasurer,
+    kp_config: &KnuthPlassConfig,
+    scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
+    out: &mut Vec<FlowItem>,
+) {
+    let first = out.len();
+    for cell in &row.children {
+        let ctx = BoxContext {
+            bg: cell.style.background_color,
+            left_accent: None,
+            depth: inner.depth + 1,
+            ..inner
+        };
+        lower_cell(cell, ctx, viewport, measurer, kp_config, scratch, arena, out);
+    }
+    let end = row.char_offset + row.char_len;
+    if let Some(item) = out.get_mut(first) {
+        item.break_before = row.style.break_before;
+        out.push(FlowItem {
+            margin_top: 3.0,
+            margin_bottom: 3.0,
+            break_before: BreakBehavior::Auto,
+            break_after: row.style.break_after,
+            break_inside_avoid: false,
+            keep_with_next: false,
+            orphans: 1,
+            widows: 1,
+            char_offset_start: end,
+            char_offset_end: end,
+            content: FlowContent::Rule {
+                x: inner.x,
+                width: inner.width,
+                thickness: 1.0,
+                color: Some(Color::rgb(200, 200, 200)),
+            },
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_table_row(
     row: &Block,
@@ -1184,6 +1297,10 @@ fn lower_table_row(
 ) {
     if inner.depth >= MAX_BLOCK_DEPTH {
         return;
+    }
+    // Each try sets the text of the tables inside once more.
+    if inner.tables >= MAX_TABLES_INSIDE {
+        return lower_cells_in_turn(row, inner, viewport, measurer, kp_config, scratch, arena, out);
     }
     let col_w = (inner.width / num_cols as f32).max(1.0);
     let pad_x = 4.0_f32.min(col_w * 0.2);
@@ -1208,54 +1325,10 @@ fn lower_table_row(
             bg: cell.style.background_color,
             left_accent: None,
             depth: inner.depth + 1,
+            tables: inner.tables + 1,
         };
         let mut cell_flow = Vec::new();
-        if !cell.children.is_empty() {
-            lower_blocks(
-                &cell.children,
-                cell_ctx,
-                viewport,
-                measurer,
-                kp_config,
-                scratch,
-                arena,
-                &mut cell_flow,
-            );
-        } else if !cell.inlines.is_empty() {
-            let (line_start, line_len, item_start) = typeset_inlines(
-                &cell.inlines,
-                &cell.style,
-                cell_x,
-                cell_w,
-                0.0,
-                viewport,
-                measurer,
-                kp_config,
-                scratch,
-                arena,
-            );
-            if line_len > 0 {
-                cell_flow.push(FlowItem {
-                    margin_top: 0.0,
-                    margin_bottom: 0.0,
-                    break_before: BreakBehavior::Auto,
-                    break_after: BreakBehavior::Auto,
-                    break_inside_avoid: false,
-                    keep_with_next: false,
-                    orphans: 1,
-                    widows: 1,
-                    char_offset_start: cell.char_offset,
-                    char_offset_end: cell.char_offset + cell.char_len,
-                    content: FlowContent::Lines {
-                        line_start,
-                        line_len,
-                        item_start,
-                        decoration: None,
-                        list_marker: None,
-                    },
-                });
-            }
-        }
+        lower_cell(cell, cell_ctx, viewport, measurer, kp_config, scratch, arena, &mut cell_flow);
 
         // Render cell_flow vertically starting at y = pad_y.
         let mut cy = pad_y;
@@ -1272,6 +1345,9 @@ fn lower_table_row(
     }
 
     let row_height = (max_cell_h + 2.0 * pad_y).max(viewport.safe_base_font_size());
+    if row_height > viewport.content_height() {
+        return lower_cells_in_turn(row, inner, viewport, measurer, kp_config, scratch, arena, out);
+    }
     out.push(FlowItem {
         margin_top: 0.0,
         margin_bottom: 0.0,

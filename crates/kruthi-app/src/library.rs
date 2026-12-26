@@ -1,6 +1,7 @@
 //! The books on this computer and how they stand on their shelves.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use kruthi_core::{BookCard, BookRecord, KruthiEngine, KruthiError, ReadingProgress, Shelf};
@@ -70,6 +71,16 @@ impl Folders {
         self.books().join(format!("{}.epub", file_name(book_id)))
     }
 
+    /// The file of a book that was saved as `file`. The whole library can have been moved since.
+    fn find_book(&self, book_id: &str, file: Option<PathBuf>) -> PathBuf {
+        let Some(file) = file else { return self.book_file(book_id) };
+        if file.exists() {
+            return file;
+        }
+        let moved = file.file_name().map(|name| self.books().join(name)).filter(|f| f.exists());
+        moved.unwrap_or(file)
+    }
+
     /// The cover that came with the book.
     pub fn cover_file(&self, book_id: &str) -> PathBuf {
         self.covers().join(format!("{}.jpg", file_name(book_id)))
@@ -89,7 +100,11 @@ pub(crate) fn unfinished(path: &Path) -> PathBuf {
 /// Write a file so that nobody ever finds half of it, even after a crash.
 pub(crate) fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let part = unfinished(path);
-    std::fs::write(&part, data)?;
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(data)?;
+    // Or a power cut could leave the new name with nothing in it.
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(part, path)
 }
 
@@ -144,7 +159,7 @@ impl Book {
         Self {
             title: card.title.clone().unwrap_or(record.title),
             author: card.author.clone().unwrap_or(author),
-            file: record.file_path.map_or_else(|| folders.book_file(&record.id), PathBuf::from),
+            file: folders.find_book(&record.id, record.file_path.map(PathBuf::from)),
             cover,
             own_cover,
             chosen_cover,

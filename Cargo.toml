@@ -22,7 +22,8 @@ license = "MIT OR Apache-2.0"
 kruthi-epub = { path = "crates/kruthi-epub" }
 kruthi-layout = { path = "crates/kruthi-layout" }
 kruthi-store = { path = "crates/kruthi-store" }
-kruthi-ai = { path = "crates/kruthi-ai" }
+# Without its network part, as the app never uses the internet.
+kruthi-ai = { path = "crates/kruthi-ai", default-features = false }
 kruthi-core = { path = "crates/kruthi-core" }
 kruthi-app = { path = "crates/kruthi-app" }
 

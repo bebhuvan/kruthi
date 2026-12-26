@@ -182,6 +182,7 @@ where
         builder: &mut builder,
         scratch: &mut scratch,
         tracker,
+        link: None,
         first_heading_title: None,
     };
 
@@ -417,6 +418,8 @@ impl PlainTextBuilder {
 
 struct InlineState {
     at_block_start: bool,
+    /// A block began or ended inside a line, so that what follows is on another one.
+    pending_break: bool,
     pending_space: bool,
     white_space: WhiteSpace,
 }
@@ -425,8 +428,17 @@ impl InlineState {
     fn new(white_space: WhiteSpace) -> Self {
         Self {
             at_block_start: true,
+            pending_break: false,
             pending_space: false,
             white_space,
+        }
+    }
+
+    fn break_line(&mut self) {
+        if !self.at_block_start {
+            self.at_block_start = true;
+            self.pending_break = true;
+            self.pending_space = false;
         }
     }
 }
@@ -439,6 +451,8 @@ struct ExtractCtx<'a> {
     builder: &'a mut PlainTextBuilder,
     scratch: &'a mut Vec<usize>,
     tracker: &'a mut Tracker,
+    /// The link around the blocks that are being read, if any.
+    link: Option<Arc<str>>,
     first_heading_title: Option<String>,
 }
 
@@ -468,7 +482,7 @@ impl<'a> ExtractCtx<'a> {
                     if is_skipped_tag(el.tag()) || el.has_attr("hidden") {
                         continue;
                     }
-                    if is_block_tag(el.tag()) {
+                    if is_block_tag(el.tag()) || self.has_block_inside(child_id, depth) {
                         self.flush_anonymous_inlines(
                             &mut pending_inlines,
                             parent_block,
@@ -501,6 +515,18 @@ impl<'a> ExtractCtx<'a> {
         blocks
     }
 
+    /// Whether an element that is usually part of a line has whole blocks in it, such as a link
+    /// around a heading. Pictures can be part of a line.
+    fn has_block_inside(&self, node_id: NodeId, depth: usize) -> bool {
+        depth < MAX_DOM_DEPTH
+            && self.arena.nodes[node_id].children.iter().any(|&child| {
+                matches!(&self.arena.nodes[child].kind, NodeKind::Element(el)
+                    if !is_skipped_tag(el.tag())
+                        && !matches!(el.tag(), "img" | "svg")
+                        && (is_block_tag(el.tag()) || self.has_block_inside(child, depth + 1)))
+            })
+    }
+
     fn flush_anonymous_inlines(
         &mut self,
         pending: &mut Vec<NodeId>,
@@ -528,7 +554,7 @@ impl<'a> ExtractCtx<'a> {
                 nid,
                 parent_block,
                 parent_inline,
-                None,
+                self.link.clone().as_ref(),
                 &mut state,
                 &mut inlines,
                 depth + 1,
@@ -724,9 +750,24 @@ impl<'a> ExtractCtx<'a> {
                 let start_byte = self.builder.buf.len();
                 let mut item_blocks = Vec::new();
                 let mut item_num = start;
+                let mut others = Vec::new();
                 for &child_id in &self.arena.nodes[node_id].children {
+                    if matches!(self.arena.nodes[child_id].kind, NodeKind::Text(_)) {
+                        others.push(child_id);
+                    }
                     if let NodeKind::Element(ref child_el) = self.arena.nodes[child_id].kind {
-                        if child_el.tag() == "li" {
+                        let is_inline = !is_block_tag(child_el.tag()) && !self.has_block_inside(child_id, depth);
+                        if is_inline {
+                            others.push(child_id);
+                            continue;
+                        }
+                        self.flush_anonymous_inlines(&mut others, &style, &inline_style, &mut item_blocks, depth + 1);
+                        if child_el.tag() != "li" {
+                            // Not allowed there, but some books have it, such as a list in a list.
+                            if !child_el.has_attr("hidden") {
+                                self.extract_block_element(child_id, &style, &inline_style, &mut item_blocks, depth + 1);
+                            }
+                        } else {
                             let marker = if ordered {
                                 let m = format!("{item_num}.");
                                 item_num = item_num.saturating_add(1);
@@ -760,6 +801,7 @@ impl<'a> ExtractCtx<'a> {
                         }
                     }
                 }
+                self.flush_anonymous_inlines(&mut others, &style, &inline_style, &mut item_blocks, depth + 1);
                 if !item_blocks.is_empty() {
                     let first_char = item_blocks[0].char_offset;
                     let first_byte = item_blocks[0].byte_offset;
@@ -837,6 +879,14 @@ impl<'a> ExtractCtx<'a> {
             "table" => {
                 let start_char = self.builder.char_count;
                 let start_byte = self.builder.buf.len();
+                for &child_id in &self.arena.nodes[node_id].children {
+                    let child = &self.arena.nodes[child_id].kind;
+                    if matches!(child, NodeKind::Element(el) if el.tag() == "caption" && !el.has_attr("hidden")) {
+                        self.extract_block_element(child_id, &style, &inline_style, out_blocks, depth + 1);
+                    }
+                }
+                let start_char = self.builder.char_count.max(start_char);
+                let start_byte = self.builder.buf.len().max(start_byte);
                 let mut rows = Vec::new();
                 self.collect_table_rows(node_id, &style, &inline_style, false, &mut rows, depth + 1);
                 if !rows.is_empty() {
@@ -868,8 +918,14 @@ impl<'a> ExtractCtx<'a> {
             }
             _ => {
                 // Structural wrappers: div, section, article, main, header, footer, nav, etc.
+                let outer = self.link.clone();
+                if tag == "a" {
+                    let link = el.attr("href").map(|h| resolve_link_href(self.chapter_dir, h));
+                    self.link = link.and_then(|link| self.builder.keep_link(link)).or(self.link.take());
+                }
                 let mut children =
                     self.extract_container_children(node_id, &style, &inline_style, depth + 1);
+                self.link = outer;
                 let has_meaningful_box = elem_id.is_some()
                     || style.break_before != BreakBehavior::Auto
                     || style.break_after != BreakBehavior::Auto
@@ -1136,7 +1192,7 @@ impl<'a> ExtractCtx<'a> {
                 child_id,
                 &style,
                 inline_style,
-                None,
+                self.link.clone().as_ref(),
                 &mut state,
                 &mut inlines,
                 depth + 1,
@@ -1175,12 +1231,13 @@ impl<'a> ExtractCtx<'a> {
         match &self.arena.nodes[node_id].kind {
             NodeKind::Text(raw) => {
                 let (start, start_byte) = (self.builder.char_count, self.builder.buf.len());
+                let has_break = state.pending_break;
                 self.push_text_run(raw, parent_inline, current_link, state, out_inlines);
                 let end = self.builder.char_count;
                 // The space before a word can come from an earlier element, and be on an
                 // earlier page.
                 if end > start {
-                    let has_space = self.builder.buf[start_byte..].starts_with(' ');
+                    let has_space = has_break || self.builder.buf[start_byte..].starts_with(' ');
                     self.tracker.visit(node_id, start..end, has_space);
                 }
             }
@@ -1203,6 +1260,7 @@ impl<'a> ExtractCtx<'a> {
 
                 match el.tag() {
                     "br" => {
+                        state.pending_break = false;
                         state.pending_space = false;
                         state.at_block_start = true;
                         let (char_offset, byte_offset) = self.builder.push_str("\n");
@@ -1220,6 +1278,7 @@ impl<'a> ExtractCtx<'a> {
                             let alt = el.attr("alt").unwrap_or("").to_string();
                             let width = el.attr("width").and_then(|s| s.trim().parse().ok());
                             let height = el.attr("height").and_then(|s| s.trim().parse().ok());
+                            self.push_break(state, out_inlines);
                             let char_offset = self.builder.char_count;
                             let byte_offset = self.builder.buf.len();
                             self.tracker.visit(node_id, char_offset..char_offset, false);
@@ -1245,6 +1304,7 @@ impl<'a> ExtractCtx<'a> {
                                 let width = img_el.attr("width").and_then(|s| s.trim().parse().ok());
                                 let height =
                                     img_el.attr("height").and_then(|s| s.trim().parse().ok());
+                                self.push_break(state, out_inlines);
                                 let char_offset = self.builder.char_count;
                                 let byte_offset = self.builder.buf.len();
                                 self.tracker.visit(node_id, char_offset..char_offset, false);
@@ -1269,6 +1329,10 @@ impl<'a> ExtractCtx<'a> {
                             None
                         };
                         let link_ref = resolved_link.as_ref().or(current_link);
+                        let is_block = is_block_tag(el.tag()) || disp == Display::Block;
+                        if is_block {
+                            state.break_line();
+                        }
                         let prev_ws = state.white_space;
                         state.white_space = child_block.white_space;
                         for &c in &self.arena.nodes[node_id].children {
@@ -1283,6 +1347,9 @@ impl<'a> ExtractCtx<'a> {
                             );
                         }
                         state.white_space = prev_ws;
+                        if is_block {
+                            state.break_line();
+                        }
                     }
                 }
             }
@@ -1335,6 +1402,7 @@ impl<'a> ExtractCtx<'a> {
             return;
         }
 
+        self.push_break(state, out_inlines);
         let (char_offset, byte_offset) = self.builder.push_str(&normalized);
         out_inlines.push(Inline::Text {
             text: normalized,
@@ -1343,6 +1411,14 @@ impl<'a> ExtractCtx<'a> {
             char_offset,
             byte_offset,
         });
+    }
+
+    /// Begin the line that a block inside of this one asked for.
+    fn push_break(&mut self, state: &mut InlineState, out_inlines: &mut Vec<Inline>) {
+        if std::mem::take(&mut state.pending_break) {
+            let (char_offset, byte_offset) = self.builder.push_str("\n");
+            out_inlines.push(Inline::LineBreak { char_offset, byte_offset });
+        }
     }
 
     fn build_image_block(
@@ -1548,6 +1624,8 @@ pub(crate) fn is_block_tag(tag: &str) -> bool {
             | "img"
             | "svg"
             | "address"
+            | "caption"
+            | "center"
             | "details"
             | "summary"
     )

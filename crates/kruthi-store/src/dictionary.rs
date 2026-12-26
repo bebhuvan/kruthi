@@ -18,7 +18,8 @@ use crate::schema::to_search_form;
 /// The version of the file format that is understood.
 const FORMAT: u32 = 1;
 /// More than any real dictionary has, in bytes, when unpacked.
-const MAX_PART: u64 = 200 << 20;
+const MAX_PART: u64 = 100 << 20;
+const MAX_LINES: usize = 2_000_000;
 const MAX_ABOUT: u64 = 64 << 10;
 /// Words that are given for one that was looked up.
 const MOST_WORDS: usize = 3;
@@ -108,12 +109,36 @@ fn read_part(archive: &mut zip::ZipArchive<File>, name: &str, most: u64) -> Resu
 
 /// How words are compared: in small letters, and written in one way.
 fn key(word: &str) -> String {
+    // Joiners only change how letters are drawn, and are often left out.
+    let word = word.replace(['\u{200C}', '\u{200D}', '\u{AD}'], "");
     to_search_form(&word.replace(['’', 'ʼ'], "'").to_lowercase())
+}
+
+fn is_damaged(err: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(err.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
 }
 
 impl Dictionaries {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::with(Connection::open(path)?)
+    }
+
+    /// Open the file at `path` and add a dictionary to it. If the file is damaged it is made
+    /// anew, as all that was in it can be had again.
+    pub fn add_to(path: &Path, dictionary: &Path) -> Result<DictionaryInfo> {
+        let add = || Self::open(path)?.add(dictionary);
+        match add() {
+            Err(StoreError::Sqlite(err)) if is_damaged(&err) => {
+                for ending in ["", "-wal", "-shm"] {
+                    let mut file = path.as_os_str().to_owned();
+                    file.push(ending);
+                    let _ = std::fs::remove_file(file);
+                }
+                add()
+            }
+            result => result,
+        }
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -150,6 +175,10 @@ impl Dictionaries {
         }
         let words = read_part(&mut archive, "words.tsv", MAX_PART)?;
         let forms = read_part(&mut archive, "forms.tsv", MAX_PART)?;
+
+        if words.lines().count() > MAX_LINES || forms.lines().count() > MAX_LINES {
+            return Err(bad("it has too many words"));
+        }
 
         let tx = self.conn.transaction()?;
         for table in ["dictionaries", "meanings", "forms"] {
@@ -407,5 +436,23 @@ mod tests {
         let other = file("other.zip", &[("mimetype", "application/epub+zip")]);
         assert!(!is_dictionary(&other) && all.add(&other).is_err());
         std::fs::remove_file(other).unwrap();
+    }
+
+    #[test]
+    fn joiners_make_no_difference() {
+        let kn = with("kn", "ಹಾಲ್\u{200C}ಗಡಲು\t\tnoun\tthe sea of milk\n", "");
+        for word in ["ಹಾಲ್ಗಡಲು", "ಹಾಲ್\u{200C}ಗಡಲು"] {
+            assert_eq!(kn.look_up("kn", word).unwrap().len(), 1, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_made_anew() {
+        let about = r#"{"format":1,"language":"en","name":"N","credit":"C"}"#;
+        let good = file("good.zip", &[("dictionary.json", about), ("words.tsv", "a\t\t\tb\n"), ("forms.tsv", "")]);
+        let path = good.with_file_name("damaged.sqlite");
+        std::fs::write(&path, "This was a dictionary once, but not any more. ".repeat(200)).unwrap();
+        Dictionaries::add_to(&path, &good).unwrap();
+        assert_eq!(Dictionaries::open(&path).unwrap().look_up("en", "a").unwrap().len(), 1);
     }
 }

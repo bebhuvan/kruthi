@@ -411,10 +411,33 @@ impl App {
             self.engine.update_highlight_note(&id, &text).map(|_| ())
         };
         if let Err(err) = kept {
-            return self.not_kept(&err);
+            self.not_kept(&err);
+            // It stays beside the text, and is saved with the next page or when the book is closed.
+            self.unsaved_notes.insert(id.clone(), text.clone());
+        } else {
+            self.unsaved_notes.remove(&id);
         }
         let marks = self.marks().map(|m| m.all.iter_mut()).into_iter().flatten();
         marks.filter(|m| m.id == id).for_each(|m| m.note.clone_from(&text));
+    }
+
+    /// Try again with notes that could not be saved, such as when the disk was full.
+    pub(super) fn save_unsaved_notes(&mut self) {
+        for (id, text) in std::mem::take(&mut self.unsaved_notes) {
+            let kept = if text.is_empty() {
+                self.engine.delete_highlight_note(&id).map(|_| ())
+            } else {
+                self.engine.update_highlight_note(&id, &text).map(|_| ())
+            };
+            match kept {
+                // Its mark was removed meanwhile.
+                Ok(()) | Err(KruthiError::NotFound { .. }) => {}
+                Err(err) => {
+                    self.not_kept(&err);
+                    self.unsaved_notes.insert(id, text);
+                }
+            }
+        }
     }
 
     /// The words from one character of a chapter to before another.
@@ -846,7 +869,7 @@ impl App {
         let place = reader.marks.get(mark_id).map(|m| (m.chapter, m.start));
         self.settings.hides_notes = false;
         if let Some((chapter, start)) = place {
-            let was = self.reader.as_ref().map(|r| (r.at, r.place));
+            let was = self.reader.as_ref().map(|r| (r.at, r.spot()));
             let sheet = self.sheet();
             self.show_place(chapter, start, &sheet);
             if let (Some(reader), Some((at, was))) = (&mut self.reader, was) {

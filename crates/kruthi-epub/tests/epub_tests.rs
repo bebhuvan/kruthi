@@ -1605,3 +1605,23 @@ fn the_inner_one_of_nested_raised_and_lowered_letters_counts() {
     assert_eq!(raised, [true, false, false, true], "{text}");
     assert_eq!(lowered, [false, true, true, false], "{text}");
 }
+
+#[test]
+fn no_text_is_left_out_or_joined() {
+    let text = |body: &str| {
+        let page = chapter("", body);
+        let book = damaged_book(&[("OEBPS/c1.xhtml", Some(page.as_bytes()))]).unwrap();
+        chapter_text(&book, 0)
+    };
+    let table = text("<p>Before.</p><table><caption>The <i>caption</i></caption><tr><td>a</td><td>b</td></tr></table>");
+    assert!(table.starts_with("Before.\nThe caption\na\nb"), "{table}");
+    let list = text("<ul><li>one</li><ul><li>inside</li></ul>loose <b>words</b><p>a paragraph</p><li>two</li></ul>");
+    assert_eq!(list.trim(), "one\ninside\nloose words\na paragraph\ntwo");
+    assert_eq!(text("<h1><div>Chapter 1</div><div>The Title</div></h1>").trim(), "Chapter 1\nThe Title");
+    assert_eq!(text("<center><p>One.</p><p>Two.</p></center>").trim(), "One.\nTwo.");
+    assert_eq!(text("<a href='#x'><h2>Name</h2><p>More</p></a>after").trim(), "Name\nMore\nafter");
+    let spans = "<p><span style='display:block'>A line</span><span style='display:block'>Another</span> end</p>";
+    assert_eq!(text(spans).trim(), "A line\nAnother\nend");
+    // Nothing changes where there is nothing to repair.
+    assert_eq!(text("<p>One <b>bold</b> <a href='#x'>link</a>.<br/>New line</p>").trim(), "One bold link.\nNew line");
+}

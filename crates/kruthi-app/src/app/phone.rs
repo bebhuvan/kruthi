@@ -199,7 +199,9 @@ impl App {
         for c in text.chars() {
             let side = if units < caret { &mut before } else { &mut after };
             units += c.len_utf16();
-            if !c.is_control() {
+            if c.is_whitespace() {
+                side.push(' ');
+            } else if !c.is_control() {
                 side.push(c);
             }
         }

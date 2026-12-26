@@ -58,6 +58,8 @@ pub(super) enum Press {
     Zone(Zone, usize),
     Further { id: ScrollId, by: f32 },
     ShowButtons,
+    /// Turn the page, which a finger does without a button.
+    Turn(i32),
 }
 
 fn id_of(what: impl Hash) -> u64 {
@@ -177,6 +179,7 @@ impl App {
             }
             Some(Press::Further { id, by }) => self.scrolls.entry(id).or_default().target += by,
             Some(Press::ShowButtons) => self.phone.has_buttons = true,
+            Some(Press::Turn(by)) => self.turn(by),
             None => {}
         }
     }
@@ -307,25 +310,21 @@ impl App {
         let has_hidden = self.is_phone() && !self.phone.has_buttons;
         let area = self.page_area();
         let half = area.w * 0.5;
-        let mut add = |name: &str, action: Action, area: Rect| {
+        let mut add = |name: &str, press: Press, area: Rect| {
             let id = id_of(name);
             if nodes.iter().any(|n| n.name == name) {
                 return;
             }
             let (kind, value) = (Kind::Button, String::new());
             nodes.push(Node { id, kind, name: name.into(), value, area, is_on: None, is_news: false });
-            let press = match action {
-                Action::Nothing => Press::ShowButtons,
-                action => Press::Zone(Zone { area, action, cover: None, said: 0 }, 0),
-            };
             self.presses.insert(id, press);
         };
         // Below the text, where a finger finds them.
         let below = area.y + area.h;
-        add("Next page", Action::TurnOn, Rect::new(area.x + half, below, half, 40.0));
-        add("Previous page", Action::TurnBack, Rect::new(area.x, below, half, 40.0));
+        add("Next page", Press::Turn(1), Rect::new(area.x + half, below, half, 40.0));
+        add("Previous page", Press::Turn(-1), Rect::new(area.x, below, half, 40.0));
         if has_hidden {
-            add("Show the buttons", Action::Nothing, Rect::new(area.x, 0.0, area.w, area.y));
+            add("Show the buttons", Press::ShowButtons, Rect::new(area.x, 0.0, area.w, area.y));
         }
     }
 

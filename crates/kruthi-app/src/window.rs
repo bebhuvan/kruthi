@@ -75,6 +75,16 @@ struct Desk {
 }
 
 /// Open the window and run until it is closed.
+/// What to tell a person when [`run`] fails.
+pub fn why_not_started(err: &(dyn std::error::Error + 'static), place: &str) -> String {
+    use kruthi_core::KruthiError;
+    let is_newer = |e: &KruthiError| matches!(e, KruthiError::Store(words) if words.contains("unsupported schema version"));
+    if err.downcast_ref().is_some_and(is_newer) {
+        return format!("Your library in {place} was made by a newer Kruthi. Install the newest one to open it.");
+    }
+    format!("Kruthi could not start ({err}). Your library is in {place}. Nothing in it was changed.")
+}
+
 pub fn run(folders: Folders, files: Vec<PathBuf>) -> Result<(), Error> {
     let events = EventLoop::<Message>::with_user_event().build()?;
     let proxy = events.create_proxy();

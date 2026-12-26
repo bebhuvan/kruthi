@@ -203,9 +203,9 @@ pub(crate) enum FieldId {
 }
 
 impl FieldId {
-    /// The most that can be typed, in bytes.
+    /// The most that can be typed, in characters.
     fn limit(self) -> usize {
-        if self == FieldId::Note { 4000 } else { 500 }
+        if self == FieldId::Note { 10_000 } else { 500 }
     }
 }
 
@@ -238,7 +238,7 @@ impl Field {
         // Everything is one paragraph, so the ends of lines in pasted text become spaces.
         let plain = |c: char| if c.is_whitespace() { ' ' } else { c };
         let text: String = text.chars().map(plain).filter(|c| !c.is_control()).collect();
-        if self.text.len() + text.len() <= limit {
+        if self.text.chars().count() + text.chars().count() <= limit {
             self.text.insert_str(self.caret, &text);
             self.caret += text.len();
         }
@@ -350,6 +350,11 @@ pub struct App {
     pub(crate) dictionaries: Option<Dictionaries>,
     pub(crate) aloud: Option<Aloud>,
     pub(crate) last_speech: u32,
+    /// By the mark they stand on.
+    pub(crate) unsaved_notes: HashMap<String, String>,
+    /// When the clock was last looked at, and whether pages were dark then.
+    clock_at: Instant,
+    was_evening: bool,
     pub(crate) folders: Folders,
     pub(crate) settings: Settings,
     pub(crate) lib: Library,
@@ -429,6 +434,9 @@ impl App {
             dictionaries: None,
             aloud: None,
             last_speech: 0,
+            unsaved_notes: HashMap::new(),
+            clock_at: now,
+            was_evening: false,
             workers: Workers::start(&folders, wake),
             looks: Looks::load(&folders.looks()),
             turned: None,
@@ -601,7 +609,7 @@ impl App {
         // Look at the clock each time an hour begins.
         let to_hour = u64::from(60 - (self.minute)() % 60) * 60;
         let hour = (self.settings.night == Night::Evenings)
-            .then(|| self.last_frame + Duration::from_secs(to_hour));
+            .then(|| self.clock_at + Duration::from_secs(to_hour));
         settle.into_iter().chain(save).chain(hour).chain(self.phone.hold_at()).min()
     }
 
@@ -616,7 +624,10 @@ impl App {
             changed = true;
         }
         let now = Instant::now();
-        self.is_night_put_off &= self.is_evening();
+        self.clock_at = now;
+        let is_evening = self.is_evening();
+        changed |= std::mem::replace(&mut self.was_evening, is_evening) != is_evening;
+        self.is_night_put_off &= is_evening;
         self.ask_for_counts(now);
         let is_due = |r: &Reader| r.moved_at.is_some_and(|at| at + SAVE_AFTER <= now);
         if self.reader.as_ref().is_some_and(is_due) {
@@ -669,6 +680,7 @@ impl App {
                     self.import.known.push(arrival.id);
                     return;
                 }
+                self.save_place();
                 match self.engine.open_book(&arrival.file.to_string_lossy()) {
                     Ok(summary) => {
                         let id = summary.book_id;
@@ -684,6 +696,11 @@ impl App {
                             // A new edition of a book that is known by another name.
                             let from = self.folders.cover_file(&arrival.id);
                             let _ = std::fs::copy(from, self.folders.cover_file(&id));
+                        }
+                        if open.as_ref() == Some(&id) {
+                            // Another edition of the book that is being read.
+                            self.reload();
+                            self.open_reader(&id, false);
                         }
                         if known(&self.lib, &id) || self.import.new.contains(&id) {
                             if !self.import.new.contains(&id) && !self.import.known.contains(&id) {

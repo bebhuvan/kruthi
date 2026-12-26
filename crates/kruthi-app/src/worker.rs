@@ -1,5 +1,7 @@
 //! Slow work, away from the window: reading files, fitting pictures and counting pages.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -176,7 +178,7 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
             BookJob::Import(paths) => {
                 for path in epubs_in(&paths) {
                     if is_dictionary(&path) {
-                        let added = Dictionaries::open(folders.dictionaries()).and_then(|mut d| d.add(&path));
+                        let added = Dictionaries::add_to(&folders.dictionaries(), &path);
                         reply(Done::Dictionary(added.ok().map(|info| info.name)));
                         continue;
                     }
@@ -219,25 +221,49 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
 }
 
 fn import(engine: &mut KruthiEngine, folders: &Folders, path: &Path) -> Result<Arrival, Refusal> {
-    let summary = engine.open_book(&path.to_string_lossy()).map_err(|err| match err {
+    let refuse = |err| match err {
         KruthiError::DrmProtected => Refusal::CopyProtected,
         _ => Refusal::Unreadable,
-    })?;
-    let id = summary.book_id;
-    let opening = engine.opening_words(&id).ok().flatten();
-    let cover = engine.book_cover(&id).ok().flatten();
-    engine.close_book(&id);
+    };
+    let known_as = engine.open_book(&path.to_string_lossy()).map_err(refuse)?.book_id;
+    let opening = engine.opening_words(&known_as).ok().flatten();
+    let cover = engine.book_cover(&known_as).ok().flatten();
+    engine.close_book(&known_as);
+    // Named after what is in it, so that a new edition does not take the old one for itself.
+    let id = KruthiEngine::inspect_epub_file(&path.to_string_lossy()).map_err(refuse)?.book_id;
     // Kept with the library, so that the book stays when its download is cleared away.
     let file = folders.book_file(&id);
-    if !file.exists() {
+    if !is_same(path, &file).unwrap_or(false) {
         let unfinished = unfinished(&file);
         std::fs::copy(path, &unfinished).map_err(|_| Refusal::Unreadable)?;
+        let written = std::fs::OpenOptions::new().write(true).open(&unfinished).and_then(|f| f.sync_all());
+        written.map_err(|_| Refusal::Unreadable)?;
         std::fs::rename(&unfinished, &file).map_err(|_| Refusal::Unreadable)?;
     }
     if let Some(cover) = cover {
         let _ = covers::keep(&cover, &folders.cover_file(&id));
     }
     Ok(Arrival { id, file, opening })
+}
+
+/// Whether two files hold the same. The copy in the library can be damaged.
+fn is_same(a: &Path, b: &Path) -> std::io::Result<bool> {
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (BufReader::new(File::open(a)?), BufReader::new(File::open(b)?));
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let len = left.len().min(right.len());
+        if left[..len] != right[..len] {
+            return Ok(false);
+        }
+        if len == 0 {
+            return Ok(true);
+        }
+        a.consume(len);
+        b.consume(len);
+    }
 }
 
 fn count_words(engine: &mut KruthiEngine, file: &Path) -> Result<u32, KruthiError> {

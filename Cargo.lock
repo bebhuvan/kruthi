@@ -1415,6 +1415,7 @@ dependencies = [
  "kruthi-core",
  "kruthi-epub",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
  "softbuffer",

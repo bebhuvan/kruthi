@@ -15,6 +15,7 @@ use crate::settings::{Align, Lines, Margins, Choice, Colour, Covers, Finished, N
 use crate::reader::{Answer, Panel};
 use crate::settings_screen::NightEnd;
 
+mod audit;
 mod phone;
 
 /// A folder of its own for each test, removed at the end.

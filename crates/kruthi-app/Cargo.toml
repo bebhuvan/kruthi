@@ -33,4 +33,5 @@ winresource = { workspace = true }
 
 [dev-dependencies]
 kruthi-epub = { workspace = true }
+rusqlite.workspace = true
 zip.workspace = true

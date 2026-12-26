@@ -180,6 +180,15 @@ impl<R: Read + Seek> EpubContainer<R> {
         Ok(buf)
     }
 
+    /// Only the first bytes of an entry.
+    pub fn read_head(&self, path: &str, most: u64) -> Result<Vec<u8>, EpubError> {
+        let idx = self.resolve_entry_index(path)?;
+        let mut archive = self.archive.lock().map_err(|_| EpubError::LockPoisoned)?;
+        let mut buf = Vec::new();
+        archive.by_index(idx)?.take(most).read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+
     /// Read an entry as text in whatever encoding it uses, bounded by
     /// [`MAX_TEXT_BYTES`]. See [`decode_text`].
     pub fn read_text(&self, path: &str) -> Result<String, EpubError> {

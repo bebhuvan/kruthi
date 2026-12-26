@@ -85,6 +85,8 @@ pub struct CoreLocator {
     pub href: Option<String>,
 }
 
+const PICTURE: &str = "kruthi:picture:";
+
 impl CoreLocator {
     pub fn new(chapter_index: u32, char_offset: u32) -> Self {
         Self {
@@ -98,6 +100,17 @@ impl CoreLocator {
     pub fn with_cfi(mut self, cfi: impl Into<String>) -> Self {
         self.cfi = Some(cfi.into());
         self
+    }
+
+    /// At the picture with this number, from 0, among those with the same character offset.
+    /// It is kept as a CFI that older versions do not know, so that they use the offset.
+    pub fn at_picture(self, nth: u32) -> Self {
+        self.with_cfi(format!("{PICTURE}{nth}"))
+    }
+
+    /// See [`Self::at_picture`].
+    pub fn picture(&self) -> Option<u32> {
+        self.cfi.as_deref()?.strip_prefix(PICTURE)?.parse().ok()
     }
 
     pub fn with_href(mut self, href: impl Into<String>) -> Self {
