@@ -178,7 +178,7 @@ impl App {
 
     /// `size` is that of the type, and `width` that of the page.
     fn page_style(&self, size: f32, leading: f32, width: f32) -> ReaderStyle {
-        let align = match self.settings.align {
+        let align = match self.settings.align() {
             // With only a few words in a line, there would be holes between them.
             Align::Even if width >= size * FEW_WORDS => TextAlign::Justify,
             _ => TextAlign::Left,
@@ -194,7 +194,8 @@ impl App {
 
     /// Everything that where pages begin depends on.
     fn page_key(&self, width: f32, lines: f32) -> String {
-        let Settings { size, lines: spacing, align, face, kannada, .. } = self.settings;
+        let Settings { size, lines: spacing, face, kannada, .. } = self.settings;
+        let align = self.settings.align();
         format!("{width}/{lines}/{size:?}/{spacing:?}/{align:?}/{face:?}/{kannada:?}")
     }
 
@@ -506,6 +507,7 @@ impl App {
             reader.note = None;
             reader.marks.close();
         }
+        self.show_chosen_face();
     }
 
     // ── Input ────────────────────────────────────────────────────────────────
@@ -904,7 +906,7 @@ impl App {
         let (w, h) = (self.cv.width, self.cv.height);
         // Pressing anything else puts the panel away.
         self.zone(Rect::new(0.0, 58.0, w, h), Action::Panel(Panel::Type));
-        let area = Rect::new((w - EDGE - 340.0).max(8.0), 62.0, 340.0, 376.0);
+        let area = Rect::new((w - EDGE - 340.0).max(8.0), 62.0, 340.0, 462.0);
         self.draw_raised(area, 14.0);
         self.zone(area, Action::Nothing);
         let (x, right) = (area.x + 22.0, area.x + area.w - 22.0);

@@ -720,7 +720,11 @@ fn settings_are_chosen_put_back_and_kept() {
     ] {
         press(&mut app, &Action::Choose(choice));
     }
+    // The hours come into sight by themselves, though the window ends above them.
     press(&mut app, &Action::OpenHours(NightEnd::From));
+    while app.is_moving {
+        draw(&mut app);
+    }
     press(&mut app, &Action::Choose(Choice::NightFrom(22)));
     let chosen = app.settings;
     assert_eq!((chosen.kannada, chosen.pages, chosen.night_from), (Kannada::Benne, Pages::One, 22));
@@ -878,4 +882,28 @@ fn pages_can_be_set_in_every_way() {
     let app = home.open();
     let (lines, margins) = (app.settings.lines, app.settings.margins);
     assert_eq!((app.settings.size, lines, margins), (Size::Huge, Lines::Open, Margins::Wide));
+}
+
+#[test]
+fn every_typeface_sets_a_book_in_its_own_letters() {
+    let home = Home::new("faces");
+    let mut app = read(&home, &home.long_book());
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    for face in Face::ALL {
+        app.choose(Choice::Face(face));
+        let frame = draw(&mut app);
+        let bytes: Vec<u8> = frame.data().iter().map(|p| p.r).collect();
+        assert!(!seen.contains(&bytes), "{face:?} looks like another typeface");
+        seen.push(bytes);
+    }
+}
+
+#[test]
+fn a_wide_typeface_has_ragged_lines_until_even_ones_are_chosen() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.align(), Align::Even);
+    settings.choose(Choice::Face(Face::Dyslexic));
+    assert_eq!(settings.align(), Align::Ragged);
+    settings.choose(Choice::Align(Align::Even));
+    assert_eq!(settings.align(), Align::Even);
 }

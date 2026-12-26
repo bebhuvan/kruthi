@@ -32,8 +32,9 @@ const SAMPLE_KANNADA: [&str; 3] = [
     "ನುಡಿದಡೆ ಸ್ಫಟಿಕದ ಸಲಾಕೆಯಂತಿರಬೇಕು.",
 ];
 const CREDITS: [&str; 2] = [
-    "EB Garamond, Source Serif, Hanken Grotesk, Tiro Kannada, Benne and Anek Kannada, all free \
-     under the SIL Open Font License.",
+    "EB Garamond, Source Serif, Literata, Hanken Grotesk, Atkinson Hyperlegible Next, \
+     OpenDyslexic, Tiro Kannada, Benne and Anek Kannada, all free under the SIL Open Font \
+     License.",
     "Books without a cover get a plain one, drawn by Kruthi.",
 ];
 
@@ -45,8 +46,12 @@ pub(crate) struct SettingsPage {
     pub shows_credits: bool,
     /// The hour being chosen: when the night begins, or when it ends.
     pub hour: Option<NightEnd>,
+    /// Whether the hours were just opened, and have to be brought into sight.
+    pub is_hour_new: bool,
     /// The settings before all of them were put back.
     pub before: Option<Settings>,
+    /// How far down the window the open hours reach.
+    hours_end: f32,
     /// How tall everything was when it was last drawn.
     length: f32,
     /// How tall the sample on a phone has to be.
@@ -145,8 +150,12 @@ impl App {
         let end = self.draw_choices_of(116.0 - at, column, &palette) + at;
         self.cv.pop_clip();
         // How long the page is depends on what is open in it, so it is known afterwards.
-        self.is_moving |= (self.settings_page.length - end).abs() > 0.5;
+        let is_settled = (self.settings_page.length - end).abs() <= 0.5;
+        self.is_moving |= !is_settled;
         self.settings_page.length = end;
+        if is_settled {
+            self.show_hours(at, h);
+        }
         self.nav_within(column);
     }
 
@@ -328,6 +337,19 @@ impl App {
         y + size + 31.0
     }
 
+    /// Move the page as far as it takes to see the hours that were just opened, once it is known
+    /// how long the page is. `bottom` is where the window ends.
+    fn show_hours(&mut self, at: f32, bottom: f32) {
+        if !std::mem::take(&mut self.settings_page.is_hour_new) {
+            return;
+        }
+        let below = self.settings_page.hours_end + 24.0 - bottom;
+        if below > 0.0 {
+            self.scroll_to(ScrollId::Settings, at + below);
+            self.is_moving = true;
+        }
+    }
+
     /// From when until when it is night, and the hours of the day while one is chosen.
     fn draw_hours(&mut self, mut y: f32, left: f32, palette: &Palette) -> f32 {
         let (from, until) = (self.settings.night_from, self.settings.night_until);
@@ -352,7 +374,8 @@ impl App {
                 self.hover_button(place, &clock(hour), SMALL, palette.quiet, choice);
             }
         }
-        y + 4.0 * 36.0
+        self.settings_page.hours_end = y + 4.0 * 36.0;
+        self.settings_page.hours_end
     }
 
     /// A page as it will look, with a marked passage and a note.
@@ -394,7 +417,7 @@ impl App {
                 let start = if i == 0 { indent } else { 0.0 };
                 let words: f32 = line.iter().map(|w| w.1).sum();
                 let gaps = line.len().saturating_sub(1).max(1) as f32;
-                let is_ragged = i + 1 == count || self.settings.align == Align::Ragged;
+                let is_ragged = i + 1 == count || self.settings.align() == Align::Ragged;
                 let gap = if is_ragged { space } else { (width - start - words) / gaps };
                 let mut places = Vec::new();
                 let mut left = x + start;

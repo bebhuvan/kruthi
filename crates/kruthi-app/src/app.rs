@@ -289,6 +289,8 @@ pub(crate) enum ScrollId {
     Arrivals,
     Choices,
     Contents,
+    /// The typefaces in the panel of a phone.
+    Faces,
     Edit,
     /// The covers to choose from, on a phone.
     Covers,
@@ -1555,6 +1557,7 @@ impl App {
             Action::OpenHours(end) => {
                 let hour = &mut self.settings_page.hour;
                 *hour = (*hour != Some(end)).then_some(end);
+                self.settings_page.is_hour_new = self.settings_page.hour.is_some();
             }
             Action::ToggleCredits => {
                 self.settings_page.shows_credits = !self.settings_page.shows_credits;

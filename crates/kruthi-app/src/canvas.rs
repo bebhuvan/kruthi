@@ -63,17 +63,33 @@ pub enum Face {
     #[default]
     Garamond,
     SourceSerif,
+    /// Made for reading on screens.
+    Literata,
     Hanken,
+    /// Letters that are hard to mistake for each other, for weak eyesight.
+    Atkinson,
+    /// Heavy at the foot, which some people with dyslexia find easier.
+    Dyslexic,
 }
 
 impl Face {
-    pub const ALL: [Face; 3] = [Face::Garamond, Face::SourceSerif, Face::Hanken];
+    pub const ALL: [Face; 6] = [
+        Face::Garamond,
+        Face::SourceSerif,
+        Face::Literata,
+        Face::Hanken,
+        Face::Atkinson,
+        Face::Dyslexic,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Face::Garamond => "EB Garamond",
             Face::SourceSerif => "Source Serif",
+            Face::Literata => "Literata",
             Face::Hanken => "Hanken Grotesk",
+            Face::Atkinson => "Atkinson Hyperlegible",
+            Face::Dyslexic => "OpenDyslexic",
         }
     }
 
@@ -81,8 +97,9 @@ impl Face {
     pub fn short_name(self) -> &'static str {
         match self {
             Face::Garamond => "Garamond",
-            Face::SourceSerif => "Source Serif",
             Face::Hanken => "Hanken",
+            Face::Atkinson => "Atkinson",
+            _ => self.name(),
         }
     }
 
@@ -93,7 +110,12 @@ impl Face {
 
     /// Letters of Garamond are small for their size, so the others are set smaller.
     pub fn scale(self) -> f32 {
-        if self == Face::Garamond { 1.0 } else { 0.86 }
+        match self {
+            Face::Garamond => 1.0,
+            Face::SourceSerif | Face::Hanken | Face::Atkinson => 0.86,
+            Face::Literata => 0.82,
+            Face::Dyslexic => 0.74,
+        }
     }
 }
 
@@ -126,31 +148,43 @@ pub fn families(face: Face, kannada: Kannada) -> FontFamily {
 
 macro_rules! font {
     ($name:literal) => {
-        include_bytes!(concat!("../fonts/", $name, ".ttf"))
+        include_bytes!(concat!("../fonts/", $name))
     };
 }
 
 /// In the order in which they stand in for each other.
 const FONT_FILES: &[(&[u8], Face)] = &[
-    (font!("EBGaramond_400Regular"), Face::Garamond),
-    (font!("EBGaramond_400Regular_Italic"), Face::Garamond),
-    (font!("EBGaramond_700Bold"), Face::Garamond),
-    (font!("EBGaramond_700Bold_Italic"), Face::Garamond),
-    (font!("SourceSerif4_400Regular"), Face::SourceSerif),
-    (font!("SourceSerif4_400Regular_Italic"), Face::SourceSerif),
-    (font!("SourceSerif4_700Bold"), Face::SourceSerif),
-    (font!("SourceSerif4_700Bold_Italic"), Face::SourceSerif),
-    (font!("HankenGrotesk_400Regular"), Face::Hanken),
-    (font!("HankenGrotesk_400Regular_Italic"), Face::Hanken),
-    (font!("HankenGrotesk_700Bold"), Face::Hanken),
-    (font!("HankenGrotesk_700Bold_Italic"), Face::Hanken),
+    (font!("EBGaramond_400Regular.ttf"), Face::Garamond),
+    (font!("EBGaramond_400Regular_Italic.ttf"), Face::Garamond),
+    (font!("EBGaramond_700Bold.ttf"), Face::Garamond),
+    (font!("EBGaramond_700Bold_Italic.ttf"), Face::Garamond),
+    (font!("SourceSerif4_400Regular.ttf"), Face::SourceSerif),
+    (font!("SourceSerif4_400Regular_Italic.ttf"), Face::SourceSerif),
+    (font!("SourceSerif4_700Bold.ttf"), Face::SourceSerif),
+    (font!("SourceSerif4_700Bold_Italic.ttf"), Face::SourceSerif),
+    (font!("HankenGrotesk_400Regular.ttf"), Face::Hanken),
+    (font!("HankenGrotesk_400Regular_Italic.ttf"), Face::Hanken),
+    (font!("HankenGrotesk_700Bold.ttf"), Face::Hanken),
+    (font!("HankenGrotesk_700Bold_Italic.ttf"), Face::Hanken),
+    (font!("Literata_400Regular.ttf"), Face::Literata),
+    (font!("Literata_400Regular_Italic.ttf"), Face::Literata),
+    (font!("Literata_700Bold.ttf"), Face::Literata),
+    (font!("Literata_700Bold_Italic.ttf"), Face::Literata),
+    (font!("AtkinsonHyperlegibleNext_400Regular.ttf"), Face::Atkinson),
+    (font!("AtkinsonHyperlegibleNext_400Regular_Italic.ttf"), Face::Atkinson),
+    (font!("AtkinsonHyperlegibleNext_700Bold.ttf"), Face::Atkinson),
+    (font!("AtkinsonHyperlegibleNext_700Bold_Italic.ttf"), Face::Atkinson),
+    (font!("OpenDyslexic_400Regular.otf"), Face::Dyslexic),
+    (font!("OpenDyslexic_400Regular_Italic.otf"), Face::Dyslexic),
+    (font!("OpenDyslexic_700Bold.otf"), Face::Dyslexic),
+    (font!("OpenDyslexic_700Bold_Italic.otf"), Face::Dyslexic),
 ];
 
 const KANNADA_FILES: &[(&[u8], Kannada)] = &[
-    (font!("TiroKannada_400Regular"), Kannada::Tiro),
-    (font!("TiroKannada_400Regular_Italic"), Kannada::Tiro),
-    (font!("Benne_400Regular"), Kannada::Benne),
-    (font!("AnekKannada_300Light"), Kannada::Anek),
+    (font!("TiroKannada_400Regular.ttf"), Kannada::Tiro),
+    (font!("TiroKannada_400Regular_Italic.ttf"), Kannada::Tiro),
+    (font!("Benne_400Regular.ttf"), Kannada::Benne),
+    (font!("AnekKannada_300Light.ttf"), Kannada::Anek),
 ];
 
 /// The fonts that come with the app, for the engine or for the app's own text.

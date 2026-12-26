@@ -3,13 +3,16 @@
 
 use std::time::Instant;
 
-use crate::app::{Action, App};
+use crate::app::{Action, App, ScrollId};
 use crate::canvas::{Face, Rect, Type};
 use crate::settings::{Align, Choice, Lines, Margins, Paper, Size};
 
 const SMALL: Type = Type::size(12.0);
 /// Height of the cards for the typefaces.
-pub(crate) const CARDS: f32 = 76.0;
+const CARDS: f32 = 76.0;
+/// Width of a card on a phone. Part of the fourth can be seen, which tells that there are more.
+const CARD: f32 = 96.0;
+const GAP: f32 = 10.0;
 /// Height of a row that a finger can hit.
 pub(crate) const ROW: f32 = 44.0;
 /// Width of one picture in a row of them.
@@ -24,26 +27,52 @@ pub(crate) enum Track {
 }
 
 impl App {
-    /// A card for each typeface, with letters set in it.
-    pub(crate) fn draw_faces(&mut self, left: f32, right: f32, top: f32) {
-        let palette = self.palette();
-        let gap = 10.0;
-        let count = Face::ALL.len() as f32;
-        let width = (right - left + gap) / count - gap;
-        for (i, face) in Face::ALL.into_iter().enumerate() {
-            let is_on = face == self.settings.face;
-            let card = Rect::new(left + i as f32 * (width + gap), top, width, CARDS);
-            let ink = if is_on { palette.ink } else { palette.quiet };
-            let edge = if is_on { palette.ink } else { palette.line };
-            self.cv.round_outline(card, 12.0, if is_on { 1.5 } else { 1.0 }, edge);
-            let t = Type::size(30.0 * face.scale()).face(face);
-            let x = card.x + (width - self.text_width("Aa", t)) * 0.5;
-            self.cv.text(x, top + 40.0, "Aa", t, palette.ink);
-            let name = self.cv.setter.shorten(face.short_name(), SMALL, width - 8.0);
-            let x = card.x + (width - self.text_width(&name, SMALL)) * 0.5;
-            self.cv.text(x, top + 61.0, &name, SMALL, ink);
-            self.zone(card, Action::Choose(Choice::Face(face)));
+    /// A card for each typeface, with letters set in it. On a phone they are in one row that
+    /// moves, and elsewhere in rows of three. Returns where they end.
+    fn draw_faces(&mut self, left: f32, right: f32, top: f32) -> f32 {
+        if !self.is_phone() {
+            let width = (right - left - 2.0 * GAP) / 3.0;
+            for (i, face) in Face::ALL.into_iter().enumerate() {
+                let (row, column) = ((i / 3) as f32, (i % 3) as f32);
+                let (x, y) = (left + column * (width + GAP), top + row * (CARDS + GAP));
+                self.draw_face(face, Rect::new(x, y, width, CARDS));
+            }
+            return top + 2.0 * CARDS + GAP;
         }
+        let whole = self.cv.width;
+        let area = Rect::new(0.0, top - 1.0, whole, CARDS + 2.0);
+        let count = Face::ALL.len() as f32;
+        let limit = left + count * (CARD + GAP) - GAP + left - whole;
+        let at = self.scrolled(ScrollId::Faces, area, true, limit);
+        self.cv.push_clip(area);
+        for (i, face) in Face::ALL.into_iter().enumerate() {
+            let x = left + i as f32 * (CARD + GAP) - at;
+            self.draw_face(face, Rect::new(x, top, CARD, CARDS));
+        }
+        self.cv.pop_clip();
+        top + CARDS
+    }
+
+    /// Begin the row of typefaces where the chosen one can be seen.
+    pub(super) fn show_chosen_face(&mut self) {
+        let nth = Face::ALL.iter().position(|&f| f == self.settings.face).unwrap_or(0);
+        let before = (nth as f32 - 1.0).max(0.0) * (CARD + GAP);
+        self.scroll_from(ScrollId::Faces, before);
+    }
+
+    fn draw_face(&mut self, face: Face, card: Rect) {
+        let palette = self.palette();
+        let is_on = face == self.settings.face;
+        let ink = if is_on { palette.ink } else { palette.quiet };
+        let edge = if is_on { palette.ink } else { palette.line };
+        self.cv.round_outline(card, 12.0, if is_on { 1.5 } else { 1.0 }, edge);
+        let t = Type::size(30.0 * face.scale()).face(face);
+        let x = card.x + (card.w - self.text_width("Aa", t)) * 0.5;
+        self.cv.text(x, card.y + 40.0, "Aa", t, palette.ink);
+        let name = self.cv.setter.shorten(face.short_name(), SMALL, card.w - 8.0);
+        let x = card.x + (card.w - self.text_width(&name, SMALL)) * 0.5;
+        self.cv.text(x, card.y + 61.0, &name, SMALL, ink);
+        self.zone(card, Action::Choose(Choice::Face(face)));
     }
 
     /// The sizes of type along a line, between a small letter and a large one.
@@ -116,7 +145,7 @@ impl App {
 
     /// Lines that all end at the same place, or where their words do.
     pub(crate) fn draw_aligns(&mut self, left: f32, top: f32, each: f32) {
-        let current = self.settings.align;
+        let current = self.settings.align();
         let choices = Align::ALL.map(|a| (a == current, Choice::Align(a)));
         self.draw_pictures((left, top, each), &choices, |i| {
             let widths = [[18.0; 4], [18.0, 12.0, 16.0, 10.0]][i];
@@ -153,8 +182,7 @@ impl App {
     /// Everything about type and page, from `top` down. Returns where it ends.
     pub(super) fn draw_type_controls(&mut self, left: f32, right: f32, mut top: f32) -> f32 {
         let quiet = self.palette().quiet;
-        self.draw_faces(left, right, top);
-        top += CARDS + 14.0;
+        top = self.draw_faces(left, right, top) + 14.0;
         self.draw_sizes(left, right, top);
         top += ROW + 10.0;
         self.draw_papers_in(left - 4.0, right + 4.0, top);

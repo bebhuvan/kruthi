@@ -366,7 +366,8 @@ pub struct Settings {
     pub size: Size,
     pub lines: Lines,
     pub margins: Margins,
-    pub align: Align,
+    /// Only once it was chosen, as what suits a page depends on its typeface.
+    pub align: Option<Align>,
     pub paper: Paper,
     pub night: Night,
     /// The hours when the evening begins and the night ends, from 0 to 23.
@@ -390,7 +391,7 @@ impl Default for Settings {
             size: Size::default(),
             lines: Lines::default(),
             margins: Margins::default(),
-            align: Align::default(),
+            align: None,
             paper: Paper::default(),
             night: Night::default(),
             night_from: 20,
@@ -413,7 +414,7 @@ impl Settings {
             Choice::Size(size) => self.size = size,
             Choice::Lines(lines) => self.lines = lines,
             Choice::Margins(margins) => self.margins = margins,
-            Choice::Align(align) => self.align = align,
+            Choice::Align(align) => self.align = Some(align),
             Choice::Paper(paper) => self.paper = paper,
             Choice::Night(night) => self.night = night,
             Choice::NightFrom(hour) => self.night_from = hour,
@@ -441,6 +442,13 @@ impl Settings {
             hour >= from || hour < until
         };
         self.night == Night::Evenings && is_between
+    }
+
+    /// Whether the lines of a page end evenly. OpenDyslexic is so wide that even lines have large
+    /// gaps between their words, which makes them harder to read for those who need it.
+    pub fn align(&self) -> Align {
+        let of_face = if self.face == Face::Dyslexic { Align::Ragged } else { Align::Even };
+        self.align.unwrap_or(of_face)
     }
 
     /// The saved settings, or the usual ones if there are none that can be read.

@@ -31,8 +31,12 @@ impl App {
         self.cv.pop_clip();
         // How long the page is depends on what is open in it, so it is known afterwards.
         let length = end + at - top;
-        self.is_moving |= (self.settings_page.length - length).abs() > 0.5;
+        let is_settled = (self.settings_page.length - length).abs() <= 0.5;
+        self.is_moving |= !is_settled;
         self.settings_page.length = length;
+        if is_settled {
+            self.show_hours(at, h - insets.bottom);
+        }
         let sample = self.draw_phone_sample(top) - insets.top;
         self.is_moving |= (self.settings_page.sample - sample).abs() > 0.5;
         self.settings_page.sample = sample;
@@ -265,7 +269,8 @@ impl App {
                 self.button(place, &clock(hour), BODY, quiet, choice);
             }
         }
-        y + 6.0 * 44.0
+        self.settings_page.hours_end = y + 6.0 * 44.0;
+        self.settings_page.hours_end
     }
 
     /// Whether the top of the screen has the paper of the pages.
