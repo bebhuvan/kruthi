@@ -222,8 +222,8 @@ impl App {
             // Another page size or type: stay with the same words.
             reader.key.clone_from(&sheet.key);
             if reader.at != Leaf::Cover {
-                let spot = reader.spot();
-                self.show_spot(spot, &sheet);
+                let place = reader.place;
+                self.show_place(place, &sheet);
             }
         }
         let Some(reader) = &self.reader else { return };
@@ -354,7 +354,7 @@ impl App {
         let y = self.number_top() - 6.0;
         let part = self.phone.seek.unwrap_or_else(|| self.part_read(sheet) as f32);
         self.draw_line_to(left, right, y, part);
-        // While the book is read aloud, the buttons for that are in the same place.
+        // While the book is read aloud, the words that stop it are in the same place.
         let has_handle = self.phone.has_buttons && self.aloud.is_none();
         let (true, Some(pages)) = (has_handle, pages) else { return };
         let x = left + (right - left) * part;
@@ -482,7 +482,7 @@ impl App {
         let palette = self.palette();
         let (w, h, insets) = (self.cv.width, self.cv.height, self.phone.insets);
         let Some(reader) = &self.reader else { return };
-        let (contents, here) = (reader.contents.clone(), reader.place.0);
+        let (contents, here) = (reader.contents.clone(), reader.place.chapter);
         self.zone(self.cv.clip(), Action::Nothing);
         let list = Rect::new(0.0, insets.top + 60.0, w, h - insets.top - 60.0);
         let (t, small) = (Type::size(16.0), SMALL);

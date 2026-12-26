@@ -71,7 +71,7 @@ To look at the screens without a window, see `crates/kruthi-app/examples/screens
 
 **Dictionaries.** Kruthi comes without one. Meaning offers a free one for Kannada (Alar) or English (Open English WordNet), which your browser fetches and you then choose in Kruthi, as the app itself never uses the internet. See [tools/dictionaries](tools/dictionaries/README.md).
 
-**Reading aloud** uses the voices of your system. Windows, Macs and Android phones come with some, though not always for Kannada. On Linux it needs Speech Dispatcher (`spd-say`) or eSpeak NG.
+**Reading aloud** uses the voices of your system. Windows, Macs and Android phones come with some, though not always for Kannada. On Linux it needs Speech Dispatcher or eSpeak NG.
 
 **Screen readers** are told what is on the screen: through AccessKit on a computer, and through Android's own interface for TalkBack. This is new, and has not been tried yet by people who use one every day. Links and footnotes inside a page cannot be followed with one yet. Please [say what does not work](https://github.com/bebhuvan/kruthi/issues).
 

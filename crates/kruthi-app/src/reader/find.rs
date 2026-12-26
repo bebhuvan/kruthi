@@ -252,7 +252,7 @@ impl App {
             reader.panel = None;
             self.field = None;
         }
-        self.go_to(chapter, start, is_first || !is_double);
+        self.go_to((chapter, start), is_first || !is_double);
         if let Some(reader) = &mut self.reader {
             reader.hit = Some((chapter, start, end));
         }

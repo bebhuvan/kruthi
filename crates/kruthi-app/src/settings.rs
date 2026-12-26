@@ -555,20 +555,18 @@ impl Settings {
         self.align.unwrap_or(of_face)
     }
 
-    /// The saved settings, or the usual ones if there are none that can be read.
+    /// The saved settings. The usual ones stand in for those that cannot be read, such as a
+    /// typeface that only a newer version has.
     pub fn load(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        if let Ok(settings) = serde_json::from_str(&text) {
-            return settings;
-        }
-        // One of them is not known here, such as a typeface of a newer version. Keep the others.
         let saved: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+        let mut known = serde_json::Map::new();
         let mut settings = Self::default();
         for (name, value) in saved {
-            let Ok(serde_json::Value::Object(mut all)) = serde_json::to_value(settings) else { break };
-            all.insert(name, value);
-            if let Ok(with) = serde_json::from_value(serde_json::Value::Object(all)) {
-                settings = with;
+            known.insert(name.clone(), value);
+            match serde_json::from_value(known.clone().into()) {
+                Ok(read) => settings = read,
+                Err(_) => drop(known.remove(&name)),
             }
         }
         settings

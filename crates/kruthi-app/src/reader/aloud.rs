@@ -30,6 +30,10 @@ pub enum Spoken {
     Done,
     /// The system has no voice for its language, or none at all.
     NoVoice,
+    /// The voice could not say it.
+    Failed,
+    /// Something else is to be heard, such as a call.
+    Stopped,
 }
 
 /// The book is being read aloud.
@@ -119,11 +123,18 @@ impl App {
     pub fn spoken(&mut self, id: u32, how: Spoken) {
         // An earlier one can end after it was stopped.
         let Some(aloud) = self.aloud.as_ref().filter(|a| a.id == id) else { return };
-        if how == Spoken::NoVoice {
-            let language = if aloud.language == "kn" { "Kannada" } else { "this book" };
-            let notice = format!("There is no voice for {language} on this device. {HOW_TO_GET_ONE}");
+        let notice = match how {
+            Spoken::Done => None,
+            Spoken::NoVoice => {
+                let language = if aloud.language == "kn" { "Kannada" } else { "this book" };
+                Some(format!("There is no voice for {language} on this device. {HOW_TO_GET_ONE}"))
+            }
+            Spoken::Failed => Some("The voice of this device could not read this.".into()),
+            Spoken::Stopped => Some("Reading aloud has stopped.".into()),
+        };
+        if notice.is_some() {
             self.stop_aloud();
-            self.notice = Some(notice);
+            self.notice = notice;
             return;
         }
         let (at, next) = ((aloud.chapter, aloud.now.start as u32), (aloud.chapter, aloud.now.end as u32));
@@ -138,7 +149,7 @@ impl App {
         let Some(reader) = &self.reader else { return (0, 0) };
         let Leaf::Page { chapter, page } = reader.at else { return (0, 0) };
         let content = self.engine.get_page(&reader.book_id, chapter, page, viewport);
-        content.map_or(reader.place, |c| (chapter, c.char_offset_start))
+        content.map_or((reader.place.chapter, reader.place.offset), |c| (chapter, c.char_offset_start))
     }
 
     fn shows_place(&mut self, (chapter, offset): (u32, u32)) -> bool {
@@ -173,7 +184,7 @@ impl App {
             let words: String = chars[now.clone()].iter().filter(|c| **c != '\u{AD}').collect();
             let language = if is_kannada(&words) { "kn" } else { "en" };
             if !self.shows_place((chapter, now.start as u32)) {
-                self.go_to(chapter, now.start as u32, false);
+                self.go_to((chapter, now.start as u32), false);
             }
             if let Some(reader) = &mut self.reader {
                 reader.hit = Some((chapter, now.start as u32, now.end as u32));

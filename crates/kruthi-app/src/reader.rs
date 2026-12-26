@@ -10,8 +10,8 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use kruthi_core::{
-    CoreLocator, DisplayItemDto, HitTestResultDto, KruthiError, LinkTargetDto, PlaceDto, ReaderStyle, TextAlign, TocEntryDto,
-    Viewport,
+    CoreLocator, DisplayItemDto, HitTestResultDto, KruthiError, LinkTargetDto, Locator, PlaceDto, ReaderStyle, TextAlign,
+    TocEntryDto, Viewport,
 };
 
 pub(crate) use self::controls::{Track, PICTURE, ROW as CONTROL_ROW};
@@ -67,21 +67,55 @@ pub enum Leaf {
     Page { chapter: u32, page: u32 },
 }
 
+/// A place in a book, which stays when the page size or the type changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Place {
+    pub chapter: u32,
+    pub offset: u32,
+    /// For a page that begins with a picture, as in [`CoreLocator::picture`].
+    pub picture: Option<u32>,
+}
+
+impl Place {
+    pub fn locator(self) -> CoreLocator {
+        CoreLocator::new(self.chapter, self.offset).with_picture(self.picture)
+    }
+}
+
+impl From<(u32, u32)> for Place {
+    fn from((chapter, offset): (u32, u32)) -> Self {
+        Self { chapter, offset, picture: None }
+    }
+}
+
+impl From<&Locator> for Place {
+    fn from(saved: &Locator) -> Self {
+        let place = CoreLocator::from(saved);
+        Self { chapter: place.chapter_index, offset: place.char_offset, picture: place.picture }
+    }
+}
+
+impl From<&PlaceDto> for Place {
+    fn from(place: &PlaceDto) -> Self {
+        Self { chapter: place.chapter_index, offset: place.char_offset, picture: place.picture }
+    }
+}
+
 /// A footnote shown beside the line that refers to it.
 #[derive(Debug, Clone)]
 struct MarginNote {
     leaf: Leaf,
     y: f32,
     text: String,
-    place: (u32, u32),
+    place: Place,
 }
 
 pub(crate) struct Reader {
     pub book_id: String,
     /// The left page, or the only one.
     pub at: Leaf,
-    /// First character of `at`, which stays when the page size or the type changes.
-    pub place: (u32, u32),
+    /// Where `at` begins.
+    pub place: Place,
     /// [`Sheet::key`] that `at` belongs to.
     key: String,
     chapters: u32,
@@ -99,23 +133,14 @@ pub(crate) struct Reader {
     pub hit: Option<(u32, u32, u32)>,
     /// Where closing the book leads, if not to its own screen.
     back_to: Option<Screen>,
-    /// The picture at that place, if the page has no words. See [`CoreLocator::at_picture`].
-    picture: Option<u32>,
-    history: VecDeque<Spot>,
+    history: VecDeque<Place>,
     /// When the page was turned, if the place has not been saved since.
     pub moved_at: Option<Instant>,
     wheel: f32,
     last_wheel: Instant,
 }
 
-/// A chapter, a character and perhaps a picture there.
-type Spot = (u32, u32, Option<u32>);
-
 impl Reader {
-    fn spot(&self) -> Spot {
-        (self.place.0, self.place.1, self.picture)
-    }
-
     /// Keep the place on screen, for the way back to it.
     fn remember_place(&mut self) {
         if self.at == Leaf::Cover {
@@ -124,7 +149,7 @@ impl Reader {
         if self.history.len() == MAX_HISTORY {
             self.history.pop_front();
         }
-        self.history.push_back(self.spot());
+        self.history.push_back(self.place);
     }
 }
 
@@ -161,7 +186,7 @@ fn flatten(entries: Vec<TocEntryDto>, depth: usize, out: &mut Vec<(usize, TocEnt
 }
 
 impl App {
-    fn sheet(&self) -> Sheet {
+    pub(crate) fn sheet(&self) -> Sheet {
         if self.is_phone() {
             return self.phone_sheet();
         }
@@ -225,7 +250,7 @@ impl App {
         format!("{width}/{lines}/{size:?}/{spacing:?}/{align:?}/{face:?}/{kannada:?}/{letters:?}/{words:?}")
     }
 
-    fn count_job(&self, index: usize, sheet: &Sheet, places: Vec<(u32, u32)>) -> CountJob {
+    pub(crate) fn count_job(&self, index: usize, sheet: &Sheet, places: Vec<Place>) -> CountJob {
         let book = &self.lib.books[index];
         CountJob {
             book_id: book.id.clone(),
@@ -239,14 +264,13 @@ impl App {
 
     /// The page a book is open at and its number of pages, once they have been counted.
     pub(crate) fn place_of(&mut self, index: usize) -> Option<(u32, u32)> {
-        let locator = &self.lib.books[index].progress.as_ref()?.locator;
-        let place = (locator.chapter_index, locator.char_offset);
+        let place = Place::from(&self.lib.books[index].progress.as_ref()?.locator);
         let counts = self.pages_of(index, vec![place])?;
         Some((counts.places.first().copied().flatten()?, counts.pages.iter().sum()))
     }
 
     /// The pages of places in a book, once they have been counted.
-    pub(crate) fn pages_of(&mut self, index: usize, places: Vec<(u32, u32)>) -> Option<Counts> {
+    pub(crate) fn pages_of(&mut self, index: usize, places: Vec<Place>) -> Option<Counts> {
         let job = self.count_job(index, &self.sheet(), places);
         self.count(job)
     }
@@ -265,13 +289,13 @@ impl App {
 
     fn try_open(&mut self, book_id: &str, from_start: bool) -> Result<(), KruthiError> {
         let file = self.lib.get(book_id).map(|b| b.file.clone()).unwrap_or_default();
-        let progress = self.engine.get_reading_progress(book_id)?;
         let summary = self.engine.open_book(&file.to_string_lossy())?;
         let id = summary.book_id;
+        // Only now, as opening another edition moves the place to the same words in it.
+        let progress = self.engine.get_reading_progress(&id)?;
         let place = progress
             .filter(|_| !from_start)
-            .map(|p| CoreLocator::from(&p.locator))
-            .map(|l| (l.chapter_index, l.char_offset, l.picture()));
+            .map(|p| Place::from(&p.locator));
         let mut contents = Vec::new();
         flatten(summary.toc, 0, &mut contents);
         self.scroll_from(ScrollId::Contents, 0.0);
@@ -279,8 +303,7 @@ impl App {
         self.reader = Some(Reader {
             book_id: id.clone(),
             at: Leaf::Cover,
-            place: place.map_or((0, 0), |p| (p.0, p.1)),
-            picture: None,
+            place: place.unwrap_or_default(),
             key: String::new(),
             chapters: summary.chapter_count.max(1),
             starts_with_cover: false,
@@ -311,10 +334,8 @@ impl App {
             // It starts with the cover on the left, unless there is no picture of it.
             reader.at = if starts_with_cover || has_cover { Leaf::Cover } else { first.unwrap_or(Leaf::Cover) };
         }
-        if let Some(spot) = place {
-            if spot != (0, 0, None) {
-                self.show_spot(spot, &sheet);
-            }
+        if let Some(place) = place.filter(|place| *place != Place::default()) {
+            self.show_place(place, &sheet);
         }
         if let Some(reader) = &mut self.reader {
             reader.moved_at = Some(Instant::now());
@@ -325,10 +346,14 @@ impl App {
     }
 
     pub(crate) fn close_reader(&mut self) {
+        let was_told = self.notice.is_some();
         self.leave_field();
+        // A note that could not be saved keeps the book open, but not for ever.
+        if self.is_writing() && !was_told {
+            return;
+        }
         self.stop_aloud();
         self.save_place();
-        self.save_unsaved_notes();
         if let Some(reader) = self.reader.take() {
             self.engine.close_book(&reader.book_id);
             self.reload();
@@ -342,12 +367,9 @@ impl App {
         if reader.moved_at.take().is_none() {
             return;
         }
-        let (id, place) = (reader.book_id.clone(), reader.spot());
-        self.save_unsaved_notes();
+        let (id, place) = (reader.book_id.clone(), reader.place);
         let part = self.part_read(&sheet);
-        let locator = CoreLocator::new(place.0, place.1);
-        let locator = if let Some(nth) = place.2 { locator.at_picture(nth) } else { locator };
-        if let Err(err) = self.engine.set_reading_progress(&id, locator, part) {
+        if let Err(err) = self.engine.set_reading_progress(&id, place.locator(), part) {
             self.notice = Some(format!("Your place could not be saved ({err})."));
         }
     }
@@ -448,17 +470,22 @@ impl App {
         self.leave_field();
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
-        let (place, picture) = match leaf {
-            Leaf::Cover => ((0, 0), None),
+        let place = match leaf {
+            Leaf::Cover => Place::default(),
             Leaf::Page { chapter, page } => {
-                let start = self.engine.page_start(&id, chapter, page, sheet.viewport);
-                start.map_or(((chapter, 0), None), |s| ((chapter, s.char_offset), s.picture()))
+                let page = self.engine.get_page(&id, chapter, page, sheet.viewport).ok();
+                let picture = page.as_ref().and_then(|p| p.picture);
+                let start = page.map_or(0, |p| p.char_offset_start);
+                Place {
+                    chapter,
+                    offset: picture.map_or(start, |(offset, _)| offset),
+                    picture: picture.map(|(_, n)| n),
+                }
             }
         };
         if let Some(reader) = &mut self.reader {
             reader.at = leaf;
             reader.place = place;
-            reader.picture = picture;
             reader.note = None;
             reader.hit = None;
             reader.marks.close();
@@ -467,44 +494,22 @@ impl App {
     }
 
     /// Show the page that has a character, without moving the place that is remembered.
-    fn show_place(&mut self, chapter: u32, offset: u32, sheet: &Sheet) {
-        self.show_spot((chapter, offset, None), sheet);
-    }
-
-    fn show_spot(&mut self, (chapter, offset, picture): Spot, sheet: &Sheet) {
+    fn show_place(&mut self, place: Place, sheet: &Sheet) {
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
-        let chapter = chapter.min(reader.chapters - 1);
-        let locator = CoreLocator::new(chapter, offset);
-        let locator = if let Some(nth) = picture { locator.at_picture(nth) } else { locator };
-        let found = self.engine.resolve_locator(&id, locator, sheet.viewport);
+        let chapter = place.chapter.min(reader.chapters - 1);
+        let place = Place { chapter, ..place };
+        let found = self.engine.resolve_locator(&id, place.locator(), sheet.viewport);
         let page = found.map_or(0, |r| r.page_index);
         if let Some(reader) = &mut self.reader {
             reader.at = Leaf::Page { chapter, page };
-            reader.place = (chapter, offset);
-            reader.picture = picture;
+            reader.place = place;
             reader.note = None;
             reader.marks.close();
         }
     }
 
-    pub(crate) fn go_to(&mut self, chapter: u32, offset: u32, remember: bool) {
-        self.go_to_spot((chapter, offset, None), remember);
-    }
-
-    /// Go to where a link or an entry of the contents leads, which can be a picture.
-    fn go_to_page(&mut self, place: &PlaceDto) {
-        let sheet = self.sheet();
-        let start = self.reader.as_ref().and_then(|r| {
-            self.engine.page_start(&r.book_id, place.chapter_index, place.page_index, sheet.viewport).ok()
-        });
-        match start.map(|s| (s.char_offset, s.picture())) {
-            Some((offset, Some(nth))) => self.go_to_spot((place.chapter_index, offset, Some(nth)), true),
-            _ => self.go_to(place.chapter_index, place.char_offset, true),
-        }
-    }
-
-    fn go_to_spot(&mut self, spot: Spot, remember: bool) {
+    pub(crate) fn go_to(&mut self, place: impl Into<Place>, remember: bool) {
         let sheet = self.sheet();
         let Some(reader) = &mut self.reader else { return };
         if remember {
@@ -512,13 +517,13 @@ impl App {
         }
         reader.moved_at = Some(Instant::now());
         reader.hit = None;
-        self.show_spot(spot, &sheet);
+        self.show_place(place.into(), &sheet);
     }
 
     pub(crate) fn go_back(&mut self) {
         let last = self.reader.as_mut().and_then(|r| r.history.pop_back());
-        if let Some(spot) = last {
-            self.go_to_spot(spot, false);
+        if let Some(place) = last {
+            self.go_to(place, false);
         }
     }
 
@@ -531,7 +536,7 @@ impl App {
             if let Some(reader) = &mut self.reader {
                 reader.panel = None;
             }
-            self.go_to_page(&place);
+            self.go_to(&place, true);
         }
     }
 
@@ -582,10 +587,10 @@ impl App {
             Key::Right | Key::Down | Key::PageDown | Key::Enter => self.turn(1),
             Key::Left | Key::Up | Key::PageUp => self.turn(-1),
             Key::Backspace => self.go_back(),
-            Key::Home => self.go_to(0, 0, true),
+            Key::Home => self.go_to(Place { picture: Some(0), ..Place::default() }, true),
             Key::End => {
                 let last = self.reader.as_ref().map_or(0, |r| r.chapters - 1);
-                self.go_to(last, u32::MAX, true);
+                self.go_to((last, u32::MAX), true);
             }
             Key::Escape => {
                 self.leave_field();
@@ -694,14 +699,14 @@ impl App {
                     leaf,
                     y: sheet.top + line * sheet.leading + (sheet.leading - 22.0) * 0.5 + 1.0,
                     text: note.text,
-                    place: (place.chapter_index, place.char_offset),
+                    place: Place::from(&place),
                 };
                 if let Some(reader) = &mut self.reader {
                     reader.note = Some(note);
                 }
             }
             Ok(Some(LinkTargetDto::Place { place, note: None })) => {
-                self.go_to_page(&place);
+                self.go_to(&place, true);
             }
             _ => {}
         }
@@ -752,8 +757,8 @@ impl App {
             // Another page size or type: stay with the same words.
             reader.key.clone_from(&sheet.key);
             if reader.at != Leaf::Cover {
-                let spot = reader.spot();
-                self.show_spot(spot, &sheet);
+                let place = reader.place;
+                self.show_place(place, &sheet);
             }
         }
         let Some(reader) = &self.reader else { return };
@@ -975,7 +980,7 @@ impl App {
         let h = self.cv.height;
         let leading = if is_kannada(&note.text) { 27.0 } else { 22.0 };
         let margin = sheet.x[0] - 20.0 - 24.0;
-        let go = Action::GoTo(note.place.0, note.place.1);
+        let go = Action::GoTo(note.place);
         let is_beside = margin >= 130.0;
         let width = if is_beside { margin.min(230.0) } else { sheet.width };
         let mut lines = self.cv.setter.wrap(&note.text, t, width);
@@ -1048,7 +1053,7 @@ impl App {
         let palette = self.palette();
         let Some(reader) = &self.reader else { return };
         let contents = reader.contents.clone();
-        let here = reader.place.0;
+        let here = reader.place.chapter;
         let x = area.x + if area.x > 0.0 { 48.0 } else { EDGE };
         let right = area.x + area.w - EDGE;
         let list = Rect::new(area.x, TOP, area.w, area.h - TOP);

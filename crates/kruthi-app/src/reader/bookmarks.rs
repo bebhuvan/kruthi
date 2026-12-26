@@ -3,7 +3,7 @@
 use kruthi_core::KruthiError;
 
 use super::marks::in_one_line;
-use super::{Leaf, Sheet};
+use super::{Leaf, Place, Sheet};
 use crate::app::{Action, App};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 
@@ -16,9 +16,8 @@ const RIBBON: (f32, f32) = (13.0, 22.0);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Bookmark {
     id: String,
-    chapter: u32,
-    start: u32,
-    /// The first words of the page.
+    pub place: Place,
+    /// The first words of the page. Empty if it only has a picture.
     words: String,
 }
 
@@ -35,10 +34,12 @@ impl App {
                 .into_iter()
                 .filter_map(|b| {
                     let words = in_one_line(&words.remove(&b.highlight_id)?);
-                    Some(Bookmark { chapter: b.chapter_index, start: b.start_char?, words, id: b.highlight_id })
+                    let place = Place { chapter: b.chapter_index, offset: b.start_char?, picture: b.picture };
+                    Some(Bookmark { place, words, id: b.highlight_id })
                 })
                 .collect();
-            found.sort_by_key(|b| (b.chapter, b.start));
+            // A picture comes before the text at the same offset.
+            found.sort_by_key(|b| (b.place.chapter, b.place.offset, b.place.picture.unwrap_or(u32::MAX)));
             Ok(found)
         };
         match read() {
@@ -66,12 +67,23 @@ impl App {
         if reader.bookmarks.is_empty() {
             return Vec::new();
         }
-        let Ok(page) = self.engine.get_page(&reader.book_id, chapter, page, sheet.viewport) else {
+        let Ok(content) = self.engine.get_page(&reader.book_id, chapter, page, sheet.viewport) else {
             return Vec::new();
         };
-        let here = page.char_offset_start..page.char_offset_end;
-        let is_here = |b: &&Bookmark| b.chapter == chapter && here.contains(&b.start);
-        reader.bookmarks.iter().filter(is_here).map(|b| b.id.clone()).collect()
+        let here = content.char_offset_start..content.char_offset_end;
+        let mut found = Vec::new();
+        for bookmark in reader.bookmarks.iter().filter(|b| b.place.chapter == chapter) {
+            let is_here = if bookmark.place.picture.is_some() {
+                let place = self.engine.resolve_locator(&reader.book_id, bookmark.place.locator(), sheet.viewport);
+                place.is_ok_and(|p| p.page_index == page)
+            } else {
+                here.contains(&bookmark.place.offset)
+            };
+            if is_here {
+                found.push(bookmark.id.clone());
+            }
+        }
+        found
     }
 
     /// Put a bookmark on the page, or take away the one that is there.
@@ -98,7 +110,11 @@ impl App {
         };
         let (Some(Leaf::Page { chapter, page }), Some(reader)) = (leaf, &self.reader) else { return Ok(()) };
         let id = reader.book_id.clone();
-        let start = self.engine.get_page(&id, chapter, page, sheet.viewport)?.char_offset_start;
+        let content = self.engine.get_page(&id, chapter, page, sheet.viewport)?;
+        let start = content.char_offset_start;
+        if let Some((offset, picture)) = content.picture.filter(|_| content.char_offset_end <= start) {
+            return self.engine.create_picture_bookmark(&id, chapter, offset, picture).map(|_| ());
+        }
         let text: Vec<char> = self.engine.chapter_text(&id, chapter)?.chars().collect();
         let mut end = (start + KEPT).min(text.len() as u32);
         // Up to the end of a word, if there is one.
@@ -114,9 +130,9 @@ impl App {
 
     pub(crate) fn go_to_bookmark(&mut self, nth: usize) {
         let Some(reader) = &mut self.reader else { return };
-        let Some(place) = reader.bookmarks.get(nth).map(|b| (b.chapter, b.start)) else { return };
+        let Some(place) = reader.bookmarks.get(nth).map(|b| b.place) else { return };
         reader.panel = None;
-        self.go_to(place.0, place.1, true);
+        self.go_to(place, true);
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────────
@@ -179,7 +195,7 @@ impl App {
         let bookmarks = self.reader.as_ref().map(|r| r.bookmarks.clone()).unwrap_or_default();
         let Some(index) = self.current_index().filter(|_| !bookmarks.is_empty()) else { return y };
         let palette = self.palette();
-        let pages = self.pages_of(index, bookmarks.iter().map(|b| (b.chapter, b.start)).collect());
+        let pages = self.pages_of(index, bookmarks.iter().map(|b| b.place).collect());
         self.cv.text_in(left, y, row, "Bookmarks", number, palette.quiet);
         y += row;
         for (i, bookmark) in bookmarks.iter().enumerate() {
@@ -192,7 +208,8 @@ impl App {
             let page = page.map(|p| p.to_string()).unwrap_or_default();
             let width = self.text_width(&page, number);
             let t = Type::page(if is_kannada(&bookmark.words) { 17.0 } else { 19.0 });
-            let words = self.cv.setter.shorten(&format!("{} …", bookmark.words), t, r.w - width - 24.0);
+            let name = if bookmark.words.is_empty() { "Picture".into() } else { format!("{} …", bookmark.words) };
+            let words = self.cv.setter.shorten(&name, t, r.w - width - 24.0);
             let baseline = r.y + self.cv.setter.baseline(t, row);
             self.cv.text(left, baseline, &words, t, palette.ink);
             self.cv.text(right - width, baseline, &page, number, palette.quiet);

@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::Timelike;
-use kruthi_core::{letters, BookCard, CoreLocator, Dictionaries, KruthiEngine, KruthiError};
+use kruthi_core::{letters, BookCard, Dictionaries, KruthiEngine, KruthiError};
 use vello_cpu::Pixmap;
 
 use self::described::Press;
@@ -16,7 +15,7 @@ use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
 use crate::library::{Folders, Library, ShelfKind};
 use crate::looks::{seen_on, Looks};
 use crate::notes_screen::Notebook;
-use crate::reader::{Aloud, Leaf, Panel, Reader, Track};
+use crate::reader::{Aloud, Leaf, Panel, Place, Reader, Track};
 use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, Start};
 pub use crate::reader::{Speech, Spoken};
 use crate::settings_screen::{NightEnd, SettingsPage};
@@ -161,7 +160,7 @@ pub(crate) enum Action {
     ReadAloud,
     ToggleBookmark,
     GoToBookmark(usize),
-    GoTo(u32, u32),
+    GoTo(Place),
     /// Mark the open passage.
     Mark(Colour),
     WriteOnPassage,
@@ -203,9 +202,9 @@ pub(crate) enum FieldId {
 }
 
 impl FieldId {
-    /// The most that can be typed, in characters.
+    /// The most that can be typed, in letters and signs.
     fn limit(self) -> usize {
-        if self == FieldId::Note { 10_000 } else { 500 }
+        if self == FieldId::Note { 4000 } else { 200 }
     }
 }
 
@@ -221,6 +220,11 @@ struct Typing {
     first: usize,
 }
 
+/// Everything typed is one paragraph, so the ends of lines in pasted text become spaces.
+fn in_paragraph(c: char) -> Option<char> {
+    if c.is_whitespace() { Some(' ') } else { Some(c).filter(|c| !c.is_control()) }
+}
+
 /// A line of text being typed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Field {
@@ -234,14 +238,14 @@ impl Field {
         Self { text: text.to_string(), caret: text.len() }
     }
 
-    fn insert(&mut self, text: &str, limit: usize) {
-        // Everything is one paragraph, so the ends of lines in pasted text become spaces.
-        let plain = |c: char| if c.is_whitespace() { ' ' } else { c };
-        let text: String = text.chars().map(plain).filter(|c| !c.is_control()).collect();
-        if self.text.chars().count() + text.chars().count() <= limit {
-            self.text.insert_str(self.caret, &text);
-            self.caret += text.len();
-        }
+    /// Returns whether there was room for all of it, up to `limit` letters and signs.
+    fn insert(&mut self, text: &str, limit: usize) -> bool {
+        let room = limit.saturating_sub(self.text.chars().count());
+        let mut rest = text.chars().filter_map(in_paragraph);
+        let text: String = rest.by_ref().take(room).collect();
+        self.text.insert_str(self.caret, &text);
+        self.caret += text.len();
+        rest.next().is_none()
     }
 
     fn before(&self) -> usize {
@@ -350,11 +354,6 @@ pub struct App {
     pub(crate) dictionaries: Option<Dictionaries>,
     pub(crate) aloud: Option<Aloud>,
     pub(crate) last_speech: u32,
-    /// By the mark they stand on.
-    pub(crate) unsaved_notes: HashMap<String, String>,
-    /// When the clock was last looked at, and whether pages were dark then.
-    clock_at: Instant,
-    was_evening: bool,
     pub(crate) folders: Folders,
     pub(crate) settings: Settings,
     pub(crate) lib: Library,
@@ -405,6 +404,9 @@ pub struct App {
     /// When the cover started to grow, and from where.
     pub(crate) growth: Option<(Instant, Rect)>,
     last_frame: Instant,
+    /// When to look at the clock again. This cannot depend on frames, as a hidden window has
+    /// none.
+    pub(crate) next_hour: Instant,
     pub(crate) seconds: f32,
     /// Something is moving, so another frame is needed right away.
     pub(crate) is_moving: bool,
@@ -419,6 +421,10 @@ pub struct App {
     /// Pages of each chapter and of the reading position, by [`CountJob::key`].
     pub(crate) counts: HashMap<String, Counts>,
     counts_asked: HashSet<String>,
+    /// The [`CountJob::key`] of books that cannot be read.
+    pub(crate) uncountable: HashSet<String>,
+    /// Notes are to be saved once the pages they are on are known.
+    pub(crate) has_notes_waiting: bool,
     counts_wanted: Vec<CountJob>,
 }
 
@@ -434,9 +440,6 @@ impl App {
             dictionaries: None,
             aloud: None,
             last_speech: 0,
-            unsaved_notes: HashMap::new(),
-            clock_at: now,
-            was_evening: false,
             workers: Workers::start(&folders, wake),
             looks: Looks::load(&folders.looks()),
             turned: None,
@@ -470,6 +473,7 @@ impl App {
             tracks: Vec::new(),
             growth: None,
             last_frame: now,
+            next_hour: now,
             seconds: 0.0,
             is_moving: false,
             is_over_link: false,
@@ -479,6 +483,8 @@ impl App {
             phone: phone::Phone::default(),
             counts: HashMap::new(),
             counts_asked: HashSet::new(),
+            uncountable: HashSet::new(),
+            has_notes_waiting: false,
             counts_wanted: Vec::new(),
         })
     }
@@ -537,6 +543,8 @@ impl App {
         // After a pause, movement starts with a small step.
         self.seconds = now.duration_since(self.last_frame).as_secs_f32().min(0.034);
         self.last_frame = now;
+        // The computer may have slept since it was found.
+        self.next_hour = self.hour_after(now);
         let size = (target.width(), target.height(), scale);
         if self.size != size {
             self.size = size;
@@ -606,11 +614,12 @@ impl App {
     pub fn wake_at(&self) -> Option<Instant> {
         let settle = (!self.counts_wanted.is_empty()).then(|| self.resized_at + SETTLE);
         let save = self.reader.as_ref().and_then(|r| r.moved_at).map(|at| at + SAVE_AFTER);
-        // Look at the clock each time an hour begins.
-        let to_hour = u64::from(60 - (self.minute)() % 60) * 60;
-        let hour = (self.settings.night == Night::Evenings)
-            .then(|| self.clock_at + Duration::from_secs(to_hour));
+        let hour = (self.settings.night == Night::Evenings).then_some(self.next_hour);
         settle.into_iter().chain(save).chain(hour).chain(self.phone.hold_at()).min()
+    }
+
+    fn hour_after(&self, now: Instant) -> Instant {
+        now + Duration::from_secs(u64::from(60 - (self.minute)() % 60) * 60)
     }
 
     /// Take in finished work. Returns whether the window needs to be drawn again.
@@ -624,10 +633,11 @@ impl App {
             changed = true;
         }
         let now = Instant::now();
-        self.clock_at = now;
-        let is_evening = self.is_evening();
-        changed |= std::mem::replace(&mut self.was_evening, is_evening) != is_evening;
-        self.is_night_put_off &= is_evening;
+        self.is_night_put_off &= self.is_evening();
+        if now >= self.next_hour {
+            self.next_hour = self.hour_after(now);
+            changed |= self.settings.night == Night::Evenings;
+        }
         self.ask_for_counts(now);
         let is_due = |r: &Reader| r.moved_at.is_some_and(|at| at + SAVE_AFTER <= now);
         if self.reader.as_ref().is_some_and(is_due) {
@@ -667,6 +677,11 @@ impl App {
                     self.counts_asked.clear();
                 }
                 self.counts.insert(key, counts);
+                self.save_waiting_notes();
+            }
+            Done::NotCounted { key } => {
+                self.uncountable.insert(key);
+                self.save_waiting_notes();
             }
             Done::Arrived { name, result: Err(refusal) } => match refusal {
                 Refusal::CopyProtected => self.import.protected += 1,
@@ -686,6 +701,10 @@ impl App {
                         let id = summary.book_id;
                         if open.as_ref() != Some(&id) {
                             self.engine.close_book(&id);
+                        } else if self.screen == Screen::Reading {
+                            // Its pages, contents and marks are those of the other edition.
+                            self.reload();
+                            self.open_reader(&id, false);
                         }
                         self.pictures.forget(&self.folders.cover_file(&id));
                         self.looks.forget(&id);
@@ -696,11 +715,6 @@ impl App {
                             // A new edition of a book that is known by another name.
                             let from = self.folders.cover_file(&arrival.id);
                             let _ = std::fs::copy(from, self.folders.cover_file(&id));
-                        }
-                        if open.as_ref() == Some(&id) {
-                            // Another edition of the book that is being read.
-                            self.reload();
-                            self.open_reader(&id, false);
                         }
                         if known(&self.lib, &id) || self.import.new.contains(&id) {
                             if !self.import.new.contains(&id) && !self.import.known.contains(&id) {
@@ -1149,13 +1163,15 @@ impl App {
                 {
                     self.field = None;
                 }
+                if self.screen == Screen::Reading {
+                    self.notice = None;
+                }
                 if !matches!(self.pressed, Some(Action::Focus(_)))
                     && !matches!(self.screen, Screen::All | Screen::Arrivals | Screen::Notes)
                 {
                     self.leave_field();
                 }
                 if self.screen == Screen::Reading {
-                    self.notice = None;
                     if let (None, Some((x, y))) = (&self.pressed, self.mouse) {
                         self.start_drag(x, y);
                     }
@@ -1222,7 +1238,9 @@ impl App {
     fn type_text(&mut self, text: &str) {
         self.chosen = None;
         if let Some(id) = self.field {
-            self.fields.entry(id).or_default().insert(text, id.limit());
+            if !self.fields.entry(id).or_default().insert(text, id.limit()) {
+                self.notice = Some(format!("Not all of that fits here. There is room for {} letters.", id.limit()));
+            }
             self.field_changed(id);
             return;
         }
@@ -1537,8 +1555,7 @@ impl App {
             Action::TurnRound(id) => self.turned = Some(id),
             Action::MarkFinished(id) => {
                 let progress = self.lib.get(&id).and_then(|b| b.progress.as_ref());
-                let place = progress.map_or((0, 0), |p| (p.locator.chapter_index, p.locator.char_offset));
-                let place = CoreLocator::new(place.0, place.1);
+                let place = progress.map_or(Place::default(), |p| Place::from(&p.locator)).locator();
                 if let Err(err) = self.engine.set_reading_progress(&id, place, 1.0) {
                     self.notice = Some(format!("That could not be saved ({err})."));
                 }
@@ -1653,7 +1670,7 @@ impl App {
             Action::ToggleBookmark => self.toggle_bookmark(),
             Action::GoToBookmark(nth) => self.go_to_bookmark(nth),
             Action::GoToFound(nth) => self.go_to_found(nth),
-            Action::GoTo(chapter, offset) => self.go_to(chapter, offset, true),
+            Action::GoTo(place) => self.go_to(place, true),
             Action::Mark(colour) => {
                 self.mark_passage(colour);
             }
@@ -1712,8 +1729,8 @@ impl App {
 
 /// Minutes since midnight, where the person is.
 fn minute_of_day() -> u32 {
-    let now = chrono::Local::now();
-    now.hour() * 60 + now.minute()
+    let now = jiff::ZonedDateTime::now();
+    now.hour() as u32 * 60 + now.minute() as u32
 }
 
 /// The line that holds the character after the caret, or the last one.

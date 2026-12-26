@@ -1,20 +1,20 @@
 //! Slow work, away from the window: reading files, fitting pictures and counting pages.
 
-use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
-use kruthi_core::{is_dictionary, CoreLocator, Dictionaries, KruthiEngine, KruthiError, ReaderStyle, Viewport};
+use kruthi_core::{is_dictionary, Dictionaries, KruthiEngine, KruthiError, ReaderStyle, Viewport};
 use vello_cpu::Pixmap;
 
 use crate::canvas::font_set;
 use crate::covers::{self, PictureKey};
-use crate::library::{epubs_in, unfinished, Folders};
+use crate::library::{copy_whole, epubs_in, Folders};
 use crate::looks::{main_colour, Look};
-use crate::reader::ChapterText;
+use crate::reader::{ChapterText, Place};
 
 /// Pages of a book under one page size and type.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,7 +25,7 @@ pub struct CountJob {
     pub viewport: Viewport,
     pub style: ReaderStyle,
     /// Also find the pages of these places.
-    pub places: Vec<(u32, u32)>,
+    pub places: Vec<Place>,
 }
 
 /// Pages of each chapter, and the page of each of [`CountJob::places`] in the whole book,
@@ -78,6 +78,8 @@ pub struct Arrival {
 pub enum Done {
     Picture(PictureKey, Option<Pixmap>),
     Counted { key: String, counts: Counts },
+    /// The book of this [`CountJob::key`] cannot be read.
+    NotCounted { key: String },
     Looked { book_id: String, look: Look },
     Read { book_id: String, chapters: Vec<ChapterText> },
     Arrived { name: String, result: Result<Arrival, Refusal> },
@@ -154,7 +156,7 @@ fn run_pictures(jobs: &Receiver<PictureKey>, reply: &impl Fn(Done)) {
     // The last book a picture was taken from, as a page can have several.
     let mut open: Option<(PathBuf, KruthiEngine, String)> = None;
     while let Ok(key) = jobs.recv() {
-        let picture = covers::prepare(&key, |file, address| {
+        let picture = catch_unwind(AssertUnwindSafe(|| covers::prepare(&key, |file, address| {
             if open.as_ref().is_none_or(|(path, ..)| path != file) {
                 let mut engine = KruthiEngine::open_in_memory()?;
                 let id = engine.open_book(&file.to_string_lossy())?.book_id;
@@ -164,15 +166,33 @@ fn run_pictures(jobs: &Receiver<PictureKey>, reply: &impl Fn(Done)) {
                 Some((_, engine, id)) => engine.book_resource(id, address),
                 None => Err(KruthiError::BookNotOpen(address.to_string())),
             }
-        });
-        reply(Done::Picture(key, picture));
+        })));
+        if picture.is_err() {
+            open = None;
+        }
+        reply(Done::Picture(key, picture.ok().flatten()));
     }
 }
 
+/// An engine of the worker's own, which never touches the library file.
+fn new_engine() -> Result<KruthiEngine, KruthiError> {
+    Ok(KruthiEngine::open_in_memory()?.with_fonts(font_set()).with_cache_capacity(1))
+}
+
+/// Do one piece of work. A file that brings it down must not stop all work after it, so the
+/// answer is `None` then, and the engine is a new one.
+fn guarded<T>(engine: &mut KruthiEngine, work: impl FnOnce(&mut KruthiEngine) -> T) -> Option<T> {
+    let done = catch_unwind(AssertUnwindSafe(|| work(engine)));
+    if done.is_err() {
+        if let Ok(fresh) = new_engine() {
+            *engine = fresh;
+        }
+    }
+    done.ok()
+}
+
 fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done)) {
-    // Its own engine, which never touches the library file.
-    let Ok(engine) = KruthiEngine::open_in_memory() else { return };
-    let mut engine = engine.with_fonts(font_set()).with_cache_capacity(1);
+    let Ok(mut engine) = new_engine() else { return };
     while let Ok(job) = jobs.recv() {
         match job {
             BookJob::Import(paths) => {
@@ -182,7 +202,8 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
                         reply(Done::Dictionary(added.ok().map(|info| info.name)));
                         continue;
                     }
-                    let result = import(&mut engine, folders, &path);
+                    let result = guarded(&mut engine, |engine| import(engine, folders, &path));
+                    let result = result.unwrap_or(Err(Refusal::Unreadable));
                     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned());
                     reply(Done::Arrived { name: name.unwrap_or_default(), result });
                 }
@@ -192,96 +213,72 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
                 let is_small = std::fs::metadata(&from).is_ok_and(|m| m.len() <= MAX_COVER_FILE);
                 let data = is_small.then(|| std::fs::read(&from).ok()).flatten();
                 let file = folders.chosen_cover_file(&book_id);
-                let is_kept = data.and_then(|data| covers::keep(&data, &file)).is_some();
+                let is_kept = guarded(&mut engine, |_| covers::keep(&data?, &file)).flatten().is_some();
                 reply(Done::CoverKept { book_id, is_kept });
             }
             BookJob::Look(job) => {
-                let colour = |file: Option<PathBuf>| {
+                let mut colour = |file: Option<PathBuf>| {
                     let data = std::fs::read(file?).unwrap_or_default();
+                    let found = guarded(&mut engine, |_| covers::decode(&data).map(|picture| main_colour(&picture)));
                     // Grey for a picture that cannot be read, so that it is not tried again.
-                    Some(covers::decode(&data).map_or(0x8a8f96, |picture| main_colour(&picture)))
+                    Some(found.flatten().unwrap_or(0x8a8f96))
                 };
                 // A book that cannot be read has no length, which is not looked for again.
-                let words = job.file.map(|file| count_words(&mut engine, &file).unwrap_or(0));
-                let look = Look { words, own: colour(job.own), chosen: colour(job.chosen) };
+                let (own, chosen) = (colour(job.own), colour(job.chosen));
+                let words = job.file.map(|file| {
+                    guarded(&mut engine, |engine| count_words(engine, &file)).and_then(Result::ok).unwrap_or(0)
+                });
+                let look = Look { words, own, chosen };
                 reply(Done::Looked { book_id: job.book_id, look });
             }
             BookJob::Read { book_id, file } => {
                 // Without its file, there is nothing to find in it.
-                let chapters = read_text(&mut engine, &file).unwrap_or_default();
+                let chapters = guarded(&mut engine, |engine| read_text(engine, &file));
+                let chapters = chapters.and_then(Result::ok).unwrap_or_default();
                 reply(Done::Read { book_id, chapters });
             }
             BookJob::Count(job) => {
-                if let Ok(counts) = count(&mut engine, &job) {
-                    reply(Done::Counted { key: job.key, counts });
-                }
+                reply(match guarded(&mut engine, |engine| count(engine, &job)) {
+                    Some(Ok(counts)) => Done::Counted { key: job.key, counts },
+                    _ => Done::NotCounted { key: job.key },
+                });
             }
         }
     }
 }
 
 fn import(engine: &mut KruthiEngine, folders: &Folders, path: &Path) -> Result<Arrival, Refusal> {
-    let refuse = |err| match err {
+    let summary = engine.open_book(&path.to_string_lossy()).map_err(|err| match err {
         KruthiError::DrmProtected => Refusal::CopyProtected,
         _ => Refusal::Unreadable,
-    };
-    let known_as = engine.open_book(&path.to_string_lossy()).map_err(refuse)?.book_id;
-    let opening = engine.opening_words(&known_as).ok().flatten();
-    let cover = engine.book_cover(&known_as).ok().flatten();
-    engine.close_book(&known_as);
-    // Named after what is in it, so that a new edition does not take the old one for itself.
-    let id = KruthiEngine::inspect_epub_file(&path.to_string_lossy()).map_err(refuse)?.book_id;
+    })?;
+    let known = summary.book_id;
+    // This engine takes another edition of a book it has seen for the same book, but the files
+    // of both have to be told apart.
+    let record = engine.get_book_record(&known).ok().flatten();
+    let id = record.and_then(|r| r.file_hash).unwrap_or_else(|| known.clone());
+    let opening = engine.opening_words(&known).ok().flatten();
+    let cover = engine.book_cover(&known).ok().flatten();
+    engine.close_book(&known);
     // Kept with the library, so that the book stays when its download is cleared away.
     let file = folders.book_file(&id);
-    if !is_same(path, &file).unwrap_or(false) {
-        let unfinished = unfinished(&file);
-        std::fs::copy(path, &unfinished).map_err(|_| Refusal::Unreadable)?;
-        let written = std::fs::OpenOptions::new().write(true).open(&unfinished).and_then(|f| f.sync_all());
-        written.map_err(|_| Refusal::Unreadable)?;
-        std::fs::rename(&unfinished, &file).map_err(|_| Refusal::Unreadable)?;
-    }
+    copy_whole(path, &file).map_err(|_| Refusal::Unreadable)?;
     if let Some(cover) = cover {
         let _ = covers::keep(&cover, &folders.cover_file(&id));
     }
     Ok(Arrival { id, file, opening })
 }
 
-/// Whether two files hold the same. The copy in the library can be damaged.
-fn is_same(a: &Path, b: &Path) -> std::io::Result<bool> {
-    if a.metadata()?.len() != b.metadata()?.len() {
-        return Ok(false);
-    }
-    let (mut a, mut b) = (BufReader::new(File::open(a)?), BufReader::new(File::open(b)?));
-    loop {
-        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
-        let len = left.len().min(right.len());
-        if left[..len] != right[..len] {
-            return Ok(false);
-        }
-        if len == 0 {
-            return Ok(true);
-        }
-        a.consume(len);
-        b.consume(len);
-    }
-}
-
 fn count_words(engine: &mut KruthiEngine, file: &Path) -> Result<u32, KruthiError> {
     let id = engine.open_book(&file.to_string_lossy())?.book_id;
-    let mut words = 0;
-    for chapter in 0..engine.chapter_count(&id)? {
-        words += engine.chapter_text(&id, chapter).map_or(0, |t| t.split_whitespace().count());
-    }
+    let words: usize = engine.book_text(&id)?.iter().map(|t| t.split_whitespace().count()).sum();
     engine.close_book(&id);
     Ok(u32::try_from(words).unwrap_or(u32::MAX))
 }
 
-/// Chapters that cannot be read are empty, so that the others keep their numbers.
 fn read_text(engine: &mut KruthiEngine, file: &Path) -> Result<Vec<ChapterText>, KruthiError> {
     let id = engine.open_book(&file.to_string_lossy())?.book_id;
-    let chapters = 0..engine.chapter_count(&id)?;
-    let texts = chapters.map(|c| ChapterText::new(engine.chapter_text(&id, c).unwrap_or_default()));
-    let texts = texts.collect();
+    let texts = engine.book_text(&id)?.into_iter().map(ChapterText::new).collect();
     engine.close_book(&id);
     Ok(texts)
 }
@@ -292,18 +289,36 @@ fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<Counts, KruthiErro
     let chapters = engine.chapter_count(&id)?;
     let mut pages = Vec::with_capacity(chapters as usize);
     let mut places = vec![None; job.places.len()];
+    let mut by_file = HashMap::new();
     let mut before = 0;
     for chapter in 0..chapters {
-        let count = engine.paginate_chapter(&id, chapter, job.viewport).map_or(1, |c| c.page_count);
+        let file = engine.chapter_file(&id, chapter).map(str::to_string);
+        // A book can list one chapter hundreds of times.
+        let known = file.as_ref().and_then(|file| by_file.get(file).copied());
+        let count = known.unwrap_or_else(|| {
+            engine.paginate_chapter(&id, chapter, job.viewport).map_or(1, |c| c.page_count)
+        });
+        by_file.extend(file.map(|file| (file, count)));
         pages.push(count);
-        let here = places.iter_mut().zip(&job.places).filter(|(_, p)| p.0 == chapter);
-        for (page, &(_, offset)) in here {
-            let locator = CoreLocator::new(chapter, offset);
-            let found = engine.resolve_locator(&id, locator, job.viewport);
+        let here = places.iter_mut().zip(&job.places).filter(|(_, p)| p.chapter == chapter);
+        for (page, place) in here {
+            let found = engine.resolve_locator(&id, place.locator(), job.viewport);
             *page = found.ok().map(|r| before + r.page_index + 1);
         }
         before += count;
     }
     engine.close_book(&id);
     Ok(Counts { pages, places })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_goes_on_after_a_job_that_broke() {
+        let mut engine = new_engine().unwrap();
+        assert_eq!(guarded(&mut engine, |_| -> u32 { panic!("a book like no other") }), None);
+        assert_eq!(guarded(&mut engine, |engine| engine.list_library().map(|l| l.len()).ok()), Some(Some(0)));
+    }
 }

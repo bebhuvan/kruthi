@@ -674,7 +674,7 @@ fn all_notes_are_on_one_page() {
     let id = app.engine.list_highlights(&book).unwrap()[0].id.clone();
     app.write_note(&id);
     app.input(Input::Text("About the sea".into()));
-    app.do_action(Action::GoTo(2, 0), None);
+    app.do_action(Action::GoTo((2, 0).into()), None);
     app.close_reader();
     let progress = app.lib.books[0].progress.clone();
 
@@ -1023,7 +1023,7 @@ fn bookmarks_are_not_marks() {
     // It stays when the pages change their size, and leads back from elsewhere.
     app.choose(Choice::Size(Size::Huge));
     draw(&mut app);
-    app.do_action(Action::GoTo(2, 0), None);
+    app.do_action(Action::GoTo((2, 0).into()), None);
     app.close_reader();
     app.open_reader(&id, false);
     app.do_action(Action::Panel(crate::reader::Panel::Contents), None);
@@ -1123,7 +1123,7 @@ fn a_book_is_read_aloud_page_after_page() {
     draw(&mut app);
     app.do_action(Action::TurnOn, None);
     let place = app.reader.as_ref().unwrap().place;
-    app.go_to(place.0, place.1 + 200, false);
+    app.go_to((place.chapter, place.offset + 200), false);
     let start = app.reading_at();
     press(&mut app, &Action::Panel(Panel::Type));
     press(&mut app, &Action::ReadAloud);
@@ -1165,6 +1165,15 @@ fn a_book_is_read_aloud_page_after_page() {
     app.spoken(speech.id, Spoken::NoVoice);
     assert!(!app.is_reading_aloud() && app.notice.as_ref().unwrap().contains("no voice"));
     app.requests.clear();
+
+    // Nor does a call, or a voice that fails, look like a missing voice.
+    for how in [Spoken::Failed, Spoken::Stopped] {
+        app.do_action(Action::ReadAloud, None);
+        let speech = next(&mut app).unwrap();
+        app.spoken(speech.id, how);
+        assert!(!app.is_reading_aloud() && !app.notice.as_ref().unwrap().contains("no voice"));
+        app.requests.clear();
+    }
 
     // Leaving the book stops it.
     app.do_action(Action::ReadAloud, None);

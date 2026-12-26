@@ -22,6 +22,9 @@ const KEPT_HEIGHT: u32 = 1400;
 /// Most memory for a picture while it is read (a cover of 8000 by 8000).
 const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Longest side of a picture that is read. Some comics are one strip for each chapter.
+const MAX_PICTURE_SIDE: u32 = 1_000_000;
+
 /// Most memory for pictures ready to be drawn.
 const MAX_READY_BYTES: usize = 96 * 1024 * 1024;
 
@@ -107,9 +110,13 @@ pub fn decode(data: &[u8]) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_PICTURE_BYTES);
+    // More than a picture on a page can have.
+    limits.max_image_width = Some(MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(MAX_PICTURE_SIDE);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
-    // The limit only counts what the decoder needs besides the picture itself.
+    // The limit covers only what decoders need besides the picture itself. A few bytes can claim
+    // a picture of many gigabytes, and running out of memory would end the app.
     if decoder.total_bytes() > MAX_PICTURE_BYTES {
         return None;
     }
@@ -125,7 +132,10 @@ pub fn decode(data: &[u8]) -> Option<DynamicImage> {
 pub fn keep(data: &[u8], path: &Path) -> Option<()> {
     let mut picture = decode(data)?;
     if picture.height() > KEPT_HEIGHT {
-        picture = picture.resize(u32::MAX, KEPT_HEIGHT, FilterType::Lanczos3);
+        let width = u64::from(picture.width()) * u64::from(KEPT_HEIGHT) / u64::from(picture.height());
+        // Nobody sees more of a wide strip.
+        let width = width.clamp(1, u64::from(KEPT_HEIGHT) * 3) as u32;
+        picture = resized(&picture, width, KEPT_HEIGHT);
     }
     if picture.width() < 40 || picture.height() < 40 {
         return None; // A placeholder, not a cover.
@@ -136,48 +146,49 @@ pub fn keep(data: &[u8], path: &Path) -> Option<()> {
     write_whole(path, &out).ok()
 }
 
-/// Fit a picture to exactly `width` by `height` pixels.
+fn resized(picture: &DynamicImage, width: u32, height: u32) -> DynamicImage {
+    // Shrinking a very large picture in two steps is much faster and looks the same. In one
+    // step, a strip that is long in one direction needs gigabytes.
+    let near = (width.saturating_mul(3).min(picture.width()), height.saturating_mul(3).min(picture.height()));
+    let small = (near != (picture.width(), picture.height())).then(|| picture.thumbnail_exact(near.0, near.1));
+    small.as_ref().unwrap_or(picture).resize_exact(width, height, FilterType::Lanczos3)
+}
+
+/// Fit a picture into `width` by `height` pixels. What it leaves free if it has another shape
+/// stays clear, on both sides.
 pub fn ready(picture: &DynamicImage, width: u32, height: u32) -> Option<Pixmap> {
     let (w, h) = (u16::try_from(width).ok()?, u16::try_from(height).ok()?);
     if w == 0 || h == 0 {
         return None;
     }
-    let fitted = if (picture.width(), picture.height()) == (width, height) {
+    let (across, down) = (f64::from(width) / f64::from(picture.width()), f64::from(height) / f64::from(picture.height()));
+    // Up to a pixel or so is lost where sizes are rounded.
+    let is_same_shape = (across / down - 1.0).abs() < 0.03 || width.min(height) < 40;
+    let (inner_w, inner_h) = if is_same_shape {
+        (width, height)
+    } else {
+        let scale = across.min(down);
+        let side = |length: u32, most: u32| ((f64::from(length) * scale).round() as u32).clamp(1, most);
+        (side(picture.width(), width), side(picture.height(), height))
+    };
+    let fitted = if (picture.width(), picture.height()) == (inner_w, inner_h) {
         picture.to_rgba8()
     } else {
-        // Shrinking a very large picture in two steps is much faster and looks the same.
-        // Either side counts, as a long strip is large too.
-        let near = (picture.width().min(width.saturating_mul(3)), picture.height().min(height.saturating_mul(3)));
-        let small = (near != (picture.width(), picture.height())).then(|| picture.thumbnail_exact(near.0, near.1));
-        small.as_ref().unwrap_or(picture).resize_exact(width, height, FilterType::Lanczos3).to_rgba8()
+        resized(picture, inner_w, inner_h).to_rgba8()
+    };
+    let is_whole = (inner_w, inner_h) == (width, height);
+    let fitted = if is_whole {
+        fitted
+    } else {
+        let mut whole = image::RgbaImage::new(width, height);
+        image::imageops::replace(&mut whole, &fitted, i64::from((width - inner_w) / 2), i64::from((height - inner_h) / 2));
+        whole
     };
     let metadata = PixelMetadata {
-        may_have_transparency: picture.color().has_alpha(),
+        may_have_transparency: picture.color().has_alpha() || !is_whole,
         alpha_type: ImageAlphaType::Alpha,
     };
     Some(Pixmap::from_parts(fitted.into_raw(), w, h, metadata))
-}
-
-/// The same without stretching it: if the room has another shape, some of it stays empty.
-fn ready_whole(picture: &DynamicImage, width: u32, height: u32) -> Option<Pixmap> {
-    let (pw, ph) = (picture.width() as f32, picture.height() as f32);
-    let scale = (width as f32 / pw.max(1.0)).min(height as f32 / ph.max(1.0));
-    let fit = |side: f32, most: u32| ((side * scale).round() as u32).clamp(1, most.max(1));
-    let (w, h) = (fit(pw, width), fit(ph, height));
-    // A pixel or two is only rounding.
-    if w.abs_diff(width) <= 2 && h.abs_diff(height) <= 2 {
-        return ready(picture, width, height);
-    }
-    let small = ready(picture, w, h)?;
-    let mut whole = Pixmap::new(u16::try_from(width).ok()?, u16::try_from(height).ok()?);
-    let (x, y) = ((width - w) as usize / 2, (height - h) as usize / 2);
-    let (w, width) = (w as usize, width as usize);
-    for (row, line) in small.data().chunks_exact(w).enumerate() {
-        let start = (y + row) * width + x;
-        whole.data_mut()[start..start + w].copy_from_slice(line);
-    }
-    whole.recompute_may_have_transparency();
-    Some(whole)
 }
 
 /// Which picture, at which size in pixels.
@@ -328,6 +339,55 @@ pub fn prepare(
         Some(address) => from_book(&key.file, address).ok()?,
         None => std::fs::read(&key.file).ok()?,
     };
-    let picture = decode(&data)?;
-    if key.inside.is_some() { ready_whole(&picture, key.width, key.height) } else { ready(&picture, key.width, key.height) }
+    ready(&decode(&data)?, key.width, key.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The start of a PNG of this size, with nothing after it.
+    fn png_start(width: u32, height: u32) -> Vec<u8> {
+        let mut head = b"IHDR".to_vec();
+        head.extend(width.to_be_bytes());
+        head.extend(height.to_be_bytes());
+        head.extend([8, 6, 0, 0, 0]);
+        let mut sum = u32::MAX;
+        for byte in &head {
+            sum ^= u32::from(*byte);
+            for _ in 0..8 {
+                sum = if sum & 1 == 1 { (sum >> 1) ^ 0xedb8_8320 } else { sum >> 1 };
+            }
+        }
+        [b"\x89PNG\r\n\x1a\n\0\0\0\x0d", &head[..], &(!sum).to_be_bytes(), b"\0\0\0\0IDAT"].concat()
+    }
+
+    #[test]
+    fn pictures_that_claim_to_be_huge_are_not_read() {
+        let mut gif = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0".to_vec();
+        gif.extend(b"\xff\xff\xff\xff\0\x02\x02D\x01\0;");
+        assert!(decode(&gif).is_none());
+        for (width, height) in [(50_000, 50_000), (9_000, 9_000), (1_000_000, 60), (60, 1_000_000)] {
+            assert!(decode(&png_start(width, height)).is_none(), "{width}x{height}");
+        }
+    }
+
+    #[test]
+    fn pictures_are_not_stretched() {
+        let red = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(100, 50, image::Rgb([200, 0, 0])));
+        let clear = |picture: &Pixmap| picture.data().iter().filter(|p| p.a == 0).count();
+        // The free half is above and below.
+        let fitted = ready(&red, 100, 100).unwrap();
+        assert_eq!(clear(&fitted), 100 * 50);
+        assert_eq!(fitted.data()[50 * 100].a, 255);
+        assert_eq!(clear(&ready(&red, 200, 99).unwrap()), 0);
+    }
+
+    #[test]
+    fn long_strips_are_fitted_in_little_time() {
+        let strip = DynamicImage::ImageLuma8(image::GrayImage::new(50_000, 60));
+        let started = std::time::Instant::now();
+        assert!(ready(&strip, 300, 1).is_some());
+        assert!(started.elapsed().as_secs() < 5);
+    }
 }

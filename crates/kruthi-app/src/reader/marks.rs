@@ -389,6 +389,9 @@ impl App {
 
     pub(crate) fn write_note(&mut self, id: &str) {
         self.leave_field();
+        if self.is_writing() {
+            return; // The last one could not be saved.
+        }
         let Some(marks) = self.marks() else { return };
         let Some(note) = marks.get(id).map(|m| m.note.clone()) else { return };
         marks.close();
@@ -405,39 +408,19 @@ impl App {
         if known.as_ref() == Some(&text) {
             return;
         }
-        let kept = if text.is_empty() {
-            self.engine.delete_highlight_note(&id).map(|_| ())
-        } else {
-            self.engine.update_highlight_note(&id, &text).map(|_| ())
+        let text = match self.engine.change_highlight_note(&id, &known.unwrap_or_default(), &text) {
+            Ok(text) => text,
+            Err(err) => {
+                // Nothing that was typed is lost: it stays open, to be saved again.
+                if let Some(marks) = self.marks() {
+                    marks.writing = Some(id);
+                }
+                self.field = Some(FieldId::Note);
+                return self.not_kept(&err);
+            }
         };
-        if let Err(err) = kept {
-            self.not_kept(&err);
-            // It stays beside the text, and is saved with the next page or when the book is closed.
-            self.unsaved_notes.insert(id.clone(), text.clone());
-        } else {
-            self.unsaved_notes.remove(&id);
-        }
         let marks = self.marks().map(|m| m.all.iter_mut()).into_iter().flatten();
         marks.filter(|m| m.id == id).for_each(|m| m.note.clone_from(&text));
-    }
-
-    /// Try again with notes that could not be saved, such as when the disk was full.
-    pub(super) fn save_unsaved_notes(&mut self) {
-        for (id, text) in std::mem::take(&mut self.unsaved_notes) {
-            let kept = if text.is_empty() {
-                self.engine.delete_highlight_note(&id).map(|_| ())
-            } else {
-                self.engine.update_highlight_note(&id, &text).map(|_| ())
-            };
-            match kept {
-                // Its mark was removed meanwhile.
-                Ok(()) | Err(KruthiError::NotFound { .. }) => {}
-                Err(err) => {
-                    self.not_kept(&err);
-                    self.unsaved_notes.insert(id, text);
-                }
-            }
-        }
     }
 
     /// The words from one character of a chapter to before another.
@@ -869,9 +852,9 @@ impl App {
         let place = reader.marks.get(mark_id).map(|m| (m.chapter, m.start));
         self.settings.hides_notes = false;
         if let Some((chapter, start)) = place {
-            let was = self.reader.as_ref().map(|r| (r.at, r.spot()));
+            let was = self.reader.as_ref().map(|r| (r.at, r.place));
             let sheet = self.sheet();
-            self.show_place(chapter, start, &sheet);
+            self.show_place((chapter, start).into(), &sheet);
             if let (Some(reader), Some((at, was))) = (&mut self.reader, was) {
                 if at != Leaf::Cover {
                     reader.history.push_back(was);

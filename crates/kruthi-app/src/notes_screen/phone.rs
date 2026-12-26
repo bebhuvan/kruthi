@@ -144,7 +144,7 @@ impl App {
             line_y -= leading;
             self.cv.text_in(x, line_y, leading, line, Type::size(17.0), palette.ink);
         }
-        let pages = self.pages_of(index, notes.entries.iter().map(|e| e.place).collect());
+        let pages = self.pages_of(index, notes.entries.iter().map(|e| e.place.into()).collect());
         let mut y = cover.y + tall + 21.0;
         for set in &section.sets {
             let entry = &notes.entries[set.entry];

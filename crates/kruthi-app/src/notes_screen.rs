@@ -7,10 +7,10 @@ use std::ops::Range;
 
 use kruthi_core::KruthiError;
 
-use crate::app::{Action, App, FieldId, Request, ScrollId, EDGE};
+use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, EDGE};
 use crate::canvas::{is_kannada, Rect, Type};
 use crate::library::{has_words, Book, search_words};
-use crate::reader::{in_one_line, notes_by_mark};
+use crate::reader::{in_one_line, notes_by_mark, Place};
 use crate::settings::Colour;
 
 const SMALL: Type = Type::size(14.0);
@@ -270,7 +270,7 @@ impl App {
         let author = self.cv.setter.shorten(&book.author, SMALL, columns.cover);
         self.cv.text_in(EDGE, below, 28.0, &author, SMALL, palette.quiet);
 
-        let pages = self.pages_of(index, notes.entries.iter().map(|e| e.place).collect());
+        let pages = self.pages_of(index, notes.entries.iter().map(|e| e.place.into()).collect());
         let mut y = y + 44.0;
         for set in &section.sets {
             let entry = &notes.entries[set.entry];
@@ -315,15 +315,26 @@ impl App {
         self.scroll_to(ScrollId::Notes, 0.0);
     }
 
+    pub(crate) fn save_waiting_notes(&mut self) {
+        if std::mem::take(&mut self.has_notes_waiting) && self.screen == Screen::Notes {
+            self.notice = None;
+            self.save_notes();
+        }
+    }
+
     /// Offer the notes that are shown as a text file.
     pub(crate) fn save_notes(&mut self) {
         let columns = if self.is_phone() { Columns::phone(self.cv.width) } else { Columns::new(self.cv.width) };
         self.set_notebook(&columns);
         let mut parts = Vec::new();
+        self.has_notes_waiting = false;
         for section in self.notebook.sections.clone() {
             let notes = self.notebook.books[section.book].clone();
             let Some(index) = self.lib.index(&notes.book_id) else { continue };
-            let pages = self.pages_of(index, notes.entries.iter().map(|e| e.place).collect());
+            let places: Vec<Place> = notes.entries.iter().map(|e| e.place.into()).collect();
+            let key = self.count_job(index, &self.sheet(), places.clone()).key;
+            let pages = self.pages_of(index, places);
+            self.has_notes_waiting |= pages.is_none() && !self.uncountable.contains(&key);
             let book = &self.lib.books[index];
             let names = [book.title.as_str(), book.author.as_str()];
             let names: Vec<&str> = names.into_iter().filter(|n| !n.is_empty()).collect();
@@ -338,7 +349,9 @@ impl App {
                 parts.extend(page.map(|page| format!("Page {page}")));
             }
         }
-        if !parts.is_empty() {
+        if self.has_notes_waiting {
+            self.notice = Some("Your notes will be saved once their pages have been counted.".into());
+        } else if !parts.is_empty() {
             let text = parts.join("\n\n") + "\n";
             self.requests.push(Request::SaveText { name: "Kruthi notes.md".into(), text });
         }

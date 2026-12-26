@@ -1,7 +1,7 @@
 //! The books on this computer and how they stand on their shelves.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use kruthi_core::{BookCard, BookRecord, KruthiEngine, KruthiError, ReadingProgress, Shelf};
@@ -21,6 +21,10 @@ impl Folders {
         std::fs::create_dir_all(folders.books())?;
         std::fs::create_dir_all(folders.covers())?;
         Ok(folders)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The usual place on this system, or `KRUTHI_HOME`.
@@ -71,14 +75,16 @@ impl Folders {
         self.books().join(format!("{}.epub", file_name(book_id)))
     }
 
-    /// The file of a book that was saved as `file`. The whole library can have been moved since.
-    fn find_book(&self, book_id: &str, file: Option<PathBuf>) -> PathBuf {
-        let Some(file) = file else { return self.book_file(book_id) };
-        if file.exists() {
-            return file;
+    /// Where the file of a book is now. `saved` is its full path, which is wrong once the whole
+    /// folder has been moved, such as to another computer.
+    fn find_book_file(&self, book_id: &str, saved: Option<&str>) -> PathBuf {
+        let Some(saved) = saved else { return self.book_file(book_id) };
+        if Path::new(saved).exists() {
+            return saved.into();
         }
-        let moved = file.file_name().map(|name| self.books().join(name)).filter(|f| f.exists());
-        moved.unwrap_or(file)
+        let name = saved.rsplit(['/', '\\']).next().unwrap_or_default();
+        let moved = self.books().join(name);
+        if !name.is_empty() && moved.exists() { moved } else { self.book_file(book_id) }
     }
 
     /// The cover that came with the book.
@@ -102,10 +108,41 @@ pub(crate) fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let part = unfinished(path);
     let mut file = std::fs::File::create(&part)?;
     file.write_all(data)?;
-    // Or a power cut could leave the new name with nothing in it.
+    // Else the new name can reach the disk before the data does.
     file.sync_all()?;
-    drop(file);
     std::fs::rename(part, path)
+}
+
+/// Like [`write_whole`], with the contents of another file. Does nothing if `to` has them.
+pub(crate) fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    if has_same_contents(from, to).unwrap_or(false) {
+        return Ok(());
+    }
+    let part = unfinished(to);
+    let mut file = std::fs::File::create(&part)?;
+    std::io::copy(&mut std::fs::File::open(from)?, &mut file)?;
+    file.sync_all()?;
+    std::fs::rename(part, to)
+}
+
+fn has_same_contents(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let len = left.len().min(right.len());
+        if len == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..len] != right[..len] {
+            return Ok(false);
+        }
+        a.consume(len);
+        b.consume(len);
+    }
 }
 
 /// `book_id` as part of a file name. IDs from other devices can hold anything.
@@ -159,7 +196,7 @@ impl Book {
         Self {
             title: card.title.clone().unwrap_or(record.title),
             author: card.author.clone().unwrap_or(author),
-            file: folders.find_book(&record.id, record.file_path.map(PathBuf::from)),
+            file: folders.find_book_file(&record.id, record.file_path.as_deref()),
             cover,
             own_cover,
             chosen_cover,

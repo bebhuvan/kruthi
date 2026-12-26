@@ -455,3 +455,28 @@ fn a_ribbon_marks_a_page() {
     assert_eq!(app.reader.as_ref().unwrap().place, place);
     assert!(!app.has_panel());
 }
+
+#[test]
+fn a_screen_reader_turns_one_page_at_a_time() {
+    for (width, height) in [(360, 800), (411, 914), (430, 932)] {
+        let home = Home::new(&format!("phone-described-{width}"));
+        let mut app = read(&home);
+        app.set_described(true);
+        app.go_to((1, 0), false);
+        for has_buttons in [false, true] {
+            for (name, by) in [("Next page", 1), ("Next page", 1), ("Previous page", -1)] {
+                app.phone.has_buttons = has_buttons;
+                draw_at(&mut app, width, height);
+                let page = |app: &App| match app.reader.as_ref().unwrap().at {
+                    crate::reader::Leaf::Page { chapter: 1, page } => page as i32,
+                    at => panic!("{at:?}"),
+                };
+                let before = page(&app);
+                let id = app.describe().nodes.iter().find(|n| n.name == name).unwrap().id;
+                app.press_node(id);
+                draw_at(&mut app, width, height);
+                assert_eq!(page(&app), before + by, "{name}, buttons: {has_buttons}");
+            }
+        }
+    }
+}

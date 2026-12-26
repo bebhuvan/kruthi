@@ -1,7 +1,7 @@
 //! Speaks with the voices of the system, through the program that each system has for it.
 //!
-//! The text of a book never becomes part of a command: it is given to the program as its input,
-//! or as one argument that cannot be taken for an option.
+//! The text of a book never becomes part of a command, which other people on the computer could
+//! see: it is given to the program as its input.
 
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+#[cfg(target_os = "linux")]
+mod dispatcher;
 
 use crate::app::{Speech, Spoken};
 
@@ -21,27 +24,33 @@ pub struct Voice {
     now: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
 }
 
-/// A program to try, and whether it reads the text from its input.
+/// A program to try, which reads the text from its input.
 struct Speaker {
     command: Command,
-    reads_input: bool,
 }
 
 impl Voice {
     /// Speak on another thread, and tell `done` how it ended, unless it was stopped.
     pub fn say(&mut self, speech: Speech, done: impl FnOnce(u32, Spoken) + Send + 'static) {
-        let before = self.now.take();
-        if let Some((stop, _)) = &before {
+        let last = self.now.take();
+        if let Some((stop, _)) = &last {
             stop.store(true, Ordering::Relaxed);
         }
         let stop = Arc::new(AtomicBool::new(false));
         let is_stopped = Arc::clone(&stop);
         let waiting = std::thread::spawn(move || {
-            // Silencing the one before would also silence this one.
-            if let Some((_, before)) = before {
-                let _ = before.join();
+            // Until the last one is quiet, its end could be taken for the end of this one.
+            if let Some((_, waiting)) = last {
+                let _ = waiting.join();
             }
             if is_stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(how) = dispatcher::say(&speech, pace(&speech), &is_stopped) {
+                if how == dispatcher::How::Spoken {
+                    done(speech.id, Spoken::Done);
+                }
                 return;
             }
             for speaker in speakers(&speech) {
@@ -59,7 +68,8 @@ impl Voice {
     }
 
     pub fn hush(&mut self) {
-        if let Some((stop, _)) = self.now.take() {
+        // The thread is kept, for the next one to wait for.
+        if let Some((stop, _)) = &self.now {
             stop.store(true, Ordering::Relaxed);
         }
     }
@@ -82,10 +92,8 @@ fn pace(speech: &Speech) -> f32 {
 
 /// Returns whether the program is there and could speak.
 fn run(speaker: Speaker, text: &str, stop: &AtomicBool) -> bool {
-    let Speaker { mut command, reads_input } = speaker;
-    // Speech Dispatcher speaks for its program, and goes on without it.
-    let is_spoken_by_another = cfg!(target_os = "linux") && !reads_input;
-    command.stdin(if reads_input { Stdio::piped() } else { Stdio::null() });
+    let Speaker { mut command } = speaker;
+    command.stdin(Stdio::piped());
     command.stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -102,7 +110,7 @@ fn run(speaker: Speaker, text: &str, stop: &AtomicBool) -> bool {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
             Ok(None) if stop.load(Ordering::Relaxed) => {
-                end(&mut child, is_spoken_by_another);
+                end(&mut child);
                 return true;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(30)),
@@ -111,29 +119,17 @@ fn run(speaker: Speaker, text: &str, stop: &AtomicBool) -> bool {
     }
 }
 
-fn end(child: &mut Child, is_spoken_by_another: bool) {
+fn end(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
-    if is_spoken_by_another {
-        if let Ok(mut cancel) = Command::new("spd-say").arg("-C").stderr(Stdio::null()).spawn() {
-            let _ = cancel.wait();
-        }
-    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn speakers(speech: &Speech) -> Vec<Speaker> {
-    // From -100 to 100, where 100 is about three times as fast.
-    let rate = ((pace(speech) - 1.0) * if speech.pace < 100 { 100.0 } else { 50.0 }).round();
-    let mut dispatcher = Command::new("spd-say");
-    dispatcher.args(["-w", "-l", &speech.language, "-r", &rate.to_string(), "--", &speech.text]);
     let speed = (WORDS * pace(speech)).round().to_string();
     let mut espeak = Command::new("espeak-ng");
     espeak.args(["-v", &speech.language, "-s", &speed, "--stdin"]);
-    vec![
-        Speaker { command: dispatcher, reads_input: false },
-        Speaker { command: espeak, reads_input: true },
-    ]
+    vec![Speaker { command: espeak }]
 }
 
 #[cfg(target_os = "macos")]
@@ -149,7 +145,7 @@ fn speakers(speech: &Speech) -> Vec<Speaker> {
         };
         command.args(["-v", &voice]);
     }
-    vec![Speaker { command, reads_input: true }]
+    vec![Speaker { command }]
 }
 
 /// The first voice for a language in the list of a Mac, where each line is a name, the language
@@ -179,12 +175,13 @@ fn speakers(speech: &Speech) -> Vec<Speaker> {
     // From -10 to 10, where 10 is three times as fast.
     let rate = (pace(speech).ln() / 3.0_f32.ln() * 10.0).round();
     // By its full path, so that no other program of that name is started.
-    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let program = std::path::Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut command = Command::new(program);
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut command = Command::new(
+        std::path::Path::new(&windows).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+    );
     command.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
     command.env("KRUTHI_LANGUAGE", &speech.language).env("KRUTHI_RATE", rate.to_string());
-    vec![Speaker { command, reads_input: true }]
+    vec![Speaker { command }]
 }
 
 #[cfg(test)]

@@ -199,11 +199,7 @@ impl App {
         for c in text.chars() {
             let side = if units < caret { &mut before } else { &mut after };
             units += c.len_utf16();
-            if c.is_whitespace() {
-                side.push(' ');
-            } else if !c.is_control() {
-                side.push(c);
-            }
+            side.extend(super::in_paragraph(c));
         }
         let field = Field { caret: before.len(), text: before + &after };
         if self.fields.insert(id, field.clone()).is_none_or(|old| old.text != field.text) {
@@ -450,10 +446,17 @@ impl App {
         if self.is_phone() && self.screen == Screen::Reading && !is_on_zone {
             return self.tap_page(x, y);
         }
+        self.act_for_finger(|app| {
+            app.input(Input::Move(x, y));
+            app.input(Input::Press);
+            app.input(Input::Release);
+        });
+    }
+
+    /// Do something that was asked for by touch, and see to what only a phone needs.
+    pub(super) fn act_for_finger(&mut self, act: impl FnOnce(&mut Self)) {
         let (before, field) = (self.screen.clone(), self.field);
-        self.input(Input::Move(x, y));
-        self.input(Input::Press);
-        self.input(Input::Release);
+        act(self);
         // Nothing stays under a finger that has left. In the wide reader, the buttons at the
         // top are found by touching near them.
         if self.is_phone() || self.screen != Screen::Reading {
