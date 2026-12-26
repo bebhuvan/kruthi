@@ -141,7 +141,7 @@ pub fn layout_chapter_with_config(
         bg: None,
         left_accent: None,
         depth: 0,
-        tables: 0,
+        is_in_cell: false,
     };
 
     let mut flow = Vec::with_capacity((doc.blocks.len() * 2).min(MAX_INITIAL_CAPACITY));
@@ -195,9 +195,6 @@ impl Stage1Arena {
     }
 }
 
-/// Tables inside each other beyond this have their cells one below the other.
-const MAX_TABLES_INSIDE: usize = 3;
-
 #[derive(Debug, Clone, Copy)]
 struct BoxContext {
     x: f32,
@@ -205,8 +202,8 @@ struct BoxContext {
     bg: Option<Color>,
     left_accent: Option<(f32, Color)>,
     depth: usize,
-    /// How many tables with cells side by side this is in.
-    tables: usize,
+    /// Inside a cell that is set beside others, where rows are not taken apart.
+    is_in_cell: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -444,7 +441,7 @@ fn inset_context(ctx: BoxContext, block: &Block, font_px: f32, viewport: &Viewpo
         bg: block.style.background_color.or(ctx.bg),
         left_accent: ctx.left_accent,
         depth: ctx.depth,
-        tables: ctx.tables,
+        is_in_cell: ctx.is_in_cell,
     }
 }
 
@@ -1177,112 +1174,6 @@ fn lower_table(
     }
 }
 
-/// What is in a table cell, as if it stood alone.
-#[allow(clippy::too_many_arguments)]
-fn lower_cell(
-    cell: &Block,
-    ctx: BoxContext,
-    viewport: &Viewport,
-    measurer: &dyn TextMeasurer,
-    kp_config: &KnuthPlassConfig,
-    scratch: &mut KpScratch,
-    arena: &mut Stage1Arena,
-    out: &mut Vec<FlowItem>,
-) {
-    if !cell.children.is_empty() {
-        lower_blocks(
-            &cell.children,
-            ctx,
-            viewport,
-            measurer,
-            kp_config,
-            scratch,
-            arena,
-            out,
-        );
-    } else if !cell.inlines.is_empty() {
-        let (line_start, line_len, item_start) = typeset_inlines(
-            &cell.inlines,
-            &cell.style,
-            ctx.x,
-            ctx.width,
-            0.0,
-            viewport,
-            measurer,
-            kp_config,
-            scratch,
-            arena,
-        );
-        if line_len > 0 {
-            out.push(FlowItem {
-                margin_top: 0.0,
-                margin_bottom: 0.0,
-                break_before: BreakBehavior::Auto,
-                break_after: BreakBehavior::Auto,
-                break_inside_avoid: false,
-                keep_with_next: false,
-                orphans: 1,
-                widows: 1,
-                char_offset_start: cell.char_offset,
-                char_offset_end: cell.char_offset + cell.char_len,
-                content: FlowContent::Lines {
-                    line_start,
-                    line_len,
-                    item_start,
-                    decoration: None,
-                    list_marker: None,
-                },
-            });
-        }
-    }
-}
-
-/// The cells of a row one below the other, which can go on over several pages.
-#[allow(clippy::too_many_arguments)]
-fn lower_cells_in_turn(
-    row: &Block,
-    inner: BoxContext,
-    viewport: &Viewport,
-    measurer: &dyn TextMeasurer,
-    kp_config: &KnuthPlassConfig,
-    scratch: &mut KpScratch,
-    arena: &mut Stage1Arena,
-    out: &mut Vec<FlowItem>,
-) {
-    let first = out.len();
-    for cell in &row.children {
-        let ctx = BoxContext {
-            bg: cell.style.background_color,
-            left_accent: None,
-            depth: inner.depth + 1,
-            ..inner
-        };
-        lower_cell(cell, ctx, viewport, measurer, kp_config, scratch, arena, out);
-    }
-    let end = row.char_offset + row.char_len;
-    if let Some(item) = out.get_mut(first) {
-        item.break_before = row.style.break_before;
-        out.push(FlowItem {
-            margin_top: 3.0,
-            margin_bottom: 3.0,
-            break_before: BreakBehavior::Auto,
-            break_after: row.style.break_after,
-            break_inside_avoid: false,
-            keep_with_next: false,
-            orphans: 1,
-            widows: 1,
-            char_offset_start: end,
-            char_offset_end: end,
-            content: FlowContent::Rule {
-                x: inner.x,
-                width: inner.width,
-                thickness: 1.0,
-                color: Some(Color::rgb(200, 200, 200)),
-            },
-        });
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn lower_table_row(
     row: &Block,
@@ -1297,10 +1188,6 @@ fn lower_table_row(
 ) {
     if inner.depth >= MAX_BLOCK_DEPTH {
         return;
-    }
-    // Each try sets the text of the tables inside once more.
-    if inner.tables >= MAX_TABLES_INSIDE {
-        return lower_cells_in_turn(row, inner, viewport, measurer, kp_config, scratch, arena, out);
     }
     let col_w = (inner.width / num_cols as f32).max(1.0);
     let pad_x = 4.0_f32.min(col_w * 0.2);
@@ -1325,10 +1212,9 @@ fn lower_table_row(
             bg: cell.style.background_color,
             left_accent: None,
             depth: inner.depth + 1,
-            tables: inner.tables + 1,
+            is_in_cell: true,
         };
-        let mut cell_flow = Vec::new();
-        lower_cell(cell, cell_ctx, viewport, measurer, kp_config, scratch, arena, &mut cell_flow);
+        let cell_flow = lower_cell(cell, cell_ctx, viewport, measurer, kp_config, scratch, arena);
 
         // Render cell_flow vertically starting at y = pad_y.
         let mut cy = pad_y;
@@ -1345,8 +1231,31 @@ fn lower_table_row(
     }
 
     let row_height = (max_cell_h + 2.0 * pad_y).max(viewport.safe_base_font_size());
-    if row_height > viewport.content_height() {
-        return lower_cells_in_turn(row, inner, viewport, measurer, kp_config, scratch, arena, out);
+    if row_height > viewport.content_height() && !inner.is_in_cell {
+        // No page can hold it, so its cells follow each other like other text.
+        let start = out.len();
+        for cell in &row.children {
+            let cell_ctx = BoxContext {
+                x: inner.x + pad_x,
+                width: (inner.width - 2.0 * pad_x).max(1.0),
+                bg: cell.style.background_color,
+                left_accent: None,
+                depth: inner.depth + 1,
+                is_in_cell: false,
+            };
+            let mut flow = lower_cell(cell, cell_ctx, viewport, measurer, kp_config, scratch, arena);
+            if let Some(first) = flow.first_mut() {
+                first.margin_top = first.margin_top.max(viewport.safe_base_font_size() * 0.5);
+            }
+            out.append(&mut flow);
+        }
+        if let [first, ..] = &mut out[start..] {
+            first.break_before = row.style.break_before;
+        }
+        if let [.., last] = &mut out[start..] {
+            last.break_after = row.style.break_after;
+        }
+        return;
     }
     out.push(FlowItem {
         margin_top: 0.0,
@@ -1365,6 +1274,66 @@ fn lower_table_row(
             bottom_rule: Some((inner.x, inner.width, 1.0)),
         },
     });
+}
+
+/// What is in a cell, from top to bottom.
+fn lower_cell(
+    cell: &Block,
+    ctx: BoxContext,
+    viewport: &Viewport,
+    measurer: &dyn TextMeasurer,
+    kp_config: &KnuthPlassConfig,
+    scratch: &mut KpScratch,
+    arena: &mut Stage1Arena,
+) -> Vec<FlowItem> {
+    let mut cell_flow = Vec::new();
+    if !cell.children.is_empty() {
+        lower_blocks(
+            &cell.children,
+            ctx,
+            viewport,
+            measurer,
+            kp_config,
+            scratch,
+            arena,
+            &mut cell_flow,
+        );
+    } else if !cell.inlines.is_empty() {
+        let (line_start, line_len, item_start) = typeset_inlines(
+            &cell.inlines,
+            &cell.style,
+            ctx.x,
+            ctx.width,
+            0.0,
+            viewport,
+            measurer,
+            kp_config,
+            scratch,
+            arena,
+        );
+        if line_len > 0 {
+            cell_flow.push(FlowItem {
+                margin_top: 0.0,
+                margin_bottom: 0.0,
+                break_before: BreakBehavior::Auto,
+                break_after: BreakBehavior::Auto,
+                break_inside_avoid: false,
+                keep_with_next: false,
+                orphans: 1,
+                widows: 1,
+                char_offset_start: cell.char_offset,
+                char_offset_end: cell.char_offset + cell.char_len,
+                content: FlowContent::Lines {
+                    line_start,
+                    line_len,
+                    item_start,
+                    decoration: None,
+                    list_marker: None,
+                },
+            });
+        }
+    }
+    cell_flow
 }
 
 fn emit_flow_item_unpaginated(
@@ -1518,6 +1487,25 @@ fn fit_image_dimensions(
     }
 }
 
+/// Width and height of a picture in a line, in the `room` it has.
+pub(crate) fn line_image_size(
+    width: Option<u32>,
+    height: Option<u32>,
+    base_font_size: f32,
+    room: (f32, f32),
+) -> (f32, f32) {
+    // A picture that is not known is as wide as a few letters.
+    let is_unknown = width.is_none() && height.is_none();
+    let guess = is_unknown.then_some((base_font_size * 4.0) as u32);
+    fit_image_dimensions(width.or(guess), height, room.0, room.1)
+}
+
+/// The room for pictures inside a block, whose padding is on the page with them.
+fn image_room(style: &ComputedBlockStyle, viewport: &Viewport) -> f32 {
+    let padding = (style.padding_top_em + style.padding_bottom_em).max(0.0) * block_font_px(style, viewport);
+    (viewport.content_height() - padding).max(viewport.content_height() * 0.25)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn typeset_inlines(
     inlines: &[Inline],
@@ -1559,6 +1547,7 @@ fn typeset_inlines(
     } else {
         0.0
     };
+    let kp_config = &KnuthPlassConfig { max_image_height: image_room(block_style, viewport), ..*kp_config };
     // Kannada words are long and can be divided almost anywhere. When the right edge is
     // uneven anyway, let it be a little more so rather than divide a word on every line.
     let relaxed;
@@ -1590,6 +1579,13 @@ fn typeset_inlines(
         scratch.inline_fonts = inline_fonts;
         return (0, 0, 0);
     }
+
+    // A first word that has no room after the indent starts further to the left.
+    let first_word: f32 = items
+        .iter()
+        .map_while(|item| if let KpItem::Box { width, .. } = item { Some(*width) } else { None })
+        .sum();
+    let first_line_indent = first_line_indent.min((avail - first_word).max(0.0));
 
     let mut broken = std::mem::take(&mut scratch.lines);
     break_items_into(&items, avail, first_line_indent, kp_config, scratch, &mut broken);
@@ -1838,41 +1834,25 @@ fn build_typeset_line(
     let mut max_ascent = base_line_height * 0.72;
     let mut max_descent = base_line_height * 0.18;
 
-    if inlines.len() == 1 {
-        if let Some((spec, fm)) = &inline_fonts[0] {
-            let lh = spec.size_px * eff_lh;
-            if lh > line_height {
-                line_height = lh;
-            }
-            if fm.ascent > max_ascent {
-                max_ascent = fm.ascent;
-            }
-            if fm.descent > max_descent {
-                max_descent = fm.descent;
-            }
-        } else if let Inline::Image { width, height, .. } = &inlines[0] {
-            let (_, img_h) = fit_image_dimensions(
-                *width,
-                *height,
-                line_avail,
-                viewport.content_height(),
-            );
-            if img_h > line_height {
-                line_height = img_h;
-            }
+    if let ([_], Some((spec, fm))) = (inlines, &inline_fonts[0]) {
+        let lh = spec.size_px * eff_lh;
+        if lh > line_height {
+            line_height = lh;
+        }
+        if fm.ascent > max_ascent {
+            max_ascent = fm.ascent;
+        }
+        if fm.descent > max_descent {
+            max_descent = fm.descent;
         }
     } else {
         for item in &items[line.start_item..line.end_item] {
-            if let KpItem::Box { slice, is_image, .. } = *item {
+            if let KpItem::Box { width: box_width, slice, is_image } = *item {
                 if is_image {
                     if let Inline::Image { width, height, .. } = &inlines[slice.inline_idx as usize]
                     {
-                        let (_, img_h) = fit_image_dimensions(
-                            *width,
-                            *height,
-                            line_avail,
-                            viewport.content_height(),
-                        );
+                        let room = (box_width, image_room(block_style, viewport));
+                        let (_, img_h) = line_image_size(*width, *height, base_font_size, room);
                         if img_h > line_height {
                             line_height = img_h;
                         }
@@ -1944,12 +1924,8 @@ fn build_typeset_line(
                         ..
                     } = &inlines[slice.inline_idx as usize]
                     {
-                        let (_, img_h) = fit_image_dimensions(
-                            *iw,
-                            *ih,
-                            line_avail,
-                            viewport.content_height(),
-                        );
+                        let room = (width, image_room(block_style, viewport));
+                        let (_, img_h) = line_image_size(*iw, *ih, base_font_size, room);
                         let y_off = (line_height - img_h).max(0.0) * 0.5;
                         out_items.push(DisplayItem::Image {
                             x: cursor_x,

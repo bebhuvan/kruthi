@@ -7,6 +7,7 @@
 use kruthi_epub::{ComputedBlockStyle, Inline, TextAlign, WhiteSpace};
 
 use crate::akshara::aksharas;
+use crate::paginate::line_image_size;
 use crate::metrics::{is_wide_char, FontMetrics, FontSpec, TextMeasurer, MAX_FONT_SIZE_PX};
 use crate::shaped_tokens::{drop_last_break, ShapedTokenizer};
 
@@ -40,6 +41,8 @@ pub struct KnuthPlassConfig {
     /// Divide long Kannada words between syllables (default `true`). Needs a measurer with
     /// real fonts. A divided word counts as broken at a soft hyphen.
     pub hyphenate: bool,
+    /// Most room for a picture in a line (default: no limit).
+    pub max_image_height: f32,
 }
 
 impl Default for KnuthPlassConfig {
@@ -53,6 +56,7 @@ impl Default for KnuthPlassConfig {
             soft_hyphen_penalty: 50.0,
             explicit_hyphen_penalty: 50.0,
             hyphenate: true,
+            max_image_height: f32::INFINITY,
         }
     }
 }
@@ -341,11 +345,12 @@ fn tokenize_inlines_inner(
             }
             Inline::Image {
                 width,
+                height,
                 char_offset,
                 ..
             } => {
-                let raw_w = width.map(|w| w as f32).unwrap_or(safe_base_font_size * 4.0);
-                let img_w = raw_w.clamp(1.0, max_box_width);
+                let room = (max_box_width, config.max_image_height);
+                let (img_w, _) = line_image_size(*width, *height, safe_base_font_size, room);
                 if unbroken_width > 0.0 && unbroken_width + img_w > max_box_width {
                     out_items.push(KpItem::Penalty {
                         width: 0.0,

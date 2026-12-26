@@ -60,6 +60,28 @@ impl ChapterLayout {
     }
 }
 
+impl ChapterLayout {
+    /// The image that a page begins with: its offset and the number of other images before it
+    /// at that offset, for [`Self::page_for_image`].
+    pub fn image_at_top(&self, page: usize) -> Option<(usize, usize)> {
+        let images = |page: &PageDisplayList, offset: usize| {
+            let is_there = |i: &&DisplayItem| {
+                matches!(i, DisplayItem::Image { char_offset_start, .. } if *char_offset_start == offset)
+            };
+            page.items.iter().filter(is_there).count()
+        };
+        let first = self.pages.get(page)?.items.iter().find_map(|item| match item {
+            DisplayItem::Image { char_offset_start, .. } => Some(Some(*char_offset_start)),
+            DisplayItem::TextRun { char_offset_start, char_offset_end, .. } => {
+                (char_offset_end > char_offset_start).then_some(None)
+            }
+            _ => None,
+        });
+        let offset = first??;
+        Some((offset, self.pages[..page].iter().map(|p| images(p, offset)).sum()))
+    }
+}
+
 /// Positioned display list for a single page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PageDisplayList {

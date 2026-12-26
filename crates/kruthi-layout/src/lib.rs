@@ -21,7 +21,7 @@ pub use knuth_plass::{
 pub use locator::{
     generate_cfi, parse_cfi, resolve_anchor, resolve_cfi, resolve_parsed_cfi, AnchorResolution,
     CfiError, CfiStep, HighlightAnchor, Locator, ParsedCfi, ResolutionTier, TextQuoteSelector,
-    DEFAULT_QUOTE_CONTEXT_CHARS,
+    CONTEXT_CHARS, DEFAULT_QUOTE_CONTEXT_CHARS,
 };
 pub use metrics::{
     FontMetrics, FontSpec, MonospaceMeasurer, ProportionalMeasurer, TextMeasurer, MAX_FONT_SIZE_PX,

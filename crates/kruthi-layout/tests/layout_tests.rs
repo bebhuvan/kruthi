@@ -1994,6 +1994,100 @@ fn deeply_nested_groups_are_measured_once() {
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
 
+/// Every text run and picture ends inside its page, and every character is there once.
+fn assert_all_is_shown(layout: &kruthi_layout::ChapterLayout, expected: usize) {
+    let viewport = Viewport::default();
+    let mut shown = 0;
+    for page in &layout.pages {
+        for item in &page.items {
+            let (x, y, width, height) = match item {
+                DisplayItem::TextRun { x, y, width, height, char_offset_start, char_offset_end, .. } => {
+                    shown += char_offset_end - char_offset_start;
+                    (*x, *y, *width, *height)
+                }
+                DisplayItem::Image { x, y, width, height, .. } => (*x, *y, *width, *height),
+                _ => continue,
+            };
+            assert!(y + height <= viewport.height - viewport.margin_bottom + 0.5, "page {}", page.page_index);
+            assert!(x + width <= viewport.width - viewport.margin_right + 0.5, "page {}", page.page_index);
+        }
+    }
+    assert!(shown >= expected, "{shown} of {expected} characters");
+    assert!(layout.pages.windows(2).all(|p| p[0].char_offset_end <= p[1].char_offset_end));
+}
+
+#[test]
+fn table_rows_taller_than_a_page_go_on_over_the_next_ones() {
+    let paragraph = format!("<p>{}</p>", "word ".repeat(100).trim_end());
+    for (what, row) in [
+        ("one cell", format!("<td>{}</td>", paragraph.repeat(20))),
+        ("two cells", format!("<td>{0}</td><td>{0}</td>", paragraph.repeat(10))),
+        ("words alone", format!("<td>{0}</td><td>{0}</td>", "word ".repeat(1000))),
+        ("a table in it", format!("<td><table><tr><td>{}</td></tr></table></td>", paragraph.repeat(20))),
+    ] {
+        let layout = layout_html(&format!("<p>before</p><table><tr>{row}</tr></table><p>after</p>"));
+        assert!(layout.pages.len() >= 3, "{what}: {} pages", layout.pages.len());
+        // Spaces where a line ends are not drawn.
+        assert_all_is_shown(&layout, 2000 * 4);
+    }
+    // One that fits stays a row.
+    let layout = layout_html("<table><tr><td>one</td><td>two</td></tr></table>");
+    let places: Vec<(f32, f32)> = layout.pages[0].items.iter().filter_map(|item| match item {
+        DisplayItem::TextRun { x, y, .. } => Some((*x, *y)),
+        _ => None,
+    }).collect();
+    assert!(places[0].0 < places[1].0 && places[0].1 == places[1].1);
+}
+
+fn pictures(layout: &kruthi_layout::ChapterLayout) -> Vec<(f32, f32)> {
+    let items = layout.pages.iter().flat_map(|page| &page.items);
+    items.filter_map(|item| match item {
+        DisplayItem::Image { width, height, .. } => Some((*width, *height)),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn pictures_keep_their_shape() {
+    for (w, h) in [(600, 900), (3000, 400), (300, 5000), (40, 20)] {
+        let picture = format!("<img src='p.png' width='{w}' height='{h}'/>");
+        for body in [
+            format!("<div>{picture}</div>"),
+            format!("<p>words {picture} words</p>"),
+            format!("<p style='padding:2em 1em'>words {picture}</p>"),
+            format!("<table><tr><td>{picture}</td><td>words</td></tr></table>"),
+        ] {
+            let layout = layout_html(&body);
+            let (width, height) = pictures(&layout)[0];
+            let ratio = width / height * h as f32 / w as f32;
+            assert!((0.97..1.03).contains(&ratio), "{body}: {width}x{height}");
+            assert_all_is_shown(&layout, 0);
+        }
+    }
+}
+
+#[test]
+fn a_long_first_word_stays_within_the_margin() {
+    let word = "W".repeat(45);
+    let layout = layout_html(&format!("<p style='text-indent:3em'>{word} and more words</p>"));
+    assert_all_is_shown(&layout, 45);
+}
+
+#[test]
+fn a_page_can_be_found_by_the_picture_it_begins_with() {
+    let picture = "<div><img src='p.png' width='600' height='900'/></div>";
+    let words = format!("<p>{}</p>", "word ".repeat(300));
+    let layout = layout_html(&format!("{0}{1}{0}{0}{0}<p>short</p>{0}{1}", picture.repeat(2), words));
+    assert!(layout.pages.len() > 8);
+    for (index, page) in layout.pages.iter().enumerate() {
+        let found = match layout.image_at_top(index) {
+            Some((offset, skip)) => layout.page_for_image(offset, skip),
+            None => layout.page_for_char_offset(page.char_offset_start),
+        };
+        assert_eq!(found, Some(index));
+    }
+}
+
 /// Every page of a chapter with tables, whose words are all shown once and inside the page.
 fn check_table_pages(rows: &str) -> usize {
     let html = format!("<html><body><p>Before.</p><table>{rows}</table><p>After.</p></body></html>");

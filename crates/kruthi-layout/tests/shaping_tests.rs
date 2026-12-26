@@ -684,3 +684,13 @@ fn room_between_letters_and_words() {
         }
     }
 }
+
+#[test]
+fn a_word_of_a_million_letters_does_not_take_quadratic_time() {
+    let started = std::time::Instant::now();
+    let fonts = fonts();
+    for text in ["a".repeat(1_000_000), "ಕ".repeat(200_000)] {
+        layout_chapter(&paragraph(&text, TextAlign::Left), &viewport(400.0), &fonts);
+    }
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

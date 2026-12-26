@@ -571,6 +571,75 @@ impl HighlightAnchor {
     }
 }
 
+/// How much of the text next to a quote must match for a short quote to be trusted.
+pub const CONTEXT_CHARS: usize = 16;
+
+impl HighlightAnchor {
+    pub fn has_context(&self) -> bool {
+        !self.quote.prefix.is_empty() || !self.quote.suffix.is_empty()
+    }
+
+    /// Whether the text around the range is what the anchor remembers.
+    ///
+    /// A full-length match on one side is enough. Less text was recorded only if the quote
+    /// is near the edge of its chapter, and a character or two proves nothing. Then both
+    /// sides must match, and a short side must be at the edge of the chapter again.
+    pub fn context_matches(&self, doc: &ChapterDocument, start_char: usize, end_char: usize) -> bool {
+        let text = &doc.plain_text;
+        let Some((start, end)) = char_range_to_byte_range(text, start_char, end_char) else { return false };
+        let prefix = side_matches(self.quote.prefix.chars().rev(), text[..start].chars().rev());
+        let suffix = side_matches(self.quote.suffix.chars(), text[end..].chars());
+        prefix == SideMatch::Full
+            || suffix == SideMatch::Full
+            || (self.has_context() && prefix == SideMatch::ToEdge && suffix == SideMatch::ToEdge)
+    }
+
+    /// Whether the words are at this place, with the same text around them. The same words
+    /// can stand there by chance in another edition, such as "The" or a refrain.
+    pub fn is_at(&self, doc: &ChapterDocument, start_char: usize, end_char: usize) -> bool {
+        start_char < end_char
+            && end_char <= doc.total_chars
+            && char_range_to_byte_range(&doc.plain_text, start_char, end_char)
+                .is_some_and(|(start, end)| doc.plain_text[start..end] == self.quote.exact)
+            && self.whole_context_matches(doc, start_char, end_char)
+    }
+
+    /// Whether everything that is remembered of the text on both sides is there. Verses with
+    /// the same refrain often have some of the text around it in common.
+    fn whole_context_matches(&self, doc: &ChapterDocument, start_char: usize, end_char: usize) -> bool {
+        char_range_to_byte_range(&doc.plain_text, start_char, end_char).is_some_and(|(start, end)| {
+            doc.plain_text[..start].ends_with(&self.quote.prefix) && doc.plain_text[end..].starts_with(&self.quote.suffix)
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SideMatch {
+    /// At least [`CONTEXT_CHARS`] agree.
+    Full,
+    /// Everything up to the edge of the chapter agrees, but that is not much.
+    ToEdge,
+    No,
+}
+
+/// Compare remembered text with the text that is there, reading away from the quote.
+fn side_matches(remembered: impl Iterator<Item = char>, mut actual: impl Iterator<Item = char>) -> SideMatch {
+    let mut matched = 0;
+    for expected in remembered.take(CONTEXT_CHARS) {
+        if actual.next() != Some(expected) {
+            return SideMatch::No;
+        }
+        matched += 1;
+    }
+    if matched == CONTEXT_CHARS {
+        SideMatch::Full
+    } else if actual.next().is_none() {
+        SideMatch::ToEdge
+    } else {
+        SideMatch::No
+    }
+}
+
 /// Which tier of the 4-tier anchoring cascade resolved a [`HighlightAnchor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolutionTier {
@@ -617,8 +686,8 @@ impl AnchorResolution {
 }
 
 /// Resolve a [`HighlightAnchor`] against `doc` using the 4-tier cascade:
-/// 1. `ExactOffset` (verified against `quote.exact`)
-/// 2. `Cfi` (EPUB CFI with `[id]` assertion resilience)
+/// 1. `ExactOffset` (if [`HighlightAnchor::is_at`] that place)
+/// 2. `Cfi` (EPUB CFI with `[id]` assertion resilience, verified in the same way)
 /// 3. `TextQuote` (exact match disambiguated by `prefix`/`suffix` + proximity)
 /// 4. `Fuzzy` (Stage 4a normalized exact match -> Stage 4b trigram-filtered banded Levenshtein)
 pub fn resolve_anchor(anchor: &HighlightAnchor, doc: &ChapterDocument) -> AnchorResolution {
@@ -629,21 +698,14 @@ pub fn resolve_anchor(anchor: &HighlightAnchor, doc: &ChapterDocument) -> Anchor
     // Tier 1: ExactOffset
     if anchor.start.chapter_index == doc.spine_index
         && anchor.end.chapter_index == doc.spine_index
-        && anchor.start.char_offset < anchor.end.char_offset
-        && anchor.end.char_offset <= doc.total_chars
+        && anchor.is_at(doc, anchor.start.char_offset, anchor.end.char_offset)
     {
-        if let Some((b0, b1)) =
-            char_range_to_byte_range(&doc.plain_text, anchor.start.char_offset, anchor.end.char_offset)
-        {
-            if doc.plain_text[b0..b1] == anchor.quote.exact {
-                return AnchorResolution::Resolved {
-                    start_char: anchor.start.char_offset,
-                    end_char: anchor.end.char_offset,
-                    tier: ResolutionTier::ExactOffset,
-                    confidence: 1.0,
-                };
-            }
-        }
+        return AnchorResolution::Resolved {
+            start_char: anchor.start.char_offset,
+            end_char: anchor.end.char_offset,
+            tier: ResolutionTier::ExactOffset,
+            confidence: 1.0,
+        };
     }
 
     // Tier 2: EPUB CFI
@@ -658,30 +720,15 @@ pub fn resolve_anchor(anchor: &HighlightAnchor, doc: &ChapterDocument) -> Anchor
                 .filter(|&e| e > cfi_start && e <= doc.total_chars)
                 .unwrap_or_else(|| (cfi_start + exact_chars).min(doc.total_chars));
 
-            if let Some((b0, b1)) = char_range_to_byte_range(&doc.plain_text, cfi_start, cfi_end) {
-                if doc.plain_text[b0..b1] == anchor.quote.exact {
-                    return AnchorResolution::Resolved {
-                        start_char: cfi_start,
-                        end_char: cfi_end,
-                        tier: ResolutionTier::Cfi,
-                        confidence: 1.0,
-                    };
-                }
-            }
-            // Fallback check using exact_chars from cfi_start if end_cfi shifted slightly.
+            // The end can have shifted slightly, so also try the length of the quote.
             let alt_end = (cfi_start + exact_chars).min(doc.total_chars);
-            if alt_end != cfi_end {
-                if let Some((b0, b1)) = char_range_to_byte_range(&doc.plain_text, cfi_start, alt_end)
-                {
-                    if doc.plain_text[b0..b1] == anchor.quote.exact {
-                        return AnchorResolution::Resolved {
-                            start_char: cfi_start,
-                            end_char: alt_end,
-                            tier: ResolutionTier::Cfi,
-                            confidence: 1.0,
-                        };
-                    }
-                }
+            if let Some(end_char) = [cfi_end, alt_end].into_iter().find(|&end| anchor.is_at(doc, cfi_start, end)) {
+                return AnchorResolution::Resolved {
+                    start_char: cfi_start,
+                    end_char,
+                    tier: ResolutionTier::Cfi,
+                    confidence: 1.0,
+                };
             }
         }
     }

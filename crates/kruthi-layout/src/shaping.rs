@@ -845,8 +845,10 @@ impl ShapedRun {
                 };
                 (1, width, None)
             } else {
-                let len = rest.find([' ', '\t', '\n']).unwrap_or(rest.len());
-                let len = if len > MAX_WORD_BYTES { cut_long_word(&rest[..len]) } else { len };
+                // No further than needed, so that a very long word is not searched again and again.
+                let near = &rest.as_bytes()[..rest.len().min(MAX_WORD_BYTES + 1)];
+                let len = near.iter().position(|b| matches!(b, b' ' | b'\t' | b'\n'));
+                let len = len.unwrap_or_else(|| if rest.len() > MAX_WORD_BYTES { cut_long_word(rest) } else { rest.len() });
                 let word = measurer.shape_word(&rest[..len], font).unwrap_or_default();
                 if from > 0 && text.as_bytes()[from - 1] == b' ' {
                     if let Some(space) = run.parts.last_mut() {
