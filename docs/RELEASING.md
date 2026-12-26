@@ -22,4 +22,5 @@ with a public test key instead.
 
 **If something is wrong**, move the tag `beta` back to the commit before and push it, which builds that
 version again. A library that a newer Kruthi has opened may not open in an older one, which then says so
-and changes nothing.
+and changes nothing. When that changes, say so in
+`packaging/beta.md`.
