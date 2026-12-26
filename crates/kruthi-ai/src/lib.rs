@@ -2,7 +2,7 @@
 //! synchronous streaming, and spoiler-free reading-position context assembly.
 //!
 //! # Features
-//! - `http-ureq` *(default)*: Enables [`UreqTransport`] backed by `ureq` (`rustls` + `gzip`,
+//! - `http-ureq` *(default, but left out of the apps)*: Enables [`UreqTransport`] backed by `ureq` (`rustls` + `gzip`,
 //!   zero async runtime). Disable with `--no-default-features` for WASM or custom transports
 //!   via [`build_provider_with_transport`].
 

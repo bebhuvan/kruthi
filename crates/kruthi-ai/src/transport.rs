@@ -1,8 +1,8 @@
 //! Lean, pluggable synchronous HTTP transport abstraction.
 //!
-//! When the default `http-ureq` feature is enabled, [`UreqTransport`] provides a
+//! When the `http-ureq` feature is enabled, [`UreqTransport`] provides a
 //! zero-async-runtime `ureq` 3.6 implementation backed by `rustls` and `gzip`.
-//! When compiled with `--no-default-features` (e.g. WASM), callers supply their
+//! Without it, callers supply their
 //! own [`HttpTransport`] implementation via [`crate::build_provider_with_transport`].
 
 use std::io::BufRead;
@@ -17,13 +17,28 @@ pub enum HttpMethod {
 }
 
 /// Outbound HTTP request passed to [`HttpTransport::send`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
     pub method: HttpMethod,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub timeout_ms: u64,
+}
+
+/// Without the values of the headers, which hold a person's API key, and without the body,
+/// which holds their book.
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &headers)
+            .field("body_len", &self.body.as_ref().map(Vec::len))
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 /// Streaming HTTP response returned by [`HttpTransport::send`].
@@ -42,7 +57,7 @@ pub trait HttpTransport: Send + Sync {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, AiError>;
 }
 
-/// Default `ureq` 3.6 HTTP transport (`rustls` + `gzip`, zero async runtime).
+/// The `ureq` 3.6 HTTP transport (`rustls` + `gzip`, zero async runtime).
 #[cfg(feature = "http-ureq")]
 #[derive(Debug, Clone)]
 pub struct UreqTransport {
@@ -66,6 +81,8 @@ impl UreqTransport {
 
         let agent_config = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // An API key must not follow to another address.
+            .max_redirects(0)
             .timeout_connect(timeout)
             .timeout_recv_response(timeout)
             .timeout_per_read(timeout)
@@ -77,6 +94,8 @@ impl UreqTransport {
         // ambient HTTP_PROXY / HTTPS_PROXY environment variables.
         let loopback_config = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // An API key must not follow to another address.
+            .max_redirects(0)
             .proxy(None)
             .timeout_connect(timeout)
             .timeout_recv_response(timeout)
@@ -168,6 +187,36 @@ impl HttpTransport for UreqTransport {
 #[cfg(all(test, feature = "http-ureq"))]
 mod tests {
     use super::*;
+
+    fn request(url: String) -> HttpRequest {
+        let headers = vec![("x-api-key".into(), "secret-key".into())];
+        HttpRequest { method: HttpMethod::Get, url, headers, body: Some(b"secret-page".to_vec()), timeout_ms: 2000 }
+    }
+
+    #[test]
+    fn a_request_is_printed_without_its_secrets() {
+        let printed = format!("{:?}", request("http://localhost/".into()));
+        assert!(printed.contains("x-api-key") && !printed.contains("secret"), "{printed}");
+    }
+
+    #[test]
+    fn a_key_does_not_follow_to_another_address() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        other.set_nonblocking(true).unwrap();
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", first.local_addr().unwrap());
+        let to = format!("http://{}/", other.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = first.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        assert_eq!(UreqTransport::new(2000).send(request(url)).unwrap().status, 302);
+        server.join().unwrap();
+        assert!(other.accept().is_err(), "nothing was sent to the other address");
+    }
 
     #[test]
     fn loopback_detection_handles_v4_v6_and_localhost() {
