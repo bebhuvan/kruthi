@@ -2,11 +2,11 @@
 
 A free, open source ebook reader for Linux, Windows and Mac, in English and Kannada.
 
-![The shelves in Kruthi, with the books being read on the first shelf](site/img/library-w.webp)
+![The shelves in Kruthi, with the books being read on the first shelf and the spines of finished ones below](site/img/library-w.webp)
 
 ![Moby-Dick open at two pages, with marked passages and a note in the margin](site/img/moby-w-white.webp)
 
-| Notes from every book, on one page | Typefaces, sizes and papers |
+| Notes from every book, on one page | Typefaces, sizes, spacing and backgrounds |
 | :--- | :--- |
 | ![The Notes page, with passages from two books](site/img/notes-w.webp) | ![Settings, beside a page that shows the result](site/img/settings-w.webp) |
 
@@ -125,7 +125,7 @@ These use estimated letter widths. With real fonts, laying out 10,000 words took
 
 The site in `site/` is plain HTML, CSS and one small script, with nothing to build. To see it, run `python3 -m http.server -d site` and open http://localhost:8000. GitHub Pages publishes it from `main` with `.github/workflows/website.yml`.
 
-The pictures of the app in `site/img/` were drawn by the app itself with its `screens` example. Those of pages are there once for each paper.
+The pictures of the app in `site/img/` were drawn by the app itself with its `screens` example. Those of pages are there once for each background.
 
 ## Documentation
 
