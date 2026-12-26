@@ -37,7 +37,11 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -50,9 +54,6 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private static final int PICK_PICTURE = 2;
     private static final int SAVE_TEXT = 3;
     private static final String KEY_BOOK = "book";
-
-    /** Waits for the person to choose a file, also while the activity is replaced by another. */
-    private static String textToSave;
 
     private Engine engine;
     private SurfaceView screen;
@@ -130,7 +131,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
     @Override
     protected void onDestroy() {
-        engine.setListener(null);
+        engine.removeListener(this);
         described.close();
         voice.close();
         super.onDestroy();
@@ -149,7 +150,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
         @Override
         public void surfaceDestroyed(SurfaceHolder holder) {
-            engine.removeSurface();
+            engine.removeSurface(holder.getSurface());
         }
     }
 
@@ -274,7 +275,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 clipboard.setPrimaryClip(ClipData.newPlainText(null, request.getString("text")));
                 break;
             case "save":
-                textToSave = request.getString("text");
+                if (!keepToSave(request.getString("text"))) {
+                    tellNotSaved(this);
+                    break;
+                }
                 Intent file = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
                         .setType("text/markdown")
@@ -302,19 +306,47 @@ public final class MainActivity extends Activity implements Engine.Listener {
         }
     }
 
-    /** Write text to a file that the person has chosen, away from the main thread. */
-    private void save(Uri file, String text) {
+    /**
+     * Where text waits while the person chooses a file for it. The system can end the app
+     * meanwhile, so it cannot wait in memory.
+     */
+    private static File toSave(Context context) {
+        return new File(context.getNoBackupFilesDir(), "to-save.txt");
+    }
+
+    private boolean keepToSave(String text) {
+        try (OutputStream out = new FileOutputStream(toSave(this))) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static void tellNotSaved(Context context) {
+        Toast.makeText(context, R.string.not_saved, Toast.LENGTH_LONG).show();
+    }
+
+    /** Write that text to the file that was chosen, away from the main thread. */
+    private void save(Uri file) {
         Context app = getApplicationContext();
         new Thread(() -> {
-            try (OutputStream out = app.getContentResolver().openOutputStream(file, "wt")) {
+            File text = toSave(app);
+            try (InputStream in = new FileInputStream(text);
+                    OutputStream out = app.getContentResolver().openOutputStream(file, "wt")) {
                 if (out == null) {
                     throw new IOException("nowhere to write to");
                 }
-                out.write(text.getBytes(StandardCharsets.UTF_8));
+                byte[] buffer = new byte[1 << 16];
+                int count;
+                while ((count = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, count);
+                }
             } catch (IOException | RuntimeException e) {
-                new Handler(Looper.getMainLooper()).post(() ->
-                        Toast.makeText(app, R.string.not_saved, Toast.LENGTH_LONG).show());
+                new Handler(Looper.getMainLooper()).post(() -> tellNotSaved(app));
+                return;
             }
+            text.delete();
         }).start();
     }
 
@@ -366,9 +398,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
             Incoming.addBooks(this, files);
         } else if (code == PICK_PICTURE && !files.isEmpty() && pictureFor != null) {
             Incoming.addCover(this, pictureFor, files.get(0));
-        } else if (code == SAVE_TEXT && !files.isEmpty() && textToSave != null) {
-            save(files.get(0), textToSave);
-            textToSave = null;
+        } else if (code == SAVE_TEXT && !files.isEmpty()) {
+            save(files.get(0));
         }
     }
 
@@ -377,6 +408,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
      * were any.
      */
     private boolean take(Intent intent) {
+        // From the list of recent apps, the book that was opened long ago comes along once more.
+        if (intent != null && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return false;
+        }
         String action = intent == null ? null : intent.getAction();
         if (Intent.ACTION_VIEW.equals(action)
                 || Intent.ACTION_SEND.equals(action)

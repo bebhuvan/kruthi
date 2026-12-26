@@ -95,6 +95,32 @@ class Phone:
         time.sleep(3)
 
 
+def save_notes(phone):
+    """Save the notes, with the app ended by the system while a place is chosen."""
+    phone.tap(-60, phone.down(72))
+    if phone.find("Kruthi notes") is None:
+        phone.picture("not-found")
+        raise SystemExit("nothing asks where to save the notes")
+    adb("shell", "am", "kill", PACKAGE)
+    print("ended meanwhile:", not adb("shell", "pidof", PACKAGE, check=False).strip())
+    phone.press("Save")
+    time.sleep(3)
+    phone.picture("notes-saved")
+    saved = adb("shell", "cat /sdcard/Download/Kruthi*.md", check=False)
+    if "Read this again" not in saved:
+        raise SystemExit(f"the notes were not saved: {saved!r}")
+
+
+def read_aloud(phone):
+    """Start it and stop it. Whether anything is heard depends on the voices of the emulator."""
+    phone.tap(phone.width / 2, 450)
+    phone.tap(-45, phone.down(72))
+    phone.tap(-60, -51)
+    phone.picture("reading-aloud")
+    phone.tap(phone.width / 2, 450)
+    phone.picture("reading-aloud-with-buttons")
+
+
 def main():
     apk, books, pictures = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     pictures.mkdir(parents=True, exist_ok=True)
@@ -169,7 +195,7 @@ def main():
 
     phone.tap(phone.width / 2, 450)
     phone.tap(-45, down(72))
-    phone.tap(-60, -51)
+    phone.tap(60, -51)
     phone.picture("settings")
     phone.tap(176, 323)
     phone.swipe(200, 800, 200, 300)
@@ -186,6 +212,9 @@ def main():
     phone.back()
     phone.tap(154, down(72))
     phone.picture("all-notes")
+    save_notes(phone)
+    phone.start()
+    read_aloud(phone)
 
     log = adb("logcat", "-d", "*:E")
     (pictures / "errors.txt").write_text(log)

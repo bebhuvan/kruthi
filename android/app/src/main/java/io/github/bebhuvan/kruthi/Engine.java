@@ -78,10 +78,17 @@ final class Engine {
 
     void setListener(Listener listener) {
         this.listener = listener;
-        if (listener != null && failure != null) {
+        if (failure != null) {
             listener.onFailure(failure);
-        } else if (listener != null && lastNews != null) {
+        } else if (lastNews != null) {
             listener.onNews(lastNews);
+        }
+    }
+
+    /** A window that closes late does not take the place of the one that was opened after it. */
+    void removeListener(Listener listener) {
+        if (this.listener == listener) {
+            this.listener = null;
         }
     }
 
@@ -117,11 +124,13 @@ final class Engine {
     }
 
     /** Returns once nothing is drawn any more, as the surface goes away after that. */
-    void removeSurface() {
+    void removeSurface(Surface old) {
         CountDownLatch done = new CountDownLatch(1);
         handler.postAtFrontOfQueue(
                 () -> {
-                    surface = null;
+                    if (surface == old) {
+                        surface = null;
+                    }
                     done.countDown();
                 });
         boolean interrupted = false;
