@@ -15,6 +15,8 @@ use kruthi_core::{
 
 pub(crate) use self::controls::{Track, PICTURE, ROW as CONTROL_ROW};
 pub use self::find::ChapterText;
+#[cfg(test)]
+pub(crate) use self::marks::Answer;
 pub(crate) use self::marks::{in_one_line, notes_by_mark};
 use self::bookmarks::Bookmark;
 use self::find::Find;

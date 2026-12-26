@@ -5,7 +5,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
-use kruthi_core::{CoreLocator, KruthiEngine, KruthiError, ReaderStyle, Viewport};
+use kruthi_core::{is_dictionary, CoreLocator, Dictionaries, KruthiEngine, KruthiError, ReaderStyle, Viewport};
 use vello_cpu::Pixmap;
 
 use crate::canvas::font_set;
@@ -81,6 +81,8 @@ pub enum Done {
     Arrived { name: String, result: Result<Arrival, Refusal> },
     /// Whether a picture could be kept as the cover of a book.
     CoverKept { book_id: String, is_kept: bool },
+    /// The name of a dictionary that was among the files, unless it could not be read.
+    Dictionary(Option<String>),
     /// All files of one import have been handled.
     AllArrived,
 }
@@ -173,6 +175,11 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
         match job {
             BookJob::Import(paths) => {
                 for path in epubs_in(&paths) {
+                    if is_dictionary(&path) {
+                        let added = Dictionaries::open(folders.dictionaries()).and_then(|mut d| d.add(&path));
+                        reply(Done::Dictionary(added.ok().map(|info| info.name)));
+                        continue;
+                    }
                     let result = import(&mut engine, folders, &path);
                     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned());
                     reply(Done::Arrived { name: name.unwrap_or_default(), result });

@@ -11,6 +11,7 @@ use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
 use crate::canvas::{Face, Kannada};
 use crate::settings::{Align, Lines, Margins, Choice, Colour, Covers, Finished, Night, Pages, Paper, Settings, Size, Start};
+use crate::reader::Answer;
 use crate::settings_screen::NightEnd;
 
 mod phone;
@@ -598,6 +599,47 @@ fn a_passage_is_marked_and_written_on() {
     key(&mut app, Key::Escape);
     assert_eq!((app.screen(), note(&app)), (&Screen::Reading, None));
     assert_eq!(app.engine.list_highlights(&book).unwrap().len(), 1);
+}
+
+#[test]
+fn a_word_is_looked_up_in_a_dictionary() {
+    use std::io::Write;
+    let home = Home::new("dictionary");
+    let mut app = read(&home, &home.long_book());
+    let word = choose(&mut app, (300.0, 300.0), (302.0, 300.0));
+    let word = word.or_else(|| choose(&mut app, (300.0, 300.0), (310.0, 300.0))).unwrap();
+    press(&mut app, &Action::LookUp);
+    let answer = |app: &App| app.reader.as_ref().unwrap().marks.lookup.as_ref().unwrap().answer.clone();
+    assert_eq!(answer(&app), Answer::NoDictionary);
+
+    // The app itself never uses the internet.
+    press(&mut app, &Action::GetDictionary);
+    let Some(Request::OpenAddress(address)) = app.requests.pop() else { panic!("nothing opened") };
+    assert!(address.starts_with("https://github.com/bebhuvan/kruthi/"), "{address}");
+
+    let mut file = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let words = format!("{word}\t\tnoun\tthe first word\n");
+    let about = r#"{"format":1,"language":"en","name":"Small","credit":"By me."}"#;
+    for (part, text) in [("dictionary.json", about), ("words.tsv", &words), ("forms.tsv", "")] {
+        file.start_file(part, zip::write::SimpleFileOptions::default()).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+    let file = home.write("small.zip", &file.finish().unwrap().into_inner());
+
+    // The word that was waiting is answered, and the book stays open.
+    app.add(vec![file]);
+    while app.is_importing() {
+        assert!(app.wait_for_work());
+    }
+    assert_eq!(app.screen(), &Screen::Reading);
+    let Answer::Found { entries, credit } = answer(&app) else { panic!("not found") };
+    assert_eq!((entries[0].meanings[0].text.as_str(), credit.as_str()), ("the first word", "By me."));
+    draw(&mut app);
+
+    // A whole sentence has no meaning to look up.
+    choose(&mut app, (260.0, 300.0), (420.0, 360.0)).unwrap();
+    draw(&mut app);
+    assert!(!app.zones.iter().any(|z| z.action == Action::LookUp));
 }
 
 #[test]

@@ -1046,6 +1046,7 @@ dependencies = [
  "vello_cpu",
  "winit",
  "winresource",
+ "zip",
 ]
 
 [[package]]
@@ -1104,6 +1105,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.24",
  "uuid",
+ "zip",
 ]
 
 [[package]]

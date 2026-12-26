@@ -226,6 +226,10 @@ impl Desk {
                 let dialog = dialog.set_title("Add books").add_filter("Books", &["epub", "EPUB"]);
                 ask(Box::new(|| dialog.pick_files().map(Message::Add)));
             }
+            Request::PickDictionary => {
+                let dialog = dialog.set_title("Choose the dictionary").add_filter("Dictionaries", &["dictionary", "zip"]);
+                ask(Box::new(|| dialog.pick_file().map(|f| Message::Add(vec![f]))));
+            }
             Request::PickFolder => {
                 let dialog = dialog.set_title("Add the books in a folder");
                 ask(Box::new(|| dialog.pick_folder().map(|f| Message::Add(vec![f]))));

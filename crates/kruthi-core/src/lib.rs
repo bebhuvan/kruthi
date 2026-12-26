@@ -41,5 +41,6 @@ pub use kruthi_layout::{
     PositionedGlyph, ProportionalMeasurer, Rect, ResolutionTier, SetLine, TextMeasurer, Viewport,
 };
 pub use kruthi_store::{
-    BookCard, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchHit, Shelf, SyncOp,
+    is_dictionary, BookCard, BookRecord, Dictionaries, DictionaryInfo, HighlightRecord, Meaning,
+    MergeReport, NoteRecord, ReadingProgress, SearchHit, Shelf, SyncOp, WordEntry,
 };

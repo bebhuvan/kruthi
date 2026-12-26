@@ -302,7 +302,7 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
         let requests: Vec<_> = asked
             .into_iter()
             .filter_map(|request| match request {
-                Request::PickFiles | Request::PickFolder => Some(json!({"kind": "files"})),
+                Request::PickFiles | Request::PickFolder | Request::PickDictionary => Some(json!({"kind": "files"})),
                 Request::PickPicture(id) => Some(json!({"kind": "picture", "book": id})),
                 Request::OpenAddress(address) => {
                     Some(json!({"kind": "address", "address": address}))

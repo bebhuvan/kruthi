@@ -1,6 +1,7 @@
 //! Kruthi local-first SQLite + FTS5 library store, highlights, notes, and sync op-log.
 
 pub mod annotations;
+pub mod dictionary;
 pub mod error;
 pub mod identity;
 pub mod library;
@@ -14,6 +15,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+pub use dictionary::{is_dictionary, Dictionaries, DictionaryInfo, Meaning, WordEntry};
 pub use error::{Result, StoreError};
 pub use identity::BookIdentity;
 pub use models::{

@@ -132,6 +132,10 @@ impl App {
             return Some((top, (mark.chapter, mark.start, mark.end)));
         }
         let passage = marks.passage.as_ref().filter(|_| !marks.is_choosing())?;
+        if marks.lookup.is_some() {
+            let top = h - insets.bottom - self.phone_lookup_height(SIDE);
+            return Some((top, (passage.chapter, passage.start, passage.end)));
+        }
         let lines = self.open_note();
         let note = match lines.first() {
             Some(line) => 34.0 + lines.len() as f32 * note_leading(line),
@@ -203,7 +207,12 @@ impl App {
 
     /// The note, the colours, and the words below them.
     fn draw_phone_tools(&mut self, top: f32) {
+        if self.reader.as_ref().is_some_and(|r| r.marks.lookup.is_some()) {
+            self.sheet_over_page(top, Action::Nothing);
+            return self.draw_phone_lookup(top, SIDE);
+        }
         let palette = self.palette();
+        let can_look_up = self.can_look_up();
         let w = self.cv.width;
         let Some(reader) = &self.reader else { return };
         let mark = reader.marks.passage.as_ref().and_then(|p| p.mark.as_ref());
@@ -235,12 +244,15 @@ impl App {
         y += COLOURS + 10.0;
         let write = if lines.is_empty() { "Note" } else { "Change note" };
         let mut words = vec![(write, Action::WriteOnPassage), (copy, Action::CopyPassage)];
+        if can_look_up {
+            words.insert(0, ("Meaning", Action::LookUp));
+        }
         if mark.is_some() {
             words.push(("Remove", Action::RemoveMark));
         }
         let mut x = SIDE;
         for (text, action) in words {
-            x += self.button((x, y, 48.0), text, BODY, palette.ink, action) + 32.0;
+            x += self.button((x, y, 48.0), text, BODY, palette.ink, action) + 26.0;
         }
     }
 

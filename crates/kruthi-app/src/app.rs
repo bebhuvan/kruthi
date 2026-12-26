@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Timelike;
-use kruthi_core::{letters, BookCard, CoreLocator, KruthiEngine, KruthiError};
+use kruthi_core::{letters, BookCard, CoreLocator, Dictionaries, KruthiEngine, KruthiError};
 use vello_cpu::Pixmap;
 
 use crate::canvas::{font_set, Canvas, Ink, Rect, Type};
@@ -78,6 +78,7 @@ pub enum Request {
     PickFiles,
     PickFolder,
     PickPicture(String),
+    PickDictionary,
     OpenAddress(String),
     /// Put text on the clipboard.
     Copy(String),
@@ -158,6 +159,8 @@ pub(crate) enum Action {
     WriteOnPassage,
     WriteNote(String),
     CopyPassage,
+    LookUp,
+    GetDictionary,
     RemoveMark,
     RestoreMark,
     ToggleNotes,
@@ -296,6 +299,7 @@ pub(crate) enum ScrollId {
     Contents,
     /// Places where words were found in a book.
     Found,
+    Meaning,
     /// The typefaces in the panel of a phone.
     Faces,
     Edit,
@@ -321,6 +325,8 @@ pub(crate) struct Import {
     pub known: Vec<String>,
     pub protected: usize,
     pub unreadable: Vec<String>,
+    /// Whether a dictionary that came with them could be added.
+    pub dictionary: Option<bool>,
     /// The shelf the books were put on.
     pub placed: Option<(String, String)>,
     /// Colours of the last plain covers, newest first.
@@ -330,6 +336,8 @@ pub(crate) struct Import {
 pub struct App {
     pub(crate) cv: Canvas,
     pub(crate) engine: KruthiEngine,
+    /// Opened when a word is first looked up.
+    pub(crate) dictionaries: Option<Dictionaries>,
     pub(crate) folders: Folders,
     pub(crate) settings: Settings,
     pub(crate) lib: Library,
@@ -404,6 +412,7 @@ impl App {
         Ok(Self {
             cv: Canvas::default(),
             engine: engine.with_fonts(font_set()),
+            dictionaries: None,
             workers: Workers::start(&folders, wake),
             looks: Looks::load(&folders.looks()),
             turned: None,
@@ -475,6 +484,15 @@ impl App {
     fn show_import(&mut self) {
         let import = &self.import;
         let has_failures = import.protected > 0 || !import.unreadable.is_empty();
+        if import.dictionary.is_some() && import.new.is_empty() && import.known.is_empty() && !has_failures {
+            // Only a dictionary, which has no place on the shelves.
+            if self.screen == Screen::Add {
+                let notice = self.notice.take();
+                self.go(Screen::Settings);
+                self.notice = notice;
+            }
+            return;
+        }
         let mut books = import.new.iter().chain(&import.known);
         let only = books.next().filter(|_| books.next().is_none() && !has_failures).cloned();
         match only {
@@ -672,6 +690,10 @@ impl App {
                     }
                     Err(_) => self.import.unreadable.push(name),
                 }
+            }
+            Done::Dictionary(name) => {
+                self.import.dictionary = Some(name.is_some());
+                self.take_dictionary(name);
             }
             Done::AllArrived => {
                 self.import.running = self.import.running.saturating_sub(1);
@@ -1603,6 +1625,8 @@ impl App {
             Action::WriteOnPassage => self.write_on_passage(),
             Action::WriteNote(id) => self.write_note(&id),
             Action::CopyPassage => self.copy_passage(),
+            Action::LookUp => self.look_up(),
+            Action::GetDictionary => self.get_dictionary(),
             Action::RemoveMark => self.remove_mark(),
             Action::RestoreMark => self.restore_mark(),
             Action::ToggleNotes => self.toggle_notes(),

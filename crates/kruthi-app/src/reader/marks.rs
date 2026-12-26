@@ -4,10 +4,14 @@
 //! can be done with it then stands in the margin beside its first line, or along the foot of
 //! a window that has no room there.
 
+mod meaning;
 mod phone;
 
 use kruthi_core::{CoreLocator, KruthiError};
 
+#[cfg(test)]
+pub(crate) use self::meaning::Answer;
+use self::meaning::Lookup;
 use super::{Leaf, Sheet, BODY};
 use crate::app::{Action, App, Field, FieldId, Request, Screen};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
@@ -67,6 +71,8 @@ pub(crate) struct Marks {
     pub writing: Option<String>,
     /// The mark that was just removed.
     pub removed: Option<Mark>,
+    /// What the words of the passage mean.
+    pub lookup: Option<Lookup>,
     drag: Option<Drag>,
     last_press: Option<(Instant, (f32, f32))>,
     is_copied: bool,
@@ -86,6 +92,7 @@ impl Marks {
     pub fn close(&mut self) {
         self.passage = None;
         self.removed = None;
+        self.lookup = None;
         self.is_copied = false;
     }
 
@@ -578,8 +585,10 @@ impl App {
         let writing = marks.writing.as_ref().and_then(|id| marks.get(id)).cloned();
         let passage = marks.passage.clone().filter(|_| !marks.is_choosing());
         let removed = marks.removed.clone();
+        let has_lookup = marks.lookup.is_some();
         let mut open: Option<String> = None;
         let mut taken = taken;
+        let mut looked_up = None;
         if let Some(mark) = writing {
             if let Some(at) = self.line_of(shown, (mark.chapter, mark.start, mark.end), sheet) {
                 taken = self.draw_writing(at, sheet);
@@ -588,6 +597,7 @@ impl App {
         } else if let Some(p) = passage {
             if let Some(at) = self.line_of(shown, (p.chapter, p.start, p.end), sheet) {
                 taken = self.draw_tools(&p, at, sheet);
+                looked_up = has_lookup.then_some(at);
             }
             open = p.mark;
         } else if let Some(m) = removed {
@@ -610,6 +620,9 @@ impl App {
             for &(leaf, side) in shown {
                 self.draw_notes(leaf, side, sheet, open.as_deref(), taken);
             }
+        }
+        if let Some(at) = looked_up {
+            self.draw_lookup(at, sheet);
         }
         if let Some(notice) = self.notice.clone() {
             let top = self.foot(60.0);
@@ -706,12 +719,16 @@ impl App {
         sheet: &Sheet,
     ) -> Option<Taken> {
         let ink = self.palette().ink;
+        let can_look_up = self.can_look_up();
         let marks = &self.reader.as_ref()?.marks;
         let mark = passage.mark.as_ref().and_then(|id| marks.get(id)).cloned();
         let note = mark.as_ref().map(|m| m.note.clone()).unwrap_or_default();
         let copy = if marks.is_copied { "Copied" } else { "Copy" };
         let write = if note.is_empty() { "Note" } else { "Change note" };
         let mut words = vec![(write, Action::WriteOnPassage), (copy, Action::CopyPassage)];
+        if can_look_up {
+            words.insert(0, ("Meaning", Action::LookUp));
+        }
         if mark.is_some() {
             words.push(("Remove", Action::RemoveMark));
         }

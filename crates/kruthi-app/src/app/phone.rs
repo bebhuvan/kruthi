@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use kruthi_core::is_dictionary;
+
 use crate::canvas::Rect;
 use crate::reader::Track;
 use super::{Action, App, Field, FieldId, Input, Screen, ScrollId, Zone};
@@ -139,6 +141,9 @@ impl App {
     pub fn receive(&mut self, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
+        }
+        if files.iter().all(|f| is_dictionary(f)) {
+            return self.add(files); // The word that it was for is still waiting.
         }
         if self.screen == Screen::Reading {
             self.close_reader();

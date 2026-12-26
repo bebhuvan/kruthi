@@ -44,6 +44,11 @@ impl Folders {
         self.root.join("library.sqlite")
     }
 
+    /// The dictionaries that were added. They can be had again, unlike the library.
+    pub fn dictionaries(&self) -> PathBuf {
+        self.root.join("dictionaries.sqlite")
+    }
+
     pub fn settings(&self) -> PathBuf {
         self.root.join("settings.json")
     }
