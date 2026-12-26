@@ -17,6 +17,9 @@ const MAX_REFERENCE_LEN: usize = 34;
 /// How many leading bytes are searched for a declared encoding.
 const ENCODING_SNIFF_BYTES: usize = 1024;
 
+/// Starts text in which nothing is markup.
+const CDATA: &str = "<![CDATA[";
+
 /// HTML elements that never have content, so `<br/>` needs no closing tag.
 const VOID_TAGS: [&str; 14] = [
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
@@ -322,7 +325,7 @@ fn declaration_len(rest: &str) -> usize {
 /// parser ignores the slash, so `<title/>` or `<script/>` would otherwise swallow
 /// the rest of the chapter. Input with nothing to rewrite is returned unchanged.
 pub fn expand_self_closing_tags(html: &str) -> Cow<'_, str> {
-    if !html.contains("/>") {
+    if !html.contains("/>") && !html.contains(CDATA) {
         return Cow::Borrowed(html);
     }
     let mut out = String::new();
@@ -332,6 +335,13 @@ pub fn expand_self_closing_tags(html: &str) -> Cow<'_, str> {
         let at = i + offset;
         if let Some(len) = skip_non_element(&html[at..]) {
             i = at + len;
+            // An HTML parser would leave this out.
+            if let Some(literal) = html[at..i].strip_prefix(CDATA) {
+                out.push_str(&html[copied..at]);
+                let literal = literal.strip_suffix("]]>").unwrap_or(literal);
+                out.push_str(&literal.replace('&', "&amp;").replace('<', "&lt;"));
+                copied = i;
+            }
             continue;
         }
         let tag = match read_start_tag(html, at, Dialect::Html) {

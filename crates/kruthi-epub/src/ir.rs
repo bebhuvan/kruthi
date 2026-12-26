@@ -17,6 +17,38 @@ pub struct ChapterDocument {
     pub total_chars: usize,
 }
 
+impl ChapterDocument {
+    /// Fill in the sizes of pictures that the text leaves out, from what `size_of` knows
+    /// about the file at a path.
+    pub fn measure_pictures(&mut self, mut size_of: impl FnMut(&str) -> Option<(u32, u32)>) {
+        for block in &mut self.blocks {
+            block.measure_pictures(&mut size_of);
+        }
+    }
+}
+
+/// Give a picture the sides that are missing, in the shape of its file.
+fn measure(
+    src: &str,
+    width: &mut Option<u32>,
+    height: &mut Option<u32>,
+    size_of: &mut impl FnMut(&str) -> Option<(u32, u32)>,
+) {
+    if width.is_some() && height.is_some() {
+        return;
+    }
+    let Some((w, h)) = size_of(src) else { return };
+    let scaled = |side: u32, over: u32, under: u32| {
+        let length = u64::from(side) * u64::from(over) / u64::from(under.max(1));
+        Some(u32::try_from(length).unwrap_or(u32::MAX).max(1))
+    };
+    (*width, *height) = match (*width, *height) {
+        (Some(width), None) => (Some(width), scaled(width, h, w)),
+        (None, Some(height)) => (scaled(height, w, h), Some(height)),
+        _ => (Some(w), Some(h)),
+    };
+}
+
 /// A semantic block element in a chapter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
@@ -31,6 +63,22 @@ pub struct Block {
     pub byte_offset: usize,
     /// Number of Unicode scalars (`char`s) spanned by this block in `plain_text`.
     pub char_len: usize,
+}
+
+impl Block {
+    fn measure_pictures(&mut self, size_of: &mut impl FnMut(&str) -> Option<(u32, u32)>) {
+        if let BlockKind::Image { src, width, height, .. } = &mut self.kind {
+            measure(src, width, height, size_of);
+        }
+        for inline in &mut self.inlines {
+            if let Inline::Image { src, width, height, .. } = inline {
+                measure(src, width, height, size_of);
+            }
+        }
+        for child in &mut self.children {
+            child.measure_pictures(size_of);
+        }
+    }
 }
 
 /// Semantic kind of a [`Block`].

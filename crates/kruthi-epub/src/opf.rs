@@ -153,7 +153,14 @@ fn read_package(
     {
         // First pass: `<meta>` tags, including which titles are marked as the main one.
         let mut main_title_ids: HashSet<&str> = HashSet::new();
-        for child in meta_node.children().filter(|n| n.is_element()) {
+        // Very old books have one more level, `<dc-metadata>` and `<x-metadata>`.
+        let is_group = |n: &roxmltree::Node<'_, '_>| n.tag_name().name().ends_with("-metadata");
+        let entries: Vec<_> = meta_node
+            .children()
+            .flat_map(|n| if is_group(&n) { n.children().collect() } else { vec![n] })
+            .filter(roxmltree::Node::is_element)
+            .collect();
+        for child in &entries {
             if child.tag_name().name() == "meta" {
                 // EPUB 2: <meta name="..." content="..."/>
                 if let (Some(name), Some(content)) =
@@ -195,13 +202,13 @@ fn read_package(
         let mut titles: Vec<(Option<String>, String)> = Vec::new();
         let mut identifiers: Vec<(Option<String>, String)> = Vec::new();
 
-        for child in meta_node.children().filter(|n| n.is_element()) {
-            let local = child.tag_name().name();
+        for child in &entries {
+            let local = child.tag_name().name().to_ascii_lowercase();
             let text = child.text().unwrap_or("").trim();
             if text.is_empty() {
                 continue;
             }
-            match local {
+            match local.as_str() {
                 "title" => {
                     let id = child.attribute("id").map(str::to_owned);
                     titles.push((id, text.to_string()));
@@ -266,6 +273,7 @@ fn read_package(
     let mut manifest: HashMap<String, ManifestItem> = HashMap::new();
     let mut nav_href: Option<String> = None;
     let mut fallback_ncx_id: Option<String> = None;
+    let mut pages: Vec<String> = Vec::new();
 
     for child in manifest_node.children().filter(|n| n.is_element()) {
         if child.tag_name().name() != "item" {
@@ -306,6 +314,11 @@ fn read_package(
             fallback_ncx_id = Some(id.clone());
         }
 
+        let is_page = matches!(media_type.as_str(), "application/xhtml+xml" | "text/html" | "text/x-oeb1-document");
+        if is_page && !properties.iter().any(|p| p == "nav") {
+            pages.push(id.clone());
+        }
+
         manifest.insert(
             id.clone(),
             ManifestItem {
@@ -344,27 +357,28 @@ fn read_package(
     let mut href_to_spine = HashMap::new();
     let mut href_lower_to_spine = HashMap::new();
 
-    for child in spine_node.children().filter(|n| n.is_element()) {
-        if child.tag_name().name() != "itemref" {
-            continue;
-        }
+    let mut listed: Vec<(&str, bool)> = spine_node
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "itemref")
+        .filter_map(|n| Some((n.attribute("idref")?.trim(), n.attribute("linear"))))
+        .filter(|(idref, _)| !idref.is_empty())
+        .map(|(idref, linear)| (idref, !linear.is_some_and(|v| v.trim().eq_ignore_ascii_case("no"))))
+        .collect();
+    if listed.is_empty() && !pages.is_empty() {
+        warnings.push("the book does not say in which order its chapters are");
+        listed = pages.iter().map(|id| (id.as_str(), true)).collect();
+    }
+
+    for (idref, linear) in listed {
         if spine.len() >= MAX_SPINE_ITEMS {
             warnings.push("the book lists too many chapters; the rest were skipped");
             break;
         }
-        let idref = match child.attribute("idref") {
-            Some(v) if !v.trim().is_empty() => v.trim(),
-            _ => continue,
-        };
         let Some(item) = manifest.get(idref) else {
             warnings.push(&format!("skipped chapter '{idref}', which is not in the book"));
             skipped_chapters = true;
             continue;
         };
-        let linear = !matches!(
-            child.attribute("linear"),
-            Some(v) if v.trim().eq_ignore_ascii_case("no")
-        );
         let idx = spine.len();
         href_to_spine.entry(item.href.clone()).or_insert(idx);
         href_lower_to_spine

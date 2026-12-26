@@ -1257,7 +1257,7 @@ fn oversized_chapters_are_refused_and_the_rest_stay_readable() {
         ("attributes on an end tag", format!("<p>a</p{attributes}>")),
         ("copied attribute names", format!("<p><b {}>{}", "a".repeat(1 << 20), "<p>x".repeat(500))),
         ("copied class names", format!("<p><b class=\"{}\">{}", "a ".repeat(50_000), "<p>x".repeat(500))),
-        ("text", format!("<p>{}</p>", "word ".repeat(600_000)).repeat(3)),
+        ("text", format!("<p>{}</p>", "word ".repeat(650_000)).repeat(5)),
         ("one paragraph", "word ".repeat(810_000)),
         ("one Chinese paragraph", "\u{4E2D}".repeat(1_100_000)),
         ("line breaks", "a<br/>".repeat(401_000)),
@@ -1604,6 +1604,114 @@ fn the_inner_one_of_nested_raised_and_lowered_letters_counts() {
         text.match_indices("subscript: ").map(|(i, m)| text[i + m.len()..].starts_with("true")).collect();
     assert_eq!(raised, [true, false, false, true], "{text}");
     assert_eq!(lowered, [false, true, true, false], "{text}");
+}
+
+fn body_text(body: &str) -> String {
+    let doc = load_body("", body).unwrap();
+    assert_chapter_invariants(&doc);
+    doc.plain_text
+}
+
+#[test]
+fn no_text_of_tables_and_lists_is_left_out() {
+    let table = "<table><caption>Of <i>herbs</i></caption><tr><td>cell</td></tr></table>";
+    assert_eq!(body_text(table), "Of herbs\ncell");
+    let hidden = "<table><caption style=\"display:none\">Of herbs</caption><tr><td>cell</td></tr></table>";
+    assert_eq!(body_text(hidden), "cell");
+    let list = "<ul><li>one</li><ul><li>two</li></ul><p>three</p>four<li>five</li></ul>";
+    assert_eq!(body_text(list), "one\ntwo\nthree\nfour\nfive");
+    assert_eq!(body_text("<ol><ol><li>verse</li></ol></ol>"), "verse");
+}
+
+#[test]
+fn blocks_inside_a_line_do_not_run_together() {
+    for (body, text) in [
+        ("<center><p>One.</p><p>Two.</p></center>", "One.\nTwo."),
+        ("<h1><div>Chapter 1</div><div>The Title</div></h1>", "Chapter 1\nThe Title"),
+        ("<h2><span style=\"display:block\">Two</span><span style=\"display:block\">Name</span></h2>", "Two\nName"),
+        ("<a id=\"x\"><p>One.</p><p>Two.</p></a>", "One.\nTwo."),
+        ("<a href=\"y.xhtml\"><p>One.</p><p>Two.</p></a>", "One.\nTwo."),
+        ("<ins><p>One.</p><p>Two.</p></ins>", "One.\nTwo."),
+        ("<figure><figcaption><p>One.</p><p>Two.</p></figcaption></figure>", "One.\nTwo."),
+        // These stay in their line.
+        ("<p><span style=\"display:block; float:left\">O</span>nce</p>", "Once"),
+        ("<p><font>On</font><nobr>ce</nobr> <big>upon</big></p>", "Once upon"),
+    ] {
+        assert_eq!(body_text(body), text, "{body}");
+    }
+}
+
+#[test]
+fn text_that_is_nested_deeply_or_literal_is_kept() {
+    for tag in ["div", "blockquote", "span"] {
+        let body = format!("{}deep words{}", format!("<{tag}>").repeat(400), format!("</{tag}>").repeat(400));
+        assert_eq!(body_text(&body), "deep words", "{tag}");
+    }
+    assert_eq!(body_text("<p>a <![CDATA[<b> & c]]> d</p>"), "a <b> & c d");
+}
+
+fn picture_book(pictures: &str) -> EpubBook<Cursor<Vec<u8>>> {
+    let png = [&b"\x89PNG\r\n\x1a\n\0\0\0\x0DIHDR"[..], &[0, 0, 2, 88, 0, 0, 3, 132]].concat();
+    let page = chapter("", pictures);
+    damaged_book(&[("OEBPS/c1.xhtml", Some(page.as_bytes())), ("OEBPS/p.png", Some(&png))]).unwrap()
+}
+
+#[test]
+fn pictures_have_the_shape_of_their_files() {
+    let doc = picture_book(
+        "<img src=\"p.png\"/><img src=\"p.png\" width=\"300\"/><img src=\"p.png\" height=\"90px\"/>\
+         <img src=\"p.png\" width=\"100%\"/><img src=\"p.png\" width=\"10\" height=\"10\"/><img src=\"none.png\"/>\
+         <p>In a line <img src=\"p.png\"/></p>",
+    )
+    .load_chapter(0, &ReaderStyle::default())
+    .unwrap();
+    let mut sizes: Vec<_> = doc
+        .blocks
+        .iter()
+        .filter_map(|block| match block.kind {
+            BlockKind::Image { width, height, .. } => Some((width, height)),
+            _ => None,
+        })
+        .collect();
+    sizes.extend(doc.blocks.iter().flat_map(|block| &block.inlines).filter_map(|inline| match inline {
+        Inline::Image { width, height, .. } => Some((*width, *height)),
+        _ => None,
+    }));
+    let size = |w, h| (Some(w), Some(h));
+    let whole = size(600, 900);
+    assert_eq!(sizes, [whole, size(300, 450), size(60, 90), whole, size(10, 10), (None, None), whole]);
+}
+
+#[test]
+fn files_are_found_however_their_names_are_stored() {
+    for (listed, stored) in [
+        ("caf\u{e9}.xhtml", "cafe\u{301}.xhtml"),
+        ("cafe\u{301}.xhtml", "caf\u{e9}.xhtml"),
+        ("ಕೊನೆ.xhtml", "ಕ\u{cc6}\u{cc2}ನೆ.xhtml"),
+        ("Pr%E9face.xhtml", "Préface.xhtml"),
+    ] {
+        let opf = package("T", "", "<itemref idref=\"c1\"/>").replace("c1.xhtml", listed);
+        let page = chapter("", "<p>found</p>");
+        let stored = format!("OEBPS/{stored}");
+        let book = damaged_book(&[("OEBPS/content.opf", Some(opf.as_bytes())), (&stored, Some(page.as_bytes()))]).unwrap();
+        assert_eq!(chapter_text(&book, 0), "found", "{listed}");
+    }
+}
+
+#[test]
+fn old_and_unfinished_packages_are_understood() {
+    let opf = package("T", "", "");
+    let book = damaged_book(&[("OEBPS/content.opf", Some(opf.as_bytes()))]).unwrap();
+    assert!(book.chapter_count() > 0 && !book.warnings().is_empty());
+
+    let old = package("T", "", "<itemref idref=\"c1\"/>")
+        .replace("<dc:title>", "<dc-metadata><dc:Title>")
+        .replace("</dc:title>", "</dc:Title><dc:Creator>Someone</dc:Creator></dc-metadata>");
+    let book = damaged_book(&[("OEBPS/content.opf", Some(old.as_bytes()))]).unwrap();
+    assert_eq!((book.metadata().title.as_str(), book.metadata().authors.len()), ("T", 1));
+
+    let book = damaged_book(&[("OEBPS/c1.xhtml", None)]).unwrap();
+    assert!(book.warnings().iter().any(|w| w.contains("missing")), "{:?}", book.warnings());
 }
 
 #[test]

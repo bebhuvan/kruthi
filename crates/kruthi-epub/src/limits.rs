@@ -40,7 +40,7 @@ pub const MAX_DOM_BYTES: usize = 192 * 1024 * 1024;
 pub const MAX_DOM_WORK: usize = 100_000_000;
 
 /// Most characters in one chapter.
-pub const MAX_CHAPTER_CHARS: usize = 8_000_000;
+pub const MAX_CHAPTER_CHARS: usize = 16_000_000;
 
 /// Most characters in one paragraph, which is laid out as a whole. East Asian
 /// characters count as [`WIDE_CHAR_COST`], because a line can break after each one.
@@ -65,6 +65,12 @@ pub const MAX_NOTE_CHARS: usize = 20_000;
 
 /// Longest chapter title kept, in characters.
 pub const MAX_TITLE_CHARS: usize = 1_000;
+
+/// Most bytes read from pictures to learn their sizes, in one chapter (64 MiB).
+pub const MAX_PICTURE_STARTS: u64 = 64 * 1024 * 1024;
+
+/// Most pictures whose sizes are remembered.
+pub const MAX_PICTURE_SIZES: usize = 10_000;
 
 /// Largest style file, decompressed (8 MiB).
 pub const MAX_CSS_BYTES: usize = 8 * 1024 * 1024;

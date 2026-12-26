@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 pub use error::EpubError;
 pub use ir::{
@@ -46,6 +46,7 @@ use crate::dom::{parse_html, DomArena};
 use crate::html::{extract_document, html_to_chapter_document, Tracker};
 use crate::links::{find_fragment, link_around, missing, outside_target, Reference};
 use crate::opf::parse_opf;
+use crate::pictures::{picture_size, LONG_START, SHORT_START};
 use crate::protection::{check_chapters, encrypted_files, is_encrypted};
 use crate::toc::parse_toc;
 use crate::warnings::Warnings;
@@ -59,7 +60,7 @@ pub struct EpubBook<R: Read + Seek> {
     warnings: Vec<String>,
     /// Lazily populated CSS stylesheet cache (`normalized archive path -> Arc<Stylesheet>`).
     css_cache: Mutex<CssCache>,
-    /// Sizes of the pictures in chapters that were loaded, or `None` for those without one.
+    /// Sizes of pictures that were looked at, or `None` for those that have none.
     picture_sizes: Mutex<HashMap<String, Option<(u32, u32)>>>,
 }
 
@@ -336,7 +337,9 @@ impl<R: Read + Seek> EpubBook<R> {
             |rel_href| self.load_cached_stylesheet(chapter_dir, rel_href),
         )?;
 
-        self.size_pictures(&mut doc.blocks);
+        let mut bytes_left = limits::MAX_PICTURE_STARTS;
+        doc.measure_pictures(|path| self.picture_size(path, &mut bytes_left));
+
         if doc.title.is_none() {
             doc.title = find_toc_title_for_spine(&self.toc, spine_index);
         }
@@ -350,36 +353,30 @@ impl<R: Read + Seek> EpubBook<R> {
         Ok(doc)
     }
 
-    /// Give every picture the shape it has, at the size that the book asks for, if any.
-    fn size_pictures(&self, blocks: &mut [Block]) {
-        for block in blocks {
-            if let BlockKind::Image { src, width, height, .. } = &mut block.kind {
-                self.size_picture(src, width, height);
-            }
-            for inline in &mut block.inlines {
-                if let Inline::Image { src, width, height, .. } = inline {
-                    self.size_picture(src, width, height);
-                }
-            }
-            self.size_pictures(&mut block.children);
+    /// Width and height of a picture, if its file says so.
+    fn picture_size(&self, path: &str, bytes_left: &mut u64) -> Option<(u32, u32)> {
+        if let Some(size) = self.picture_sizes.lock().ok()?.get(path) {
+            return *size;
         }
-    }
-
-    fn size_picture(&self, src: &str, width: &mut Option<u32>, height: &mut Option<u32>) {
-        let mut sizes = self.picture_sizes.lock().unwrap_or_else(PoisonError::into_inner);
-        let size = match sizes.get(src) {
-            Some(size) => *size,
-            None => {
-                let head = self.container.read_head(src, pictures::HEAD_BYTES).unwrap_or_default();
-                let size = pictures::size(&head);
-                sizes.insert(src.to_string(), size);
-                size
+        let mut size = None;
+        for limit in [SHORT_START, LONG_START] {
+            let limit = limit.min(*bytes_left);
+            let start = self.container.read_start(path, limit).unwrap_or_default();
+            *bytes_left -= start.len() as u64;
+            size = picture_size(&start);
+            if size.is_some() || (start.len() as u64) < limit {
+                break;
             }
-        };
-        if let Some(size) = size {
-            let (w, h) = pictures::shown(size, *width, *height);
-            (*width, *height) = (Some(w), Some(h));
         }
+        // Once the limit is reached, the size of this picture is not known for certain.
+        if *bytes_left > 0 {
+            let mut known = self.picture_sizes.lock().ok()?;
+            if known.len() >= limits::MAX_PICTURE_SIZES {
+                known.clear();
+            }
+            known.insert(path.to_string(), size);
+        }
+        size
     }
 
     fn load_cached_stylesheet(&self, chapter_dir: &str, rel_href: &str) -> Option<Arc<Stylesheet>> {

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use cssparser::{Parser, Token};
 
 use crate::dom::{DomArena, ElementData, NodeId, NodeKind};
+use crate::html::is_block_tag;
 use crate::limits::{
     MAX_CSS_BYTES, MAX_FONT_NAME_BYTES, MAX_INLINE_STYLE_BYTES, MAX_STYLE_COST, MAX_STYLE_NESTING,
     MAX_STYLE_WORK,
@@ -244,6 +245,15 @@ pub enum Display {
     Table,
     TableRow,
     TableCell,
+    /// Beside the text. Nothing is put there, so it stays in its line.
+    Floating,
+}
+
+impl Display {
+    /// Whether an element starts a line of its own, also inside a line of text.
+    pub fn starts_line(self) -> bool {
+        matches!(self, Self::Block | Self::ListItem | Self::Table | Self::TableRow)
+    }
 }
 
 /// Parsed CSS length value.
@@ -310,6 +320,8 @@ pub enum Property {
     PaddingLeft(CssLength),
     PaddingRight(CssLength),
     Display(Display),
+    /// `float` or `position` that takes it out of the lines, such as a large first letter.
+    Floating,
     Color(Option<Color>),
     BackgroundColor(Option<Color>),
     BreakBefore(BreakBehavior),
@@ -948,6 +960,13 @@ fn parse_property(name: &str, vals: &[ValTok], important: bool, out: &mut Vec<De
                 };
                 if let Some(d) = d {
                     push(Property::Display(d));
+                }
+            }
+        }
+        "float" | "position" => {
+            if let ValTok::Ident(s) = &vals[0] {
+                if ["left", "right", "absolute", "fixed"].iter().any(|v| s.eq_ignore_ascii_case(v)) {
+                    push(Property::Floating);
                 }
             }
         }
@@ -1653,16 +1672,13 @@ pub fn root_block_style(reader_style: &ReaderStyle) -> ComputedBlockStyle {
 
 fn default_display_for_tag(tag: &str) -> Display {
     match tag {
-        "span" | "a" | "em" | "i" | "strong" | "b" | "u" | "s" | "del" | "strike" | "code"
-        | "kbd" | "samp" | "tt" | "sup" | "sub" | "small" | "mark" | "abbr" | "cite" | "q"
-        | "dfn" | "var" | "time" | "br" | "wbr" | "bdi" | "bdo" | "ruby" | "rt" | "rp" => {
-            Display::Inline
-        }
         "li" => Display::ListItem,
         "table" => Display::Table,
         "tr" => Display::TableRow,
         "td" | "th" => Display::TableCell,
-        _ => Display::Block,
+        "img" | "svg" => Display::Inline,
+        _ if is_block_tag(tag) => Display::Block,
+        _ => Display::Inline,
     }
 }
 
@@ -1823,7 +1839,16 @@ fn apply_property(
         Property::PaddingBottom(l) => block.padding_bottom_em = l.to_em(block.font_size_em),
         Property::PaddingLeft(l) => block.padding_left_em = l.to_em(block.font_size_em),
         Property::PaddingRight(l) => block.padding_right_em = l.to_em(block.font_size_em),
-        Property::Display(d) => *display = *d,
+        Property::Display(d) => {
+            if *display != Display::Floating || *d == Display::None {
+                *display = *d;
+            }
+        }
+        Property::Floating => {
+            if *display != Display::None {
+                *display = Display::Floating;
+            }
+        }
         Property::Color(c) => {
             block.color = *c;
             inline.color = *c;

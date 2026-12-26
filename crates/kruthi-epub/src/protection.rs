@@ -57,6 +57,9 @@ pub fn check_chapters<R: Read + Seek>(
     if !paths.is_empty() && opf.spine.iter().any(|item| is_encrypted(&item.href)) {
         return Err(EpubError::DrmProtected);
     }
+    for item in opf.spine.iter().filter(|item| entry(&item.href).is_none()) {
+        warnings.push(&format!("chapter '{}' is missing from the file", item.idref));
+    }
     if !encrypted.is_empty() {
         warnings.push(&format!("{} encrypted file(s) cannot be shown", encrypted.len()));
     }

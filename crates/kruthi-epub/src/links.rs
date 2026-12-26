@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::container::percent_decode;
 use crate::dom::{DomArena, ElementData, NodeId, NodeKind};
-use crate::html::{is_block_tag, is_skipped_tag};
+use crate::html::{is_skipped_tag, is_text_block};
 use crate::limits::{MAX_LINK_LEN, MAX_NOTE_CHARS};
 
 /// Longest mark of a note, without brackets.
@@ -623,11 +623,6 @@ fn names_in(arena: &DomArena, block: NodeId) -> HashSet<&str> {
         stack.extend(&arena.nodes[id].children);
     }
     names
-}
-
-/// Whether a tag starts a new paragraph. Pictures are part of the text around them.
-fn is_text_block(tag: &str) -> bool {
-    is_block_tag(tag) && !matches!(tag, "img" | "svg")
 }
 
 fn is_block(arena: &DomArena, node: NodeId) -> bool {

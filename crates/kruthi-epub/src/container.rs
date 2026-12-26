@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Mutex;
 
+use encoding_rs::WINDOWS_1252;
 use zip::ZipArchive;
 
 use crate::error::EpubError;
@@ -29,6 +30,8 @@ pub struct EpubContainer<R: Read + Seek> {
     exact_index: HashMap<String, usize>,
     /// Lowercased normalized archive path -> ZIP entry index (O(1) fallback).
     lower_index: HashMap<String, usize>,
+    /// Names with accents by [`accents_apart`], or `None` if two files share one.
+    accent_index: HashMap<String, Option<usize>>,
 }
 
 impl<R: Read + Seek> EpubContainer<R> {
@@ -38,6 +41,7 @@ impl<R: Read + Seek> EpubContainer<R> {
         let len = archive.len();
         let mut exact_index = HashMap::with_capacity(len);
         let mut lower_index = HashMap::with_capacity(len);
+        let mut accent_index = HashMap::new();
 
         for idx in 0..len {
             if let Some(Ok(raw_name)) = archive.name_for_index(idx) {
@@ -67,10 +71,16 @@ impl<R: Read + Seek> EpubContainer<R> {
             }
         }
 
+        for (name, &idx) in exact_index.iter().filter(|(name, _): &(&String, _)| !name.is_ascii()) {
+            let same = accent_index.entry(accents_apart(name)).or_insert(Some(idx));
+            *same = same.filter(|&other| other == idx);
+        }
+
         Ok(Self {
             archive: Mutex::new(archive),
             exact_index,
             lower_index,
+            accent_index,
         })
     }
 
@@ -147,6 +157,13 @@ impl<R: Read + Seek> EpubContainer<R> {
                 }
             }
         }
+        // The same letters can be stored in two ways, and some computers change one to the other.
+        let name = decoded_norm.as_ref().unwrap_or(&norm);
+        if !name.is_ascii() {
+            if let Some(&Some(idx)) = self.accent_index.get(&accents_apart(name)) {
+                return Ok(idx);
+            }
+        }
         Err(EpubError::MissingEntry(norm))
     }
 
@@ -163,6 +180,15 @@ impl<R: Read + Seek> EpubContainer<R> {
         self.read_up_to(path, MAX_ENTRY_BYTES)
     }
 
+    /// The first `limit` bytes of an entry, or all of it if it is shorter.
+    pub fn read_start(&self, path: &str, limit: u64) -> Result<Vec<u8>, EpubError> {
+        let idx = self.resolve_entry_index(path)?;
+        let mut archive = self.archive.lock().map_err(|_| EpubError::LockPoisoned)?;
+        let mut buf = Vec::new();
+        archive.by_index(idx)?.take(limit).read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+
     fn read_up_to(&self, path: &str, limit: u64) -> Result<Vec<u8>, EpubError> {
         let idx = self.resolve_entry_index(path)?;
         let mut archive = self.archive.lock().map_err(|_| EpubError::LockPoisoned)?;
@@ -177,15 +203,6 @@ impl<R: Read + Seek> EpubContainer<R> {
                 limit,
             });
         }
-        Ok(buf)
-    }
-
-    /// Only the first bytes of an entry.
-    pub fn read_head(&self, path: &str, most: u64) -> Result<Vec<u8>, EpubError> {
-        let idx = self.resolve_entry_index(path)?;
-        let mut archive = self.archive.lock().map_err(|_| EpubError::LockPoisoned)?;
-        let mut buf = Vec::new();
-        archive.by_index(idx)?.take(most).read_to_end(&mut buf)?;
         Ok(buf)
     }
 
@@ -217,6 +234,32 @@ fn find_package_path(doc: &roxmltree::Document<'_>) -> Result<String, EpubError>
     fallback.map(str::to_string).ok_or_else(|| {
         EpubError::InvalidOpf("no <rootfile> found in META-INF/container.xml".to_string())
     })
+}
+
+/// A name in which it does not matter whether a letter and its sign are stored as one
+/// character or as two. Latin letters with any sign become alike, so two different names can
+/// have the same result.
+fn accents_apart(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            '\u{300}'..='\u{36F}' => {
+                if out.ends_with(|c: char| c.is_ascii_alphabetic()) {
+                    out.pop();
+                    out.push('\u{301}');
+                }
+            }
+            '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}' => out.push('\u{301}'),
+            // The vowel signs of Kannada that have two or three parts.
+            '\u{CC0}' => out.push_str("\u{CBF}\u{CD5}"),
+            '\u{CC7}' => out.push_str("\u{CC6}\u{CD5}"),
+            '\u{CC8}' => out.push_str("\u{CC6}\u{CD6}"),
+            '\u{CCA}' => out.push_str("\u{CC6}\u{CC2}"),
+            '\u{CCB}' => out.push_str("\u{CC6}\u{CC2}\u{CD5}"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Split an href into `(path_without_query, Option<fragment>)`.
@@ -254,7 +297,8 @@ pub fn percent_decode(input: &str) -> Result<String, EpubError> {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).map_err(|_| EpubError::InvalidPath(input.to_string()))
+    // Some old books name their files in Latin letters of one byte each.
+    Ok(String::from_utf8(out).unwrap_or_else(|err| WINDOWS_1252.decode(err.as_bytes()).0.into_owned()))
 }
 
 #[inline]
