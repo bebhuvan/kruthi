@@ -506,6 +506,11 @@ impl App {
         Some(Margin { left, width, is_left: side == 0 })
     }
 
+    /// Behind words that are chosen, but not marked.
+    pub(super) fn chosen_ink(&self) -> Ink {
+        Ink::new(if self.paper() == Paper::Night { 0x3a4152 } else { 0xc5cfe6 })
+    }
+
     /// Colour behind the marked words of a page.
     pub(super) fn draw_marks(&mut self, (chapter, page): (u32, u32), side: usize, sheet: &Sheet) {
         let Some(reader) = &self.reader else { return };
@@ -523,8 +528,7 @@ impl App {
             .collect();
         if let Some(passage) = &reader.marks.passage {
             if passage.mark.is_none() && passage.chapter == chapter {
-                let ink = Ink::new(if is_night { 0x3a4152 } else { 0xc5cfe6 });
-                areas.push((passage.start, passage.end, ink, false));
+                areas.push((passage.start, passage.end, self.chosen_ink(), false));
             }
         }
         let red = self.palette().red;

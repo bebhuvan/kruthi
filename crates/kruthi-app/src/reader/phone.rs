@@ -4,7 +4,7 @@ use kruthi_core::{DisplayItemDto, Viewport};
 
 use super::controls::Track;
 use super::{entry_at, Leaf, Panel, Sheet};
-use crate::app::{Action, App, Screen, ScrollId};
+use crate::app::{Action, App, FieldId, Screen, ScrollId};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::library::place_words;
 use crate::settings::Paper;
@@ -79,6 +79,7 @@ impl App {
         if self.close_marks() {
             return true;
         }
+        self.leave_field();
         let Some(reader) = &mut self.reader else { return false };
         reader.panel.take().is_some() || reader.note.take().is_some()
     }
@@ -228,6 +229,9 @@ impl App {
         let pages = self.book_pages(&sheet);
         if panel == Some(Panel::Contents) {
             return self.draw_phone_contents(pages.as_deref());
+        }
+        if panel == Some(Panel::Find) {
+            return self.draw_find_screen();
         }
         let (w, h, shift) = (self.cv.width, self.cv.height, self.phone.shift.round());
         let covered = match panel {
@@ -386,6 +390,9 @@ impl App {
             self.cv.fill(Rect::new(x - 4.0, y + dy - 0.75, 13.0, 1.5), palette.ink);
         }
         self.zone(around(x, y), Action::Panel(Panel::Contents));
+        x -= 48.0;
+        self.cv.magnifier((x, y), palette.ink);
+        self.zone(around(x, y), Action::Panel(Panel::Find));
 
         let room = x - 28.0 - left;
         if self.reader.as_ref().is_some_and(|r| !r.history.is_empty()) {
@@ -446,6 +453,16 @@ impl App {
         self.cv.text_in(SIDE, y + 2.0, 48.0, words, BODY, palette.ink);
         self.cv.sign((right - 5.0, y + 26.0), &[(-3.0, -5.5), (2.5, 0.0), (-3.0, 5.5)], palette.quiet);
         self.zone(Rect::new(0.0, y + 1.0, w, 48.0), Action::OpenSettings);
+    }
+
+    fn draw_find_screen(&mut self) {
+        let top = self.phone.insets.top;
+        self.zone(self.cv.clip(), Action::Nothing);
+        let left = self.draw_way_out(top + BUTTONS * 0.5 - 1.0, Action::Panel(Panel::Find));
+        let field = Rect::new(left, top + 1.0, self.cv.width - SIDE - left, 44.0);
+        self.draw_field(FieldId::FindInBook, field, Type::size(18.0), "Find in this book");
+        self.cv.rule(0.0, top + BUTTONS - 1.0, self.cv.width, self.palette().line);
+        self.draw_phone_find(SIDE, top + BUTTONS);
     }
 
     fn draw_phone_contents(&mut self, pages: Option<&[u32]>) {

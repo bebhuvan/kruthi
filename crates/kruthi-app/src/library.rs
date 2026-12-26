@@ -350,22 +350,25 @@ pub(crate) fn has_words(text: &str, words: &[String]) -> bool {
 
 /// Lower case and without the accents of European languages, so `bronte` finds Brontë.
 fn plain_letters(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'à'..='å' | 'ā' | 'ă' => 'a',
-            'ç' | 'č' | 'ć' => 'c',
-            'è'..='ë' | 'ē' | 'ě' => 'e',
-            'ì'..='ï' | 'ī' => 'i',
-            'ñ' | 'ń' => 'n',
-            'ò'..='ö' | 'ø' | 'ō' => 'o',
-            'ù'..='ü' | 'ū' => 'u',
-            'š' | 'ś' | 'ṣ' | 'ş' => 's',
-            'ž' | 'ż' | 'ź' => 'z',
-            '’' | '‘' => '\'',
-            c => c,
-        })
-        .collect()
+    text.to_lowercase().chars().map(plain_letter).collect()
+}
+
+/// A small letter without its accent.
+pub(crate) fn plain_letter(c: char) -> char {
+    match c {
+        'à'..='å' | 'ā' | 'ă' => 'a',
+        'ç' | 'č' | 'ć' => 'c',
+        'è'..='ë' | 'ē' | 'ě' => 'e',
+        'ì'..='ï' | 'ī' => 'i',
+        'ñ' | 'ń' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' => 'o',
+        'ù'..='ü' | 'ū' => 'u',
+        'š' | 'ś' | 'ṣ' | 'ş' => 's',
+        'ž' | 'ż' | 'ź' => 'z',
+        '’' | '‘' => '\'',
+        '“' | '”' => '"',
+        c => c,
+    }
 }
 
 /// EPUB files in `paths`, looking inside folders.

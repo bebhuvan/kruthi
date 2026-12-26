@@ -907,3 +907,52 @@ fn a_wide_typeface_has_ragged_lines_until_even_ones_are_chosen() {
     settings.choose(Choice::Align(Align::Even));
     assert_eq!(settings.align(), Align::Even);
 }
+
+/// Wait until the open book has been read through for finding words in it.
+fn wait_for_text(app: &mut App) {
+    while !app.reader.as_ref().unwrap().find.is_ready() {
+        assert!(app.wait_for_work(), "the book was not read");
+    }
+}
+
+#[test]
+fn words_are_found_in_the_open_book() {
+    let home = Home::new("find");
+    let mut app = read(&home, &home.long_book());
+    key(&mut app, Key::Right);
+    let place = app.reader.as_ref().unwrap().place;
+    let id = app.lib.books[0].id.clone();
+    let text = app.engine.chapter_text(&id, 1).unwrap();
+    let word = text.split_whitespace().nth(700).unwrap().to_string();
+
+    key(&mut app, Key::Command('f'));
+    assert_eq!(app.field, Some(FieldId::FindInBook));
+    app.input(Input::Text(word.to_uppercase()));
+    draw(&mut app);
+    wait_for_text(&mut app);
+    draw(&mut app);
+    press(&mut app, &Action::GoToFound(0));
+    let (chapter, start, end) = app.reader.as_ref().unwrap().hit.unwrap();
+    let text = app.engine.chapter_text(&id, chapter).unwrap();
+    let there: String = text.chars().skip(start as usize).take((end - start) as usize).collect();
+    assert_eq!(there.to_lowercase(), word.to_lowercase());
+    // With two pages the list stays, and Enter goes on through it.
+    assert!(app.is_finding());
+    key(&mut app, Key::Command('f'));
+    key(&mut app, Key::Enter);
+    assert!(app.reader.as_ref().unwrap().hit.unwrap() > (chapter, start, end));
+
+    // Escape puts the list away, and then the way back leads to where the search began.
+    key(&mut app, Key::Escape);
+    assert!(!app.is_finding() && app.field.is_none());
+    assert_eq!(app.screen(), &Screen::Reading);
+    key(&mut app, Key::Backspace);
+    assert_eq!(app.reader.as_ref().unwrap().place, place);
+
+    // The words are still there when the list is opened again, but not in another book.
+    key(&mut app, Key::Command('f'));
+    assert!(!app.field_text(FieldId::FindInBook).is_empty());
+    app.close_reader();
+    app.open_reader(&id, false);
+    assert!(app.field_text(FieldId::FindInBook).is_empty());
+}

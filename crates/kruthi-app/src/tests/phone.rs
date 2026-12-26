@@ -403,3 +403,28 @@ fn lines_of_a_few_large_words_have_no_holes() {
         assert_eq!(app.phone_sheet().style.text_align, Some(align));
     }
 }
+
+#[test]
+fn words_are_found_with_a_finger() {
+    use crate::app::Action;
+    let home = Home::new("phone-find");
+    let mut app = read(&home);
+    tap(&mut app, 200.0, 450.0);
+    let (x, y) = place_of(&app, |a| *a == Action::Panel(crate::reader::Panel::Find));
+    tap(&mut app, x, y);
+    assert_eq!(app.typing(), Some(("find in book", "")));
+    wait_for_text(&mut app);
+    app.set_insets(Insets { top: 24.0, bottom: 24.0, keyboard: 300.0 });
+    app.set_typed("the", 3);
+    draw(&mut app);
+    // Pulling the list puts the keyboard away, and the list stays.
+    swipe(&mut app, (200.0, 500.0), (200.0, 300.0), 0.5);
+    assert_eq!(app.typing(), None);
+    assert!(app.is_finding());
+    let (x, y) = place_of(&app, |a| matches!(a, Action::GoToFound(_)));
+    tap(&mut app, x, y);
+    assert!(!app.is_finding(), "the page has the whole screen");
+    assert!(app.reader.as_ref().unwrap().hit.is_some());
+    assert!(app.back());
+    assert_ne!(app.screen(), &Screen::Reading);
+}

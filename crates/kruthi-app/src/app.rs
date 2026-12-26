@@ -148,6 +148,8 @@ pub(crate) enum Action {
     ResetSettings,
     UndoReset,
     Contents(usize),
+    /// One of the places where words were found.
+    GoToFound(usize),
     GoTo(u32, u32),
     /// Mark the open passage.
     Mark(Colour),
@@ -182,6 +184,7 @@ pub(crate) enum FieldId {
     /// Beside a marked passage.
     Note,
     FindNotes,
+    FindInBook,
 }
 
 impl FieldId {
@@ -289,6 +292,8 @@ pub(crate) enum ScrollId {
     Arrivals,
     Choices,
     Contents,
+    /// Places where words were found in a book.
+    Found,
     /// The typefaces in the panel of a phone.
     Faces,
     Edit,
@@ -329,7 +334,7 @@ pub struct App {
     pub(crate) looks: Looks,
     /// The finished book that shows its cover among the spines.
     pub(crate) turned: Option<String>,
-    workers: Workers,
+    pub(crate) workers: Workers,
     pub(crate) pictures: Pictures,
 
     pub(crate) screen: Screen,
@@ -599,6 +604,7 @@ impl App {
                     self.notice = Some(format!("The library could not be written ({err})."));
                 }
             }
+            Done::Read { book_id, chapters } => self.take_text(&book_id, chapters),
             Done::CoverKept { book_id, is_kept: true } => {
                 self.looks.forget(&book_id);
                 self.pictures.forget(&self.folders.chosen_cover_file(&book_id));
@@ -1166,6 +1172,7 @@ impl App {
             (Screen::Reading, " ") => self.turn(1),
             (Screen::Reading, "t" | "T") => self.do_action(Action::Panel(Panel::Type), None),
             (Screen::Reading, "n" | "N") => self.do_action(Action::ToggleNotes, None),
+            (Screen::Reading, "f" | "F" | "/") => self.do_action(Action::Panel(Panel::Find), None),
             (Screen::Reading, "c" | "C") => self.do_action(Action::Panel(Panel::Contents), None),
             // Typing anywhere in the library looks for a book.
             (_, text)
@@ -1199,6 +1206,7 @@ impl App {
                 if id == FieldId::Title { book.title = text } else { book.author = text }
             }
             FieldId::FindNotes => self.scroll_from(ScrollId::Notes, 0.0),
+            FieldId::FindInBook => self.find_in_book(),
             FieldId::ShelfName | FieldId::Note => {}
         }
     }
@@ -1209,6 +1217,10 @@ impl App {
             self.typing = None;
             self.composing.clear();
             return self.keep_note();
+        }
+        if self.field == Some(FieldId::FindInBook) {
+            self.field = None;
+            return self.composing.clear();
         }
         let Some(id @ (FieldId::Title | FieldId::Author)) = self.field else { return };
         self.field = None;
@@ -1237,6 +1249,8 @@ impl App {
             Key::Command('v') if self.field.is_some() => return self.requests.push(Request::Paste),
             Key::Command('c') if self.screen == Screen::Reading => return self.copy_passage(),
             Key::Command('f') if self.screen != Screen::Reading => return self.go(Screen::All),
+            Key::Command('f') if self.is_finding() => return self.field = Some(FieldId::FindInBook),
+            Key::Command('f') => return self.toggle_panel(Panel::Find),
             Key::Tab | Key::BackTab => return self.choose_next(key == Key::Tab),
             Key::Enter => {
                 // In a field it means that the text is finished.
@@ -1267,6 +1281,17 @@ impl App {
                 }
                 (FieldId::Title | FieldId::Author | FieldId::Note, Key::Enter | Key::Escape) => {
                     return self.leave_field();
+                }
+                (FieldId::FindInBook, Key::Enter) => return self.go_to_next_found(),
+                (FieldId::FindInBook, Key::Up | Key::Down | Key::PageUp | Key::PageDown) => {
+                    let page = self.cv.height - 240.0;
+                    let step = match key {
+                        Key::Up => -80.0,
+                        Key::Down => 80.0,
+                        Key::PageUp => -page,
+                        _ => page,
+                    };
+                    return self.scrolls.entry(ScrollId::Found).or_default().target += step;
                 }
                 (FieldId::Find | FieldId::FindNotes, Key::Escape) if !self.field_text(id).is_empty() => {
                     self.fields.insert(id, Field::default());
@@ -1565,6 +1590,7 @@ impl App {
             Action::ResetSettings => self.reset_settings(),
             Action::UndoReset => self.undo_reset(),
             Action::Contents(index) => self.go_to_entry(index),
+            Action::GoToFound(nth) => self.go_to_found(nth),
             Action::GoTo(chapter, offset) => self.go_to(chapter, offset, true),
             Action::Mark(colour) => {
                 self.mark_passage(colour);

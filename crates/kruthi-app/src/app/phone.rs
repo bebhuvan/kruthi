@@ -180,6 +180,7 @@ impl App {
             FieldId::Author => "author",
             FieldId::Note => "note",
             FieldId::FindNotes => "find notes",
+            FieldId::FindInBook => "find in book",
         };
         Some((name, self.field_text(id)))
     }
@@ -376,7 +377,7 @@ impl App {
         // The page around a row moves too, when it cannot move the way the finger does.
         let found = under.clone().find(|(_, _, s)| *s == is_sideways);
         if let Some((_, id, is_sideways)) = found.cloned() {
-            if matches!(self.screen, Screen::All | Screen::Notes) {
+            if matches!(self.screen, Screen::All | Screen::Notes) || self.is_finding() {
                 self.field = None; // Makes room by putting the keyboard away.
             }
             let from = self.scrolls.get(&id).map_or(0.0, |s| s.at);

@@ -1,6 +1,7 @@
 //! Reading: pages side by side, turning them, notes in the margin, and type and paper.
 
 mod controls;
+mod find;
 mod marks;
 
 use std::collections::VecDeque;
@@ -12,9 +13,11 @@ use kruthi_core::{
 };
 
 pub(crate) use self::controls::{Track, PICTURE, ROW as CONTROL_ROW};
+pub use self::find::ChapterText;
 pub(crate) use self::marks::{in_one_line, notes_by_mark};
+use self::find::Find;
 use self::marks::Marks;
-use crate::app::{Action, App, Key, Request, Screen, ScrollId, EDGE};
+use crate::app::{Action, App, FieldId, Key, Request, Screen, ScrollId, EDGE};
 use crate::canvas::{families, is_kannada, Ink, Rect, Type};
 use crate::covers::Cover;
 use crate::library::{numerals, place_words};
@@ -47,6 +50,7 @@ const MAX_HISTORY: usize = 50;
 pub enum Panel {
     Type,
     Contents,
+    Find,
 }
 
 /// A page, or the cover in front of the first one.
@@ -81,6 +85,9 @@ pub(crate) struct Reader {
     panel: Option<Panel>,
     note: Option<MarginNote>,
     pub marks: Marks,
+    pub find: Find,
+    /// Words that were found and gone to, until the page is turned: chapter, start and end.
+    pub hit: Option<(u32, u32, u32)>,
     /// Where closing the book leads, if not to its own screen.
     back_to: Option<Screen>,
     history: VecDeque<(u32, u32)>,
@@ -248,6 +255,7 @@ impl App {
         let mut contents = Vec::new();
         flatten(summary.toc, 0, &mut contents);
         self.scroll_from(ScrollId::Contents, 0.0);
+        self.fields.remove(&FieldId::FindInBook);
         self.reader = Some(Reader {
             book_id: id.clone(),
             at: Leaf::Cover,
@@ -259,6 +267,8 @@ impl App {
             panel: None,
             note: None,
             marks: Marks::default(),
+            find: Find::default(),
+            hit: None,
             back_to: None,
             history: VecDeque::new(),
             moved_at: None,
@@ -422,6 +432,7 @@ impl App {
             reader.at = leaf;
             reader.place = place;
             reader.note = None;
+            reader.hit = None;
             reader.marks.close();
             reader.moved_at = Some(Instant::now());
         }
@@ -450,6 +461,7 @@ impl App {
             reader.remember_place();
         }
         reader.moved_at = Some(Instant::now());
+        reader.hit = None;
         self.show_place(chapter, offset, &sheet);
     }
 
@@ -508,6 +520,9 @@ impl App {
             reader.marks.close();
         }
         self.show_chosen_face();
+        if self.is_finding() {
+            self.open_find();
+        }
     }
 
     // ── Input ────────────────────────────────────────────────────────────────
@@ -523,6 +538,7 @@ impl App {
                 self.go_to(last, u32::MAX, true);
             }
             Key::Escape => {
+                self.leave_field();
                 let Some(reader) = &mut self.reader else { return };
                 let has_passage = reader.marks.passage.is_some();
                 reader.marks.close();
@@ -579,7 +595,8 @@ impl App {
         let reader = self.reader.as_ref()?;
         let (left, panel) = (reader.at, reader.panel);
         let is_right = sheet.is_double && x >= sheet.x[1] - GUTTER * 0.5;
-        if panel == Some(Panel::Contents) && (is_right || !sheet.is_double) {
+        let is_covered = matches!(panel, Some(Panel::Contents | Panel::Find));
+        if is_covered && (is_right || !sheet.is_double) {
             return None;
         }
         let leaf = if is_right { self.after(left, sheet)? } else { left };
@@ -660,11 +677,11 @@ impl App {
         let palette = self.palette();
         let pages = self.book_pages(&sheet);
 
-        let has_contents = panel == Some(Panel::Contents);
-        if !has_contents || sheet.is_double {
+        let has_list = matches!(panel, Some(Panel::Contents | Panel::Find));
+        if !has_list || sheet.is_double {
             let mut shown = vec![(at, 0)];
             self.draw_leaf(at, 0, &sheet, pages.as_deref());
-            if sheet.is_double && !has_contents {
+            if sheet.is_double && !has_list {
                 if let Some(right) = self.after(at, &sheet) {
                     self.draw_leaf(right, 1, &sheet, pages.as_deref());
                     shown.push((right, 1));
@@ -680,14 +697,18 @@ impl App {
             self.draw_beside(&shown, &sheet, taken);
         }
         match panel {
-            Some(Panel::Contents) => {
+            Some(panel @ (Panel::Contents | Panel::Find)) => {
                 let left = if sheet.is_double { (w * 0.5).round() } else { 0.0 };
                 let area = Rect::new(left, 0.0, w - left, h);
                 self.cv.fill(area, palette.page);
                 self.zone(area, Action::Nothing);
-                self.draw_contents(area, pages.as_deref());
+                if panel == Panel::Find {
+                    self.draw_find(area);
+                } else {
+                    self.draw_contents(area, pages.as_deref());
+                }
                 let right = w - EDGE - self.text_width("Done", BODY);
-                self.button((right, 14.0, 44.0), "Done", BODY, palette.ink, Action::Panel(Panel::Contents));
+                self.button((right, 14.0, 44.0), "Done", BODY, palette.ink, Action::Panel(panel));
             }
             Some(Panel::Type) => {
                 self.draw_reading_buttons();
@@ -737,6 +758,8 @@ impl App {
         } else {
             self.link((right, 14.0, 44.0), "Notes", SMALL, palette.quiet, Action::ToggleNotes);
         }
+        right -= 28.0 + self.text_width("Find", SMALL);
+        self.button((right, 14.0, 44.0), "Find", SMALL, palette.quiet, Action::Panel(Panel::Find));
         right -= 28.0 + self.text_width("Contents", SMALL);
         let contents = Action::Panel(Panel::Contents);
         self.button((right, 14.0, 44.0), "Contents", SMALL, palette.quiet, contents);
@@ -759,6 +782,7 @@ impl App {
         match self.engine.get_page(&id, chapter, page, sheet.viewport) {
             Ok(content) => {
                 self.draw_marks((chapter, page), side, sheet);
+                self.draw_hit(leaf, side, sheet);
                 let runs = self.engine.page_glyphs(&id, chapter, page, sheet.viewport);
                 let runs = runs.unwrap_or_default();
                 let mut next = runs.iter().peekable();

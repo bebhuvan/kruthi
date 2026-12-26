@@ -12,6 +12,7 @@ use crate::canvas::font_set;
 use crate::covers::{self, PictureKey};
 use crate::library::{epubs_in, unfinished, Folders};
 use crate::looks::{main_colour, Look};
+use crate::reader::ChapterText;
 
 /// Pages of a book under one page size and type.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +51,8 @@ enum BookJob {
     Import(Vec<PathBuf>),
     Count(CountJob),
     Look(LookJob),
+    /// The text of every chapter, to find words in.
+    Read { book_id: String, file: PathBuf },
     /// Keep a picture as the cover of a book.
     Cover { book_id: String, from: PathBuf },
 }
@@ -74,6 +77,7 @@ pub enum Done {
     Picture(PictureKey, Option<Pixmap>),
     Counted { key: String, counts: Counts },
     Looked { book_id: String, look: Look },
+    Read { book_id: String, chapters: Vec<ChapterText> },
     Arrived { name: String, result: Result<Arrival, Refusal> },
     /// Whether a picture could be kept as the cover of a book.
     CoverKept { book_id: String, is_kept: bool },
@@ -118,6 +122,10 @@ impl Workers {
 
     pub fn look(&self, job: LookJob) {
         let _ = self.books.send(BookJob::Look(job));
+    }
+
+    pub fn read(&self, book_id: String, file: PathBuf) {
+        let _ = self.books.send(BookJob::Read { book_id, file });
     }
 
     pub fn cover(&self, book_id: String, from: PathBuf) {
@@ -189,6 +197,11 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
                 let look = Look { words, own: colour(job.own), chosen: colour(job.chosen) };
                 reply(Done::Looked { book_id: job.book_id, look });
             }
+            BookJob::Read { book_id, file } => {
+                // Without its file, there is nothing to find in it.
+                let chapters = read_text(&mut engine, &file).unwrap_or_default();
+                reply(Done::Read { book_id, chapters });
+            }
             BookJob::Count(job) => {
                 if let Ok(counts) = count(&mut engine, &job) {
                     reply(Done::Counted { key: job.key, counts });
@@ -228,6 +241,16 @@ fn count_words(engine: &mut KruthiEngine, file: &Path) -> Result<u32, KruthiErro
     }
     engine.close_book(&id);
     Ok(u32::try_from(words).unwrap_or(u32::MAX))
+}
+
+/// Chapters that cannot be read are empty, so that the others keep their numbers.
+fn read_text(engine: &mut KruthiEngine, file: &Path) -> Result<Vec<ChapterText>, KruthiError> {
+    let id = engine.open_book(&file.to_string_lossy())?.book_id;
+    let chapters = 0..engine.chapter_count(&id)?;
+    let texts = chapters.map(|c| ChapterText::new(engine.chapter_text(&id, c).unwrap_or_default()));
+    let texts = texts.collect();
+    engine.close_book(&id);
+    Ok(texts)
 }
 
 fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<Counts, KruthiError> {
