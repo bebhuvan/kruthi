@@ -207,6 +207,8 @@ pub fn hash_reader_style(style: &ReaderStyle) -> u64 {
     hash_opt_color(style.text_color, &mut hasher);
     hash_opt_color(style.background_color, &mut hasher);
     style.force_override.hash(&mut hasher);
+    quantize_f32(style.spacing.letter).hash(&mut hasher);
+    quantize_f32(style.spacing.word).hash(&mut hasher);
     hasher.finish()
 }
 

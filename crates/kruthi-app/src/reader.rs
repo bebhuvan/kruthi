@@ -199,15 +199,16 @@ impl App {
             line_height: Some(leading / size),
             text_align: Some(align),
             force_override: true,
+            spacing: self.settings.spacing(),
             ..ReaderStyle::default()
         }
     }
 
     /// Everything that where pages begin depends on.
     fn page_key(&self, width: f32, lines: f32) -> String {
-        let Settings { size, lines: spacing, face, kannada, .. } = self.settings;
+        let Settings { size, lines: spacing, face, kannada, letters, words, .. } = self.settings;
         let align = self.settings.align();
-        format!("{width}/{lines}/{size:?}/{spacing:?}/{align:?}/{face:?}/{kannada:?}")
+        format!("{width}/{lines}/{size:?}/{spacing:?}/{align:?}/{face:?}/{kannada:?}/{letters:?}/{words:?}")
     }
 
     fn count_job(&self, index: usize, sheet: &Sheet, places: Vec<(u32, u32)>) -> CountJob {
@@ -694,7 +695,7 @@ impl App {
                 }
             }
             self.draw_read_line(h - READ_LINE, &sheet);
-            if !has_list {
+            if !has_list && panel != Some(Panel::Type) {
                 self.draw_page_ribbon(&sheet);
             }
             if panel.is_none() {
@@ -800,7 +801,7 @@ impl App {
                         matches!(item, DisplayItemDto::TextRun { link_href: Some(_), .. });
                     let ink = if is_link { palette.blue } else { palette.ink };
                     while let Some(run) = next.next_if(|r| r.item_index as usize <= i) {
-                        self.cv.glyph_run(run, x, sheet.top, ink);
+                        self.cv.glyph_run(run, (x, sheet.top), self.settings.weight.added(), ink);
                     }
                     self.draw_item(item, x, sheet);
                 }

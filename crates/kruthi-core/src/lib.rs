@@ -33,7 +33,7 @@ pub use kruthi_ai::{
 };
 pub use kruthi_epub::{
     generate_sample_epub, generate_stress_epub, write_stress_epub, BookSource, Color, CoverImage,
-    EpubVersion, FontFamily, FontStyle, FontWeight, PageProgressionDirection, ReaderStyle,
+    EpubVersion, FontFamily, FontStyle, FontWeight, PageProgressionDirection, ReaderStyle, Spacing,
     StressConfig, TextAlign, STRESS_SENTINELS,
 };
 pub use kruthi_layout::{

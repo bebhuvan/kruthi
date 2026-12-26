@@ -214,6 +214,10 @@ fn settings_are_changed_from_a_book_and_lead_back_to_it() {
         Action::Choose(Choice::Size(Size::Large)),
         Action::Choose(Choice::Paper(Paper::Night)),
     ] {
+        if action == Action::Choose(Choice::Paper(Paper::Night)) {
+            app.scroll_from(crate::app::ScrollId::Settings, 400.0);
+            draw(&mut app);
+        }
         let (x, y) = place_of(&app, |a| *a == action);
         tap(&mut app, x, y);
     }

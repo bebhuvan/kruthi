@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use kruthi_epub::{ComputedInlineStyle, FontFamily, FontStyle, FontWeight};
+use kruthi_epub::{ComputedInlineStyle, FontFamily, FontStyle, FontWeight, Spacing};
 
 use crate::shaping::{FontFace, FontId, ShapedWord};
 
@@ -29,6 +29,9 @@ pub struct FontSpec {
     pub size_px: f32,
     pub weight: FontWeight,
     pub style: FontStyle,
+    /// Only for measurers that shape words.
+    #[serde(default)]
+    pub spacing: Spacing,
 }
 
 impl FontSpec {
@@ -39,7 +42,14 @@ impl FontSpec {
             size_px: clamp_font_size_px(size_px),
             weight,
             style,
+            spacing: Spacing::default(),
         }
+    }
+
+    /// The same, with other room between letters and words.
+    pub fn spaced(self, spacing: Spacing) -> Self {
+        let sane = |em: f32| if em.is_finite() { em.clamp(0.0, 1.0) } else { 0.0 };
+        Self { spacing: Spacing { letter: sane(spacing.letter), word: sane(spacing.word) }, ..self }
     }
 
     /// Build a [`FontSpec`] from a [`ComputedInlineStyle`] and viewport `base_font_size`.
@@ -52,12 +62,8 @@ impl FontSpec {
         };
         let px = em * base;
         let size_px = clamp_font_size_px(px);
-        Self {
-            family: style.font_family.clone(),
-            size_px,
-            weight: style.font_weight,
-            style: style.font_style,
-        }
+        Self::new(style.font_family.clone(), size_px, style.font_weight, style.font_style)
+            .spaced(style.spacing)
     }
 }
 

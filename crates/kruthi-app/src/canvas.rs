@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kruthi_core::{
     letters,
     set_line, FontFamily, FontSet, FontSpec, FontStyle, FontWeight, GlyphRun, SetLine,
-    TextMeasurer,
+    Spacing,    TextMeasurer,
 };
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Circle, Rect as KRect, RoundedRect, Shape, Stroke};
@@ -216,6 +216,10 @@ pub struct Type {
     pub kannada: Kannada,
     pub size: f32,
     pub tracking: f32,
+    /// As a page has it. See [`Settings::spacing`](crate::settings::Settings::spacing).
+    pub spacing: Spacing,
+    /// How much thicker strokes are than in the font, in ems.
+    pub bolder: f32,
 }
 
 impl Type {
@@ -225,7 +229,8 @@ impl Type {
         let size = if size >= 1.0 { size } else { 1.0 };
         // Anek is a light face, which is too faint for small words.
         let kannada = if size < 20.0 { Kannada::Tiro } else { Kannada::Anek };
-        Self { face: Face::Hanken, kannada, size, tracking: 0.0 }
+        let spacing = Spacing { letter: 0.0, word: 0.0 };
+        Self { face: Face::Hanken, kannada, size, tracking: 0.0, spacing, bolder: 0.0 }
     }
 
     /// For words from a book, and those that the person writes beside them.
@@ -247,6 +252,7 @@ impl Type {
 
     fn spec(&self) -> FontSpec {
         FontSpec::new(families(self.face, self.kannada), self.size, FontWeight::Normal, FontStyle::Normal)
+            .spaced(self.spacing)
     }
 }
 
@@ -476,7 +482,9 @@ impl Canvas {
         let line = self.setter.line(text, t);
         let around = Rect::new(x - t.size, y - t.size * 1.5, line.width + 2.0 * t.size, t.size * 2.5);
         if self.shows(&around) {
-            self.glyphs(&line.runs, x, y, ink);
+            for run in &line.runs {
+                self.glyph_run(run, (x, y), t.bolder, ink);
+            }
         }
         line.width
     }
@@ -492,11 +500,12 @@ impl Canvas {
             return;
         }
         for run in runs {
-            self.glyph_run(run, x, y, ink);
+            self.glyph_run(run, (x, y), 0.0, ink);
         }
     }
 
-    pub fn glyph_run(&mut self, run: &GlyphRun, x: f32, y: f32, ink: Ink) {
+    /// Draw a run from its start at `(x, y)`, with strokes `bolder` ems thicker than in the font.
+    pub fn glyph_run(&mut self, run: &GlyphRun, (x, y): (f32, f32), bolder: f32, ink: Ink) {
         // Files have one weight each, so fonts are numbered as files are.
         let Some(font) = self.setter.files.get(usize::from(run.font.0)) else { return };
         let s = self.scale;
@@ -514,7 +523,17 @@ impl Canvas {
             .glyph_run(&mut self.resources, font)
             .font_size(run.font_size_px * s)
             .hint(false)
-            .fill_glyphs(glyphs);
+            .fill_glyphs(glyphs.clone());
+        if bolder > 0.0 {
+            // Half of the line around a letter is outside it.
+            self.ctx.set_stroke(Stroke::new(f64::from(bolder * run.font_size_px * s)));
+            let _ = self
+                .ctx
+                .glyph_run(&mut self.resources, font)
+                .font_size(run.font_size_px * s)
+                .hint(false)
+                .stroke_glyphs(glyphs);
+        }
     }
 
     /// Draw `text` from the top down, as on the spine of a book, around the line at `x`.

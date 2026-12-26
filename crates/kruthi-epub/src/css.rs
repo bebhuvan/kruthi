@@ -1430,6 +1430,7 @@ impl<'a> CascadeIndex<'a> {
             widows: parent_block.widows,
             white_space: parent_block.white_space,
             list_markers: parent_block.list_markers,
+            spacing: parent_block.spacing,
         };
         let mut inline = parent_inline.clone();
         inline.background_color = None;
@@ -1629,6 +1630,7 @@ impl<'a> CascadeIndex<'a> {
 pub fn root_block_style(reader_style: &ReaderStyle) -> ComputedBlockStyle {
     let mut style = ComputedBlockStyle {
         font_size_em: reader_style.font_size_scale.clamp(0.4, 4.0),
+        spacing: reader_style.spacing,
         ..ComputedBlockStyle::default()
     };
     if let Some(ref ff) = reader_style.font_family {

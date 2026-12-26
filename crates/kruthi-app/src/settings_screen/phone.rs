@@ -56,8 +56,7 @@ impl App {
         self.button((SIDE, row, 44.0), words, BODY, palette.ink, Action::LeaveSettings);
 
         let (points, leading) = self.settings.measures(true);
-        let face = self.settings.face;
-        let t = Type::size(points * face.scale()).face(face);
+        let t = self.sample_type(points);
         let space = self.text_width("a b", t) - self.text_width("ab", t);
         let mark = Colour::Yellow.ink(paper == Paper::Night);
         let (mut x, mut y) = (SIDE, row + 56.0);
@@ -79,7 +78,7 @@ impl App {
             x += width + space;
             is_marked &= !word.ends_with('|');
         }
-        let kannada = Type::size(points).face(face).kannada(self.settings.kannada);
+        let kannada = Type { size: points, ..t }.kannada(self.settings.kannada);
         // As many words as there is room for, on one line.
         let mut line = SAMPLE_KANNADA[0];
         while self.text_width(line, kannada) > w - 2.0 * SIDE {
@@ -114,12 +113,15 @@ impl App {
         self.cv.text_in(SIDE, y + 12.0, 22.0, "Size", SMALL, quiet);
         self.draw_sizes(SIDE, right, y + 34.0);
         y += 34.0 + CONTROL_ROW + 4.0;
-        for name in ["Line spacing", "Margins", "Line ends"] {
+        for name in ["Line spacing", "Margins", "Line ends", "Weight", "Letter spacing", "Word spacing"] {
             self.cv.text_in(SIDE, y + 8.0, CONTROL_ROW, name, SMALL, quiet);
             let x = right - 3.0 * PICTURE;
             match name {
                 "Line spacing" => self.draw_lines(x, y + 8.0, PICTURE),
                 "Margins" => self.draw_margins(x, y + 8.0, PICTURE),
+                "Weight" => self.draw_weights(x, y + 8.0, PICTURE),
+                "Letter spacing" => self.draw_letter_spaces(x, y + 8.0, PICTURE),
+                "Word spacing" => self.draw_word_spaces(x, y + 8.0, PICTURE),
                 _ => self.draw_aligns(right - 2.0 * PICTURE, y + 8.0, PICTURE),
             }
             y += CONTROL_ROW + 12.0;

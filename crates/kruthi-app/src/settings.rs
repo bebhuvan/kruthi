@@ -4,6 +4,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use kruthi_core::Spacing;
+
 use crate::canvas::{Face, Ink, Kannada};
 
 /// Sizes of type, from one that fills a page to one that can be read without glasses.
@@ -78,6 +80,58 @@ impl Lines {
             Lines::Close => 0.88,
             Lines::Usual => 1.0,
             Lines::Open => 1.18,
+        }
+    }
+}
+
+/// How heavy the letters are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Weight {
+    #[default]
+    Usual,
+    Bolder,
+    Boldest,
+}
+
+impl Weight {
+    pub const ALL: [Weight; 3] = [Weight::Usual, Weight::Bolder, Weight::Boldest];
+
+    /// How much thicker strokes are than in the font, in ems.
+    pub fn added(self) -> f32 {
+        match self {
+            Weight::Usual => 0.0,
+            Weight::Bolder => 0.014,
+            Weight::Boldest => 0.03,
+        }
+    }
+}
+
+/// Room between letters, or between words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Apart {
+    #[default]
+    Usual,
+    Wide,
+    Wider,
+}
+
+impl Apart {
+    pub const ALL: [Apart; 3] = [Apart::Usual, Apart::Wide, Apart::Wider];
+
+    /// In ems, on top of what the font has.
+    fn letters(self) -> f32 {
+        match self {
+            Apart::Usual => 0.0,
+            Apart::Wide => 0.04,
+            Apart::Wider => 0.1,
+        }
+    }
+
+    fn words(self) -> f32 {
+        match self {
+            Apart::Usual => 0.0,
+            Apart::Wide => 0.12,
+            Apart::Wider => 0.3,
         }
     }
 }
@@ -348,6 +402,9 @@ pub enum Choice {
     Lines(Lines),
     Margins(Margins),
     Align(Align),
+    Weight(Weight),
+    Letters(Apart),
+    Words(Apart),
     Paper(Paper),
     Night(Night),
     NightFrom(u8),
@@ -368,6 +425,9 @@ pub struct Settings {
     pub margins: Margins,
     /// Only once it was chosen, as what suits a page depends on its typeface.
     pub align: Option<Align>,
+    pub weight: Weight,
+    pub letters: Apart,
+    pub words: Apart,
     pub paper: Paper,
     pub night: Night,
     /// The hours when the evening begins and the night ends, from 0 to 23.
@@ -392,6 +452,9 @@ impl Default for Settings {
             lines: Lines::default(),
             margins: Margins::default(),
             align: None,
+            weight: Weight::default(),
+            letters: Apart::default(),
+            words: Apart::default(),
             paper: Paper::default(),
             night: Night::default(),
             night_from: 20,
@@ -415,6 +478,9 @@ impl Settings {
             Choice::Lines(lines) => self.lines = lines,
             Choice::Margins(margins) => self.margins = margins,
             Choice::Align(align) => self.align = Some(align),
+            Choice::Weight(weight) => self.weight = weight,
+            Choice::Letters(letters) => self.letters = letters,
+            Choice::Words(words) => self.words = words,
             Choice::Paper(paper) => self.paper = paper,
             Choice::Night(night) => self.night = night,
             Choice::NightFrom(hour) => self.night_from = hour,
@@ -431,6 +497,11 @@ impl Settings {
         let (size, leading) =
             if is_phone { self.size.phone_measures() } else { self.size.measures() };
         (size, (leading * self.lines.scale()).round())
+    }
+
+    /// Room between letters and words.
+    pub fn spacing(&self) -> Spacing {
+        Spacing { letter: self.letters.letters(), word: self.words.words() }
     }
 
     /// Whether pages turn dark by themselves at `hour`.

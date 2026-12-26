@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 pub use error::EpubError;
 pub use ir::{
     Block, BlockKind, BreakBehavior, ChapterDocument, Color, ComputedBlockStyle,
-    ComputedInlineStyle, FontFamily, FontStyle, FontWeight, Inline, ReaderStyle, TextAlign,
+    ComputedInlineStyle, FontFamily, FontStyle, FontWeight, Inline, ReaderStyle, Spacing, TextAlign,
     WhiteSpace,
 };
 pub use links::{LinkTarget, Note, Place, PlaceContent};

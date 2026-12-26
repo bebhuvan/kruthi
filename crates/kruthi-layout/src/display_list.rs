@@ -194,7 +194,7 @@ impl PageDisplayList {
                 *font_size_px,
                 style.font_weight,
                 style.font_style,
-            );
+            ).spaced(style.spacing);
             if measurer.shapes() {
                 let run = ShapedRun::new(text, &font, measurer).fit(*width);
                 let hit = run.byte_at(x - *rx);
@@ -303,7 +303,7 @@ impl PageDisplayList {
                 *font_size_px,
                 style.font_weight,
                 style.font_style,
-            );
+            ).spaced(style.spacing);
             let run = ShapedRun::new(text, &font, measurer).fit(*width);
             let first = out.len();
             let rise = match (style.superscript, style.subscript) {
@@ -406,7 +406,7 @@ impl PageDisplayList {
                 *font_size_px,
                 style.font_weight,
                 style.font_style,
-            );
+            ).spaced(style.spacing);
             if measurer.shapes() {
                 let run = ShapedRun::new(text, &font, measurer).fit(*width);
                 if let Some((x0, x1)) = run.extent(b0..b1) {

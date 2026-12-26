@@ -718,6 +718,9 @@ fn settings_are_chosen_put_back_and_kept() {
         Choice::Pages(Pages::One),
         Choice::Night(Night::Evenings),
     ] {
+        if choice == Choice::Paper(Paper::Leaf) {
+            app.scroll_from(crate::app::ScrollId::Settings, 250.0);
+        }
         press(&mut app, &Action::Choose(choice));
     }
     // The hours come into sight by themselves, though the window ends above them.
@@ -989,4 +992,30 @@ fn bookmarks_are_not_marks() {
     assert!(app.engine.list_bookmarks(&id).unwrap().is_empty());
     app.input(Input::Text("b".into()));
     assert_eq!(app.engine.list_bookmarks(&id).unwrap().len(), 1);
+}
+
+#[test]
+fn letters_and_words_can_stand_further_apart() {
+    use crate::settings::{Apart, Weight};
+    let home = Home::new("apart");
+    let mut app = read(&home, &home.long_book());
+    let count = |app: &mut App| {
+        for _ in 0..10 {
+            draw(app);
+            if let Some(counts) = app.pages_of(0, Vec::new()) {
+                return counts.pages.iter().sum::<u32>();
+            }
+            // Counting begins a moment after the window was last resized.
+            app.tick();
+            app.wait_for_work();
+        }
+        panic!("the pages were not counted");
+    };
+    let usual = count(&mut app);
+    app.choose(Choice::Weight(Weight::Boldest));
+    assert_eq!(count(&mut app), usual, "heavier letters take no more room");
+    app.choose(Choice::Letters(Apart::Wider));
+    let letters = count(&mut app);
+    app.choose(Choice::Words(Apart::Wider));
+    assert!(usual < letters && letters < count(&mut app));
 }

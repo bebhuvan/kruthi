@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::app::{Action, App, ScrollId};
 use crate::canvas::{Face, Rect, Type};
-use crate::settings::{Align, Choice, Lines, Margins, Paper, Size};
+use crate::settings::{Align, Apart, Choice, Lines, Margins, Paper, Size, Weight};
 
 const SMALL: Type = Type::size(12.0);
 /// Height of the cards for the typefaces.
@@ -151,6 +151,46 @@ impl App {
             let widths = [[18.0; 4], [18.0, 12.0, 16.0, 10.0]][i];
             let heights = [-6.75, -2.25, 2.25, 6.75];
             heights.into_iter().zip(widths).map(|(y, width)| (y, -9.0, width)).collect()
+        });
+    }
+
+    /// A letter with thicker and thicker strokes.
+    pub(crate) fn draw_weights(&mut self, left: f32, top: f32, each: f32) {
+        let current = self.settings.weight;
+        let choices = Weight::ALL.map(|w| (w == current, Choice::Weight(w)));
+        self.draw_pictures((left, top, each), &choices, |_| Vec::new());
+        let palette = self.palette();
+        for (i, weight) in Weight::ALL.into_iter().enumerate() {
+            let t = Type { bolder: weight.added() * 1.6, ..Type::page(24.0) };
+            let x = left + (i as f32 + 0.5) * each - self.text_width("a", t) * 0.5;
+            let ink = if weight == current { palette.ink } else { palette.quiet };
+            self.cv.text(x, top + ROW * 0.5 + 5.0, "a", t, ink);
+        }
+    }
+
+    /// Three letters that stand further and further apart.
+    pub(crate) fn draw_letter_spaces(&mut self, left: f32, top: f32, each: f32) {
+        let current = self.settings.letters;
+        let choices = Apart::ALL.map(|a| (a == current, Choice::Letters(a)));
+        self.draw_pictures((left, top, each), &choices, |_| Vec::new());
+        let palette = self.palette();
+        for (i, apart) in Apart::ALL.into_iter().enumerate() {
+            let t = Type::page(17.0).tracked([0.0, 0.1, 0.22][i]);
+            let x = left + (i as f32 + 0.5) * each - self.text_width("abc", t) * 0.5;
+            let ink = if apart == current { palette.ink } else { palette.quiet };
+            self.cv.text(x, top + ROW * 0.5 + 5.0, "abc", t, ink);
+        }
+    }
+
+    /// Lines of words that stand further and further apart.
+    pub(crate) fn draw_word_spaces(&mut self, left: f32, top: f32, each: f32) {
+        let current = self.settings.words;
+        let choices = Apart::ALL.map(|a| (a == current, Choice::Words(a)));
+        self.draw_pictures((left, top, each), &choices, |i| {
+            let gap = [2.5, 4.5, 7.5][i];
+            let word = (22.0 - 2.0 * gap) / 3.0;
+            let starts = [0.0, 1.0, 2.0].map(|n: f32| -11.0 + n * (word + gap));
+            [-4.5, 0.0, 4.5].iter().flat_map(|&y| starts.map(|x| (y, x, word))).collect()
         });
     }
 

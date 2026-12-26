@@ -1500,6 +1500,7 @@ fn regression_extreme_font_size_clamped_to_max_and_finite() {
         size_px: f32::MAX,
         weight: FontWeight::Bold,
         style: FontStyle::Normal,
+        spacing: Default::default(),
     };
     assert_measurers_finite(&direct_spec);
 }

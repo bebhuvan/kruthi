@@ -201,6 +201,8 @@ pub struct ComputedBlockStyle {
     pub white_space: WhiteSpace,
     /// `false` if the book asks for lists without bullets or numbers.
     pub list_markers: bool,
+    #[serde(default)]
+    pub spacing: Spacing,
 }
 
 impl Default for ComputedBlockStyle {
@@ -230,8 +232,17 @@ impl Default for ComputedBlockStyle {
             widows: 2,
             white_space: WhiteSpace::Normal,
             list_markers: true,
+            spacing: Spacing::default(),
         }
     }
+}
+
+/// Room that the reader wants between letters and between words, on top of what the font has,
+/// in ems.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Spacing {
+    pub letter: f32,
+    pub word: f32,
 }
 
 /// Resolved inline-level typography and text decorations.
@@ -248,6 +259,8 @@ pub struct ComputedInlineStyle {
     pub is_code: bool,
     pub color: Option<Color>,
     pub background_color: Option<Color>,
+    #[serde(default)]
+    pub spacing: Spacing,
 }
 
 impl Default for ComputedInlineStyle {
@@ -264,6 +277,7 @@ impl Default for ComputedInlineStyle {
             is_code: false,
             color: None,
             background_color: None,
+            spacing: Spacing::default(),
         }
     }
 }
@@ -283,6 +297,7 @@ impl ComputedInlineStyle {
             is_code: matches!(block.font_family, FontFamily::Monospace),
             color: block.color,
             background_color: None,
+            spacing: block.spacing,
         }
     }
 }
@@ -298,6 +313,9 @@ pub struct ReaderStyle {
     pub text_color: Option<Color>,
     pub background_color: Option<Color>,
     pub force_override: bool,
+    /// Room between letters and words, whatever the book asks for.
+    #[serde(default)]
+    pub spacing: Spacing,
 }
 
 impl Default for ReaderStyle {
@@ -311,6 +329,7 @@ impl Default for ReaderStyle {
             text_color: None,
             background_color: None,
             force_override: false,
+            spacing: Spacing::default(),
         }
     }
 }

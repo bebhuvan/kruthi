@@ -262,6 +262,15 @@ impl App {
         y += tall;
         self.name_setting("Line ends", row(y));
         self.draw_aligns(left, y, PICTURE);
+        y += tall;
+        self.name_setting("Weight", row(y));
+        self.draw_weights(left, y, PICTURE);
+        y += tall;
+        self.name_setting("Letter spacing", row(y));
+        self.draw_letter_spaces(left, y, PICTURE);
+        y += tall;
+        self.name_setting("Word spacing", row(y));
+        self.draw_word_spaces(left, y, PICTURE);
         y + tall
     }
 
@@ -378,6 +387,13 @@ impl App {
         self.settings_page.hours_end
     }
 
+    /// How the text of a book is set, at `points`.
+    fn sample_type(&self, points: f32) -> Type {
+        let Settings { face, weight, .. } = self.settings;
+        let t = Type::size(points * face.scale()).face(face);
+        Type { spacing: self.settings.spacing(), bolder: weight.added(), ..t }
+    }
+
     /// A page as it will look, with a marked passage and a note.
     fn draw_sample(&mut self, area: Rect) {
         let paper = self.paper();
@@ -385,7 +401,7 @@ impl App {
         self.cv.push_clip(area);
         self.cv.fill(area, palette.page);
         let (points, leading) = self.settings.measures(false);
-        let t = Type::size(points * self.settings.face.scale()).face(self.settings.face);
+        let t = self.sample_type(points);
         let x = area.x + 58.0;
         let width = (area.w - 116.0).min(440.0);
         let mark = Colour::Yellow.ink(paper == Paper::Night);

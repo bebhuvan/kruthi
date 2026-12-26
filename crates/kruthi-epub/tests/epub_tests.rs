@@ -435,6 +435,7 @@ fn css_cascade_specificity_important_and_reader_overrides() {
         text_color: Some(Color::rgb(240, 240, 240)),
         background_color: Some(Color::rgb(20, 20, 20)),
         force_override: true,
+        spacing: Default::default(),
     };
     let doc_override = html_to_chapter_document(0, "ch.xhtml", &html, &reader, |_| None).unwrap();
     assert_eq!(doc_override.blocks[0].style.font_family, FontFamily::SansSerif);

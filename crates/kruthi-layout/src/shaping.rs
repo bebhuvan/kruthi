@@ -7,6 +7,7 @@
 //!
 //! Right-to-left words are shaped, but lines are still laid out from left to right.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,7 +15,7 @@ use harfrust::font::Font;
 use harfrust::{
     Buffer, BufferFlags, Feature, Script, ShapeOptions, ShapePlan, ShaperFont, Tag,
 };
-use kruthi_epub::{FontFamily, FontStyle, FontWeight};
+use kruthi_epub::{FontFamily, FontStyle, FontWeight, Spacing};
 use serde::{Deserialize, Serialize};
 
 use crate::akshara::{aksharas, is_indic, kannada_hyphen_points};
@@ -228,8 +229,9 @@ struct Chain {
     family: FontFamily,
     weight: FontWeight,
     style: FontStyle,
+    spacing: Spacing,
     faces: Vec<u16>,
-    /// Of the first font, in ems.
+    /// Of the first font, in ems, with the spacing in its space.
     metrics: FontMetrics,
     words: HashMap<Box<str>, Arc<ShapedWord>>,
 }
@@ -241,10 +243,11 @@ const MAX_ALIASES: usize = 16;
 struct State {
     chains: Vec<Chain>,
     /// Families that no font has, and the chain used instead.
-    aliases: Vec<(FontFamily, FontWeight, FontStyle, usize)>,
+    aliases: Vec<(FontFamily, FontWeight, FontStyle, Spacing, usize)>,
     cached_words: usize,
     buffer: Option<Buffer>,
-    plans: Vec<(u16, ShapePlan)>,
+    /// By font, and whether letters are set apart.
+    plans: Vec<(u16, bool, ShapePlan)>,
     /// How much closer or further apart a font sets a letter and the mark next to it.
     kerns: HashMap<(u16, Side, Box<str>), f32>,
 }
@@ -355,13 +358,19 @@ impl FontSet {
     fn with_chain<T>(&self, font: &FontSpec, run: impl FnOnce(&mut State, usize) -> T) -> T {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let matches = |c: &Chain, family: &FontFamily| {
-            c.family == *family && c.weight == font.weight && c.style == font.style
+            c.family == *family
+                && c.weight == font.weight
+                && c.style == font.style
+                && c.spacing == font.spacing
         };
         if let Some(idx) = state.chains.iter().position(|c| matches(c, &font.family)) {
             return run(&mut state, idx);
         }
-        let alias = state.aliases.iter().find(|(family, weight, style, _)| {
-            *family == font.family && *weight == font.weight && *style == font.style
+        let alias = state.aliases.iter().find(|(family, weight, style, spacing, _)| {
+            *family == font.family
+                && *weight == font.weight
+                && *style == font.style
+                && *spacing == font.spacing
         });
         if let Some(&(.., idx)) = alias {
             return run(&mut state, idx);
@@ -404,11 +413,13 @@ impl FontSet {
                 if let Some(f) = first_with('-') {
                     metrics.hyphen_width = f.metrics.hyphen_width;
                 }
+                metrics.space_width += font.spacing.letter + font.spacing.word;
                 state.chains.push(Chain {
                     metrics,
                     family,
                     weight: font.weight,
                     style: font.style,
+                    spacing: font.spacing,
                     faces,
                     words: HashMap::new(),
                 });
@@ -417,7 +428,7 @@ impl FontSet {
         if state.aliases.len() >= MAX_ALIASES {
             state.aliases.clear();
         }
-        state.aliases.push((font.family.clone(), font.weight, font.style, idx));
+        state.aliases.push((font.family.clone(), font.weight, font.style, font.spacing, idx));
         run(&mut state, idx)
     }
 
@@ -465,12 +476,13 @@ impl FontSet {
         out
     }
 
-    /// Shape `text` with one font, and give the glyphs to `read`.
+    /// Shape `text` with one font, and give the glyphs to `read`. Letters set apart are not
+    /// drawn as one, as `fi` can be.
     fn shape_stretch<T>(
         &self,
         state: &mut State,
-        face_id: u16,
-        script: Option<Script>,
+        (face_id, script): (u16, Option<Script>),
+        is_apart: bool,
         text: &str,
         read: impl FnOnce(&Buffer) -> T,
     ) -> Option<T> {
@@ -490,20 +502,24 @@ impl FontSet {
         buffer.guess_segment_properties();
         let (script, direction) = (buffer.script(), buffer.direction());
 
+        let mut features = Cow::Borrowed(&self.features);
+        if is_apart {
+            features.to_mut().extend([b"liga", b"clig"].map(|tag| Feature::new(Tag::new(tag), 0, ..)));
+        }
         let plans = &mut state.plans;
         let plan = plans
             .iter()
-            .position(|(f, p)| *f == face_id && p.script() == script && p.direction() == direction)
+            .position(|(f, apart, p)| *f == face_id && *apart == is_apart && p.script() == script && p.direction() == direction)
             .unwrap_or_else(|| {
                 // Real text needs a handful of scripts for each font.
                 if plans.len() >= 256 {
                     plans.clear();
                 }
-                let plan = ShapePlan::new(&face.font, direction, script, None, &self.features);
-                plans.push((face_id, plan));
+                let plan = ShapePlan::new(&face.font, direction, script, None, &features);
+                plans.push((face_id, is_apart, plan));
                 plans.len() - 1
             });
-        let options = ShapeOptions::new().plan(Some(&plans[plan].1)).features(&self.features);
+        let options = ShapeOptions::new().plan(Some(&plans[plan].2)).features(&features);
         let shaped = harfrust::shape(&ShaperFont::new(&face.font), &mut buffer, options);
         let result = shaped.is_ok().then(|| read(&buffer));
         state.buffer = Some(buffer);
@@ -520,7 +536,7 @@ impl FontSet {
             return kern;
         }
         let mut advance = |text: &str| {
-            self.shape_stretch(state, stretch.face, stretch.script, text, |buffer| {
+            self.shape_stretch(state, (stretch.face, stretch.script), false, text, |buffer| {
                 buffer.glyph_positions().iter().map(|p| i64::from(p.x_advance)).sum::<i64>()
             })
             .unwrap_or(0)
@@ -545,12 +561,17 @@ impl FontSet {
         let mut out = ShapedWord::default();
         let mut clusters: Vec<Caret> = Vec::new();
         let stretches = self.itemize(word, &state.chains[chain].faces);
+        let spacing = state.chains[chain].spacing;
+        let is_joined = stretches.iter().any(|s| s.script.is_some_and(joins_letters));
+        let letter_space = if is_joined { 0.0 } else { spacing.letter };
         for stretch in &stretches {
             let em = f32::from(self.faces[usize::from(stretch.face)].font.units_per_em().max(1));
             let first_cluster = clusters.len();
             let stretch_x = out.width;
             let text = &word[stretch.start..stretch.end];
-            self.shape_stretch(state, stretch.face, stretch.script, text, |buffer| {
+            // The fonts of Indic scripts can need these joins to write a letter at all.
+            let is_apart = letter_space > 0.0 && !text.contains(is_indic);
+            self.shape_stretch(state, (stretch.face, stretch.script), is_apart, text, |buffer| {
                 for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
                     let byte = stretch.start as u32 + info.cluster;
                     out.glyphs.push(ShapedGlyph {
@@ -609,9 +630,54 @@ impl FontSet {
             if letter.starts_with(is_indic) {
                 out.hyphen_gap = self.kern(state, last, letter, Side::HyphenAfter).max(0.0);
             }
+            out.space_after += spacing.letter + spacing.word;
+        }
+        if letter_space > 0.0 {
+            set_apart(&mut out, letter_space);
         }
         out
     }
+}
+
+/// `true` for scripts whose letters are written as one line.
+fn joins_letters(script: Script) -> bool {
+    [
+        Script::ARABIC,
+        Script::BENGALI,
+        Script::DEVANAGARI,
+        Script::GURMUKHI,
+        Script::MONGOLIAN,
+        Script::NKO,
+        Script::SYRIAC,
+    ]
+    .contains(&script)
+}
+
+/// Add `space` after each piece that a reader can select. It is part of the piece, so that
+/// the parts of a word are as wide together as the word.
+fn set_apart(word: &mut ShapedWord, space: f32) {
+    // From left to right. What takes no space, such as a soft hyphen, gets none.
+    let mut order: Vec<usize> = (0..word.carets.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&word.carets[a], &word.carets[b]);
+        a.x0.total_cmp(&b.x0).then(a.x1.total_cmp(&b.x1))
+    });
+    let mut added = 0.0;
+    let mut shifts = vec![0.0; word.carets.len()];
+    for i in order {
+        let caret = &mut word.carets[i];
+        shifts[i] = added;
+        caret.x0 += added;
+        if caret.x1 + added > caret.x0 {
+            added += space;
+        }
+        caret.x1 += added;
+    }
+    for glyph in &mut word.glyphs {
+        let after = word.carets.partition_point(|c| c.byte <= glyph.byte);
+        glyph.x += after.checked_sub(1).map_or(0.0, |i| shifts[i]);
+    }
+    word.width += added;
 }
 
 /// Turn the shaper's clusters into the pieces a reader can select: a ligature such as `ffi`

@@ -2,7 +2,7 @@
 
 use kruthi_epub::{
     Block, BlockKind, ChapterDocument, ComputedBlockStyle, ComputedInlineStyle, FontFamily,
-    FontStyle, FontWeight, Inline, TextAlign, WhiteSpace,
+    FontStyle, FontWeight, Inline, Spacing, TextAlign, WhiteSpace,
 };
 use kruthi_layout::{
     layout_chapter, set_line, ChapterLayout, DisplayItem, FontError, FontId, FontSet, FontSpec,
@@ -645,4 +645,42 @@ fn letters_are_spaced_out_only_between_each_other() {
     // An accent stays on its letter.
     assert!(near(width("e\u{301}a", 0.1), width("e\u{301}a", 0.0) + 2.0));
     assert!(near(width("ಕಡಲು", 0.1), width("ಕಡಲು", 0.0)));
+}
+
+/// Room between letters and words is the same in measuring, in line breaking and in drawing.
+#[test]
+fn room_between_letters_and_words() {
+    let fonts = fonts();
+    let spacing = Spacing { letter: 0.1, word: 0.3 };
+    let (usual, spaced) = (spec(20.0), spec(20.0).spaced(spacing));
+    let wider = |text: &str| fonts.measure_str(text, &spaced) - fonts.measure_str(text, &usual);
+    assert!((wider("abc") - 3.0 * 2.0).abs() < 0.01, "{}", wider("abc"));
+    // Two words, with the space between them.
+    assert!((wider("abc abc") - (7.0 * 2.0 + 6.0)).abs() < 0.01, "{}", wider("abc abc"));
+    // Room is left between whole aksharas, and none for a soft hyphen.
+    assert!((wider("ಸಂಸ್ಕೃತ") - 3.0 * 2.0).abs() < 0.01, "{}", wider("ಸಂಸ್ಕೃತ"));
+    assert!((wider("ab\u{AD}c") - 3.0 * 2.0).abs() < 0.01);
+    // Letters that stand apart are not drawn as one.
+    let glyphs = |text: &str, font: &FontSpec| fonts.shape_word(text, font).unwrap().glyphs.len();
+    assert_eq!((glyphs("fi", &usual), glyphs("fi", &spaced)), (1, 2));
+
+    for text in ["The office of the first fjord, efficient and unhurried. ".repeat(12), PROSE.repeat(2)] {
+        let style = ComputedBlockStyle { text_align: TextAlign::Justify, ..Default::default() };
+        let inline = ComputedInlineStyle { spacing, ..Default::default() };
+        let doc = chapter(&[&[(&text, inline)]], style);
+        let layout = layout_chapter(&doc, &viewport(500.0), &fonts);
+        let plain = layout_chapter(&paragraph(&text, TextAlign::Justify), &viewport(500.0), &fonts);
+        let count = |l: &ChapterLayout| l.pages.iter().map(|p| runs(p).len()).sum::<usize>();
+        assert!(count(&layout) > count(&plain));
+        for page in &layout.pages {
+            for run in runs(page) {
+                assert!(run.x + run.width <= 460.5, "{} ends at {}", run.text, run.x + run.width);
+            }
+            // The last letter that is drawn lies inside its line.
+            for run in page.glyph_runs(&fonts) {
+                let last = run.glyphs.iter().map(|g| g.x).fold(0.0, f32::max);
+                assert!(last < 460.0, "{last}");
+            }
+        }
+    }
 }
