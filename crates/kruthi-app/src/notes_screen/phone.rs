@@ -6,13 +6,13 @@ use super::{
 use crate::app::Screen;
 
 const SIDE: f32 = 26.0;
-const T17: Type = Type::size(17.0);
-const T19: Type = Type::size(19.0);
-const PASSAGE: Type = Type::size(22.0);
-const NOTE: Type = Type::size(20.0);
+const SMALL: Type = Type::size(13.0);
+const BODY: Type = Type::size(15.0);
+const PASSAGE: Type = Type::page(21.0);
+const NOTE: Type = Type::page(19.0);
 const COVER: f32 = 84.0;
 /// From the top row to the first book.
-const HEAD: f32 = 202.0;
+const HEAD: f32 = 184.0;
 
 fn passage_leading(text: &str) -> f32 {
     if is_kannada(text) { 41.0 } else { 32.0 }
@@ -57,9 +57,9 @@ impl App {
             if sets.is_empty() {
                 continue;
             }
-            let title = setter.wrap(&book.title, Type::size(21.0), columns.width - COVER - 16.0);
+            let title = setter.wrap(&book.title, Type::size(17.0), columns.width - COVER - 16.0);
             let tall = (COVER / book.cover_ratio()).round();
-            let height = tall + 22.0 + sets.iter().map(|s| s.height).sum::<f32>() + 34.0;
+            let height = tall + 41.0 + sets.iter().map(|s| s.height).sum::<f32>() + 34.0;
             sections.push(Section { book: index, sets, title, height });
         }
         self.notebook.sections = sections;
@@ -78,17 +78,17 @@ impl App {
         let at = self.scrolled(ScrollId::Notes, area, false, total - area.h);
         self.cv.push_clip(area);
         let top = row - at;
-        let title = Type::size(64.0).tracked(-0.03);
-        self.cv.text_in(SIDE - 2.0, top + 64.0, 70.0, "Notes", title, palette.ink);
+        let title = Type::size(28.0);
+        self.cv.text_in(SIDE, top + 60.0, 48.0, "Notes", title, palette.ink);
         if !self.notebook.books.is_empty() {
             let mut x = w - SIDE - 4.0 * 32.0 - 3.0 * 5.0;
             for colour in Colour::ALL {
                 let action = Action::ShowColour(colour);
-                self.draw_colour(colour, (x, top + 86.0, 32.0), false, action, self.notebook.colour);
+                self.draw_colour(colour, (x, top + 68.0, 32.0), false, action, self.notebook.colour);
                 x += 37.0;
             }
-            let field = Rect::new(SIDE, top + 142.0, columns.width, 48.0);
-            self.draw_field(FieldId::FindNotes, field, Type::size(23.0), "Find in your notes");
+            let field = Rect::new(SIDE, top + 120.0, columns.width, 48.0);
+            self.draw_field(FieldId::FindNotes, field, Type::size(18.0), "Find in your notes");
         }
         let mut y = top + HEAD;
         for section in &sections {
@@ -105,22 +105,22 @@ impl App {
                 "Nothing here yet. Hold a word in a book to mark it."
             };
             let from = if has_notes { y } else { top + 146.0 };
-            for (i, line) in self.cv.setter.wrap(words, T19, columns.width).iter().enumerate() {
-                self.cv.text_in(SIDE, from + 10.0 + i as f32 * 26.0, 26.0, line, T19, palette.quiet);
+            for (i, line) in self.cv.setter.wrap(words, BODY, columns.width).iter().enumerate() {
+                self.cv.text_in(SIDE, from + 10.0 + i as f32 * 26.0, 26.0, line, BODY, palette.quiet);
             }
         }
         let can_save = !sections.is_empty();
         self.notebook.sections = sections;
         self.cv.pop_clip();
         self.cv.fill(Rect::new(0.0, 0.0, w, area.y), palette.page);
-        self.button((SIDE, row, 44.0), "Shelves", T19, palette.ink, Action::Go(Screen::Shelves));
+        self.button((SIDE, row, 44.0), "Shelves", BODY, palette.ink, Action::Go(Screen::Shelves));
         if let Some(notice) = self.notice.clone() {
-            let notice = self.cv.setter.shorten(&notice, T17, columns.width);
-            self.cv.text_in(SIDE, row + 40.0, 24.0, &notice, T17, palette.red);
+            let notice = self.cv.setter.shorten(&notice, SMALL, columns.width);
+            self.cv.text_in(SIDE, row + 40.0, 24.0, &notice, SMALL, palette.red);
         } else if can_save {
             let save = "Save as a file";
-            let x = w - SIDE - self.text_width(save, T19);
-            self.button((x, row, 44.0), save, T19, palette.ink, Action::SaveNotes);
+            let x = w - SIDE - self.text_width(save, BODY);
+            self.button((x, row, 44.0), save, BODY, palette.ink, Action::SaveNotes);
         }
     }
 
@@ -129,20 +129,20 @@ impl App {
         let notes = self.notebook.books[section.book].clone();
         let Some(index) = self.lib.index(&notes.book_id) else { return };
         let book = self.lib.books[index].clone();
-        self.cv.rule(0.0, y, self.cv.width, palette.ink);
+        self.cv.rule(SIDE, y, columns.width, palette.line);
         let tall = (COVER / book.cover_ratio()).round();
-        let cover = Rect::new(SIDE, y + 1.0, COVER, tall);
+        let cover = Rect::new(SIDE, y + 20.0, COVER, tall);
         self.draw_cover(index, book.cover, cover, cover);
         self.zone(cover, Action::OpenBook(book.id.clone()));
         let x = SIDE + COVER + 16.0;
         let room = columns.width - COVER - 16.0;
-        let author = self.cv.setter.shorten(&book.author, T17, room);
+        let author = self.cv.setter.shorten(&book.author, SMALL, room);
         let mut line_y = cover.y + tall - 24.0;
-        self.cv.text_in(x, line_y, 24.0, &author, T17, palette.quiet);
+        self.cv.text_in(x, line_y, 24.0, &author, SMALL, palette.quiet);
         for line in section.title.iter().rev().take(3) {
-            let leading = if is_kannada(line) { 34.0 } else { 28.0 };
+            let leading = if is_kannada(line) { 28.0 } else { 23.0 };
             line_y -= leading;
-            self.cv.text_in(x, line_y, leading, line, Type::size(21.0), palette.ink);
+            self.cv.text_in(x, line_y, leading, line, Type::size(17.0), palette.ink);
         }
         let pages = self.pages_of(index, notes.entries.iter().map(|e| e.place).collect());
         let mut y = cover.y + tall + 21.0;
@@ -169,7 +169,7 @@ impl App {
             if let Some(page) = page {
                 let baseline = self.cv.setter.baseline(PASSAGE, leading);
                 let (x, top) = if fits { (end + 10.0, y - leading) } else { (SIDE, y) };
-                self.cv.text(x, top + baseline, &page.to_string(), T17, palette.quiet);
+                self.cv.text(x, top + baseline, &page.to_string(), SMALL, palette.quiet);
             }
             if !fits {
                 y += leading;

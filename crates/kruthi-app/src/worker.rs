@@ -11,6 +11,7 @@ use vello_cpu::Pixmap;
 use crate::canvas::font_set;
 use crate::covers::{self, PictureKey};
 use crate::library::{epubs_in, unfinished, Folders};
+use crate::looks::{main_colour, Look};
 
 /// Pages of a book under one page size and type.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,12 +33,23 @@ pub struct Counts {
     pub places: Vec<Option<u32>>,
 }
 
+/// What to find out for the [`crate::looks`] of a book: the length of its file, and the
+/// colours of its covers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookJob {
+    pub book_id: String,
+    pub file: Option<PathBuf>,
+    pub own: Option<PathBuf>,
+    pub chosen: Option<PathBuf>,
+}
+
 /// Larger than any picture that people use as a cover, in bytes.
 const MAX_COVER_FILE: u64 = 200 << 20;
 
 enum BookJob {
     Import(Vec<PathBuf>),
     Count(CountJob),
+    Look(LookJob),
     /// Keep a picture as the cover of a book.
     Cover { book_id: String, from: PathBuf },
 }
@@ -61,6 +73,7 @@ pub struct Arrival {
 pub enum Done {
     Picture(PictureKey, Option<Pixmap>),
     Counted { key: String, counts: Counts },
+    Looked { book_id: String, look: Look },
     Arrived { name: String, result: Result<Arrival, Refusal> },
     /// Whether a picture could be kept as the cover of a book.
     CoverKept { book_id: String, is_kept: bool },
@@ -101,6 +114,10 @@ impl Workers {
 
     pub fn count(&self, job: CountJob) {
         let _ = self.books.send(BookJob::Count(job));
+    }
+
+    pub fn look(&self, job: LookJob) {
+        let _ = self.books.send(BookJob::Look(job));
     }
 
     pub fn cover(&self, book_id: String, from: PathBuf) {
@@ -161,6 +178,17 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
                 let is_kept = data.and_then(|data| covers::keep(&data, &file)).is_some();
                 reply(Done::CoverKept { book_id, is_kept });
             }
+            BookJob::Look(job) => {
+                let colour = |file: Option<PathBuf>| {
+                    let data = std::fs::read(file?).unwrap_or_default();
+                    // Grey for a picture that cannot be read, so that it is not tried again.
+                    Some(covers::decode(&data).map_or(0x8a8f96, |picture| main_colour(&picture)))
+                };
+                // A book that cannot be read has no length, which is not looked for again.
+                let words = job.file.map(|file| count_words(&mut engine, &file).unwrap_or(0));
+                let look = Look { words, own: colour(job.own), chosen: colour(job.chosen) };
+                reply(Done::Looked { book_id: job.book_id, look });
+            }
             BookJob::Count(job) => {
                 if let Ok(counts) = count(&mut engine, &job) {
                     reply(Done::Counted { key: job.key, counts });
@@ -190,6 +218,16 @@ fn import(engine: &mut KruthiEngine, folders: &Folders, path: &Path) -> Result<A
         let _ = covers::keep(&cover, &folders.cover_file(&id));
     }
     Ok(Arrival { id, file, opening })
+}
+
+fn count_words(engine: &mut KruthiEngine, file: &Path) -> Result<u32, KruthiError> {
+    let id = engine.open_book(&file.to_string_lossy())?.book_id;
+    let mut words = 0;
+    for chapter in 0..engine.chapter_count(&id)? {
+        words += engine.chapter_text(&id, chapter).map_or(0, |t| t.split_whitespace().count());
+    }
+    engine.close_book(&id);
+    Ok(u32::try_from(words).unwrap_or(u32::MAX))
 }
 
 fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<Counts, KruthiError> {

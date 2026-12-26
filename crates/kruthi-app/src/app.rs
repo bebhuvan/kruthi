@@ -7,12 +7,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Timelike;
-use kruthi_core::{letters, BookCard, KruthiEngine, KruthiError};
+use kruthi_core::{letters, BookCard, CoreLocator, KruthiEngine, KruthiError};
 use vello_cpu::Pixmap;
 
 use crate::canvas::{font_set, Canvas, Ink, Rect, Type};
 use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
 use crate::library::{Folders, Library, ShelfKind};
+use crate::looks::{seen_on, Looks};
 use crate::notes_screen::Notebook;
 use crate::reader::{Leaf, Panel, Reader};
 use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, Start};
@@ -113,8 +114,13 @@ pub enum Screen {
 pub(crate) enum Action {
     Go(Screen),
     AddBooks,
+    /// Show all books, ready to type a part of a name.
+    Search,
     Request(Request),
     OpenBook(String),
+    /// Turn a book on the shelf of finished ones round, so that its cover is seen.
+    TurnRound(String),
+    MarkFinished(String),
     /// The book this many places further along.
     Step(i32),
     Read { book_id: String, from_start: bool },
@@ -293,7 +299,7 @@ pub(crate) enum ScrollId {
 impl ScrollId {
     /// What moves is a row of books or words, even if a wheel moves it by turning down.
     fn is_row(&self) -> bool {
-        matches!(self, Self::Row(_) | Self::Shelf(_) | Self::Arrivals | Self::Choices)
+        matches!(self, Self::Row(_) | Self::Arrivals | Self::Choices)
     }
 }
 
@@ -318,6 +324,9 @@ pub struct App {
     pub(crate) folders: Folders,
     pub(crate) settings: Settings,
     pub(crate) lib: Library,
+    pub(crate) looks: Looks,
+    /// The finished book that shows its cover among the spines.
+    pub(crate) turned: Option<String>,
     workers: Workers,
     pub(crate) pictures: Pictures,
 
@@ -385,6 +394,8 @@ impl App {
             cv: Canvas::default(),
             engine: engine.with_fonts(font_set()),
             workers: Workers::start(&folders, wake),
+            looks: Looks::load(&folders.looks()),
+            turned: None,
             settings,
             screen: if lib.books.is_empty() { Screen::Add } else { Screen::Shelves },
             lib,
@@ -576,7 +587,14 @@ impl App {
     fn take_in(&mut self, done: Done) {
         match done {
             Done::Picture(key, picture) => self.pictures.put(key, picture),
+            Done::Looked { book_id, look } => {
+                self.looks.learn(book_id, look);
+                if let Err(err) = self.looks.save(&self.folders.looks()) {
+                    self.notice = Some(format!("The library could not be written ({err})."));
+                }
+            }
             Done::CoverKept { book_id, is_kept: true } => {
+                self.looks.forget(&book_id);
                 self.pictures.forget(&self.folders.chosen_cover_file(&book_id));
                 self.do_action(Action::SetCover(book_id, "chosen".into()), None);
             }
@@ -609,6 +627,7 @@ impl App {
                             self.engine.close_book(&id);
                         }
                         self.pictures.forget(&self.folders.cover_file(&id));
+                        self.looks.forget(&id);
                         // Another edition can have other pages.
                         self.counts.retain(|key, _| !key.starts_with(id.as_str()));
                         self.counts_asked.retain(|key| !key.starts_with(id.as_str()));
@@ -724,36 +743,57 @@ impl App {
         self.cv.setter.width(text, t)
     }
 
-    /// The app's name and the main places.
+    /// The main places.
     pub(crate) fn nav(&mut self) {
         self.nav_within(self.cv.width);
     }
 
     /// The same, in the left part of the window.
     pub(crate) fn nav_within(&mut self, width: f32) {
-        let Palette { ink, .. } = self.palette();
-        // Closer together where there is less room.
-        let (edge, gap) = if width < self.cv.width { (40.0, 28.0) } else { (EDGE, 36.0) };
-        let t = Type::size(20.0);
-        self.button((EDGE, 22.0, 44.0), "Kruthi", Type::size(24.0), ink, Action::Go(Screen::Shelves));
-        let mut x = width - edge;
+        let Palette { ink, quiet, .. } = self.palette();
         let places = [
-            ("Settings", Action::OpenSettings, Screen::Settings),
-            ("Add books", Action::AddBooks, Screen::Add),
-            ("Notes", Action::Go(Screen::Notes), Screen::Notes),
-            ("All books", Action::Go(Screen::All), Screen::All),
             ("Shelves", Action::Go(Screen::Shelves), Screen::Shelves),
+            ("All books", Action::Go(Screen::All), Screen::All),
+            ("Notes", Action::Go(Screen::Notes), Screen::Notes),
+            ("Settings", Action::OpenSettings, Screen::Settings),
         ];
         // Without books, only the settings are of any use.
-        let count = if self.lib.books.is_empty() { 1 } else { places.len() };
-        for (name, action, screen) in places.into_iter().take(count) {
-            x -= self.text_width(name, t);
-            if self.screen == screen {
-                self.link((x, 22.0, 44.0), name, t, ink, action);
-            } else {
-                self.button((x, 22.0, 44.0), name, t, ink, action);
-            }
-            x -= gap;
+        let skipped = if self.lib.books.is_empty() { places.len() - 1 } else { 0 };
+        let mut x = EDGE;
+        for (name, action, screen) in places.into_iter().skip(skipped) {
+            let ink = if self.screen == screen { ink } else { quiet };
+            x += self.button((x, 22.0, 44.0), name, Type::size(15.0), ink, action) + 32.0;
+        }
+        if skipped == 0 {
+            let edge = if width < self.cv.width { 40.0 } else { EDGE };
+            self.nav_signs(width - edge, 44.0);
+        }
+    }
+
+    /// The signs for searching and for adding books, up to `right`.
+    pub(crate) fn nav_signs(&mut self, right: f32, middle: f32) {
+        let ink = self.palette().ink;
+        let (find, add) = ((right - 56.0, middle), (right - 8.0, middle));
+        self.cv.magnifier(find, ink);
+        self.cv.plus(add, ink);
+        let around = |(x, y): (f32, f32)| Rect::new(x - 22.0, y - 22.0, 44.0, 44.0);
+        self.zone(around(find), Action::Search);
+        let pick = if self.is_phone() { Action::Request(Request::PickFiles) } else { Action::AddBooks };
+        self.zone(around(add), pick);
+    }
+
+    /// The main colour of a book's cover, so that a line of it can be seen on the page.
+    pub(crate) fn line_colour(&mut self, index: usize) -> Ink {
+        let palette = self.palette();
+        self.look_into(index);
+        let colour = self.looks.colour(&self.lib.books[index]);
+        colour.map_or(palette.quiet, |c| seen_on(c, palette.page, palette.ink))
+    }
+
+    /// Find out what is not known yet about how a book looks from the side.
+    pub(crate) fn look_into(&mut self, index: usize) {
+        if let Some(job) = self.looks.missing(&self.lib.books[index], &self.folders) {
+            self.workers.look(job);
         }
     }
 
@@ -872,7 +912,7 @@ impl App {
 
     /// How a note is set while it is typed, which is also how it stays.
     pub(crate) fn typed(&self) -> Type {
-        Type::size(if self.is_phone() { 26.0 } else { 18.0 })
+        Type::page(if self.is_phone() { 24.0 } else { 18.0 })
     }
 
     /// Where a line that is being typed starts.
@@ -1397,10 +1437,21 @@ impl App {
             Action::Nothing => {}
             Action::Go(screen) => self.go(screen),
             Action::AddBooks => self.go(Screen::Add),
+            Action::Search => self.go(Screen::All),
             Action::Request(request) => self.requests.push(request),
             Action::OpenBook(id) => {
                 self.go(Screen::Book(id));
                 self.growth = cover.map(|r| (Instant::now(), r));
+            }
+            Action::TurnRound(id) => self.turned = Some(id),
+            Action::MarkFinished(id) => {
+                let progress = self.lib.get(&id).and_then(|b| b.progress.as_ref());
+                let place = progress.map_or((0, 0), |p| (p.locator.chapter_index, p.locator.char_offset));
+                let place = CoreLocator::new(place.0, place.1);
+                if let Err(err) = self.engine.set_reading_progress(&id, place, 1.0) {
+                    self.notice = Some(format!("That could not be saved ({err})."));
+                }
+                self.reload();
             }
             Action::Step(by) => {
                 let order: Vec<usize> = self.lib.rows().into_iter().flat_map(|r| r.books).collect();
@@ -1486,7 +1537,12 @@ impl App {
             }
             Action::TurnBack => self.turn(-1),
             Action::TurnOn => self.turn(1),
-            Action::Close => self.close_reader(),
+            Action::Close => {
+                self.close_reader();
+                if matches!(self.screen, Screen::Book(_)) {
+                    self.go(Screen::Shelves);
+                }
+            }
             Action::GoBack => self.go_back(),
             Action::Panel(panel) => self.toggle_panel(panel),
             Action::Choose(choice) => self.choose(choice),

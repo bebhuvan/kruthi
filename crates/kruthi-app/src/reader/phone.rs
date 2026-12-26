@@ -1,20 +1,21 @@
 //! Reading on a phone: one page at a time, turned by a touch at its side or by pulling it.
 
-use kruthi_core::{ReaderStyle, TextAlign, Viewport};
+use kruthi_core::{DisplayItemDto, ReaderStyle, TextAlign, Viewport};
 
 use super::{Leaf, Panel, Sheet};
 use crate::app::{Action, App, Screen, ScrollId};
 use crate::canvas::{families, is_kannada, Face, Rect, Type};
+use crate::library::place_words;
 use crate::settings::{Choice, Paper, Settings, Size};
 
 /// Space at both sides of a page.
 const SIDE: f32 = 26.0;
-const T19: Type = Type::size(19.0);
+const BODY: Type = Type::size(15.0);
+const SMALL: Type = Type::size(13.0);
 /// Height of the row of buttons above the page.
 const BUTTONS: f32 = 46.0;
-/// Height of the panel for type and paper, and of the papers in it.
-const PANEL: f32 = 408.0;
-const PAPERS: f32 = 146.0;
+/// Height of the panel for type and paper.
+const PANEL: f32 = 330.0;
 /// Fingers are less exact than a mouse, and links and marks in books can be small.
 pub(super) const NEAR: [(f32, f32); 9] = [
     (0.0, 0.0),
@@ -43,7 +44,7 @@ impl App {
         let (size, leading) = measures(self.settings.size);
         let width = (w - 2.0 * SIDE).clamp(120.0, size * 25.5).floor();
         let top = self.page_top();
-        let foot = self.number_top() - 8.0;
+        let foot = self.number_top() - 16.0;
         let lines = ((foot - top) / leading).floor().max(4.0);
         let size = size * self.settings.face.scale();
         let viewport = Viewport {
@@ -189,13 +190,21 @@ impl App {
             return self.draw_phone_contents(pages.as_deref());
         }
         let (w, h, shift) = (self.cv.width, self.cv.height, self.phone.shift.round());
+        let covered = match panel {
+            Some(Panel::Type) => Some(h - PANEL - self.phone.insets.bottom),
+            _ => covered,
+        };
         // Only whole lines are shown above what covers the page, and none behind the buttons.
         if let Some(covered) = covered {
             let top = self.page_top();
-            let lines = ((covered - 4.0 - top) / sheet.leading).floor().max(1.0);
-            self.cv.push_clip(Rect::new(0.0, top, w, lines * sheet.leading));
+            let end = self.last_whole_line(at, &sheet, covered - 4.0);
+            self.cv.push_clip(Rect::new(0.0, top, w, end - top));
         }
         self.draw_phone_leaf(at, shift, &sheet, pages.as_deref());
+        let line = self.number_top() - 6.0;
+        if covered.is_none() {
+            self.draw_read_line(line, &sheet);
+        }
         if covered.is_some() {
             self.cv.pop_clip();
         }
@@ -232,6 +241,24 @@ impl App {
         }
     }
 
+    /// Where the last line that ends above a height ends. Lines are not evenly spaced, as there
+    /// is room between paragraphs.
+    fn last_whole_line(&mut self, leaf: Leaf, sheet: &Sheet, above: f32) -> f32 {
+        let (Leaf::Page { chapter, page }, Some(reader)) = (leaf, &self.reader) else {
+            return above;
+        };
+        let content = self.engine.get_page(&reader.book_id, chapter, page, sheet.viewport);
+        let items = content.map(|c| c.items).unwrap_or_default();
+        let ends = items.iter().filter_map(|item| match item {
+            DisplayItemDto::TextRun { baseline, .. } => {
+                Some(sheet.top + baseline + sheet.leading * 0.3)
+            }
+            _ => None,
+        });
+        let last = ends.filter(|&end| end <= above).fold(0.0, f32::max);
+        if last > 0.0 { last } else { above }
+    }
+
     fn draw_phone_leaf(&mut self, leaf: Leaf, shift: f32, sheet: &Sheet, pages: Option<&[u32]>) {
         let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
@@ -253,13 +280,13 @@ impl App {
         self.draw_stars((chapter, page), &moved);
         let Some(pages) = pages else { return };
         let before: u32 = pages.iter().take(chapter as usize).sum();
-        let mut words = (before + page + 1).to_string();
-        if self.phone.has_buttons {
-            words = format!("Page {words} of {}", pages.iter().sum::<u32>());
-        }
-        let t = Type::size(17.0);
-        let x = shift + (w - self.text_width(&words, t)) * 0.5;
-        self.cv.text_in(x, self.number_top(), 26.0, &words, t, palette.quiet);
+        let Some(index) = self.current_index() else { return };
+        let title = self.lib.books[index].title.clone();
+        let words = place_words(before + page + 1, pages.iter().sum(), &title);
+        let left = w - SIDE - self.text_width(&words, SMALL);
+        let title = self.cv.setter.shorten(&title, SMALL, left - SIDE - 24.0);
+        self.cv.text_in(shift + SIDE, self.number_top(), 26.0, &title, SMALL, palette.quiet);
+        self.cv.text_in(shift + left, self.number_top(), 26.0, &words, SMALL, palette.quiet);
     }
 
     fn draw_phone_buttons(&mut self) {
@@ -271,25 +298,25 @@ impl App {
         self.zone(strip, Action::Nothing);
         let can_go_back = self.reader.as_ref().is_some_and(|r| !r.history.is_empty());
         let place = |x| (x, top + 1.0, 44.0);
-        let x = SIDE + self.button(place(SIDE), "Close", T19, palette.ink, Action::Close) + 24.0;
+        let x = SIDE + self.button(place(SIDE), "Shelves", BODY, palette.ink, Action::Close) + 24.0;
         if can_go_back {
-            self.button(place(x), "Back", T19, palette.ink, Action::GoBack);
+            self.button(place(x), "Back", BODY, palette.ink, Action::GoBack);
         }
         let mut x = w - SIDE;
-        for (words, panel) in [("Type", Panel::Type), ("Contents", Panel::Contents)] {
-            x -= self.text_width(words, T19);
-            self.button(place(x), words, T19, palette.ink, Action::Panel(panel));
+        for (words, panel) in [("Aa", Panel::Type), ("Contents", Panel::Contents)] {
+            x -= self.text_width(words, BODY);
+            self.button(place(x), words, BODY, palette.ink, Action::Panel(panel));
             x -= 24.0;
         }
-        let place = place(x - self.text_width("Notes", T19));
+        let place = place(x - self.text_width("Notes", BODY));
         // On a small phone it gives way to the way back.
         if can_go_back && place.0 < SIDE + 130.0 {
             return;
         }
         if self.settings.hides_notes {
-            self.button(place, "Notes", T19, palette.ink, Action::ToggleNotes);
+            self.button(place, "Notes", BODY, palette.ink, Action::ToggleNotes);
         } else {
-            self.link(place, "Notes", T19, palette.ink, Action::ToggleNotes);
+            self.link(place, "Notes", BODY, palette.ink, Action::ToggleNotes);
         }
     }
 
@@ -299,43 +326,33 @@ impl App {
         let top = h - PANEL - below;
         let area = Rect::new(0.0, top, w, h - top);
         self.cv.fill(area, palette.page);
-        self.cv.rule(0.0, top, w, palette.ink);
+        self.cv.rule(0.0, top, w, palette.line);
         self.zone(area, Action::Nothing);
         let (settings, current) = (self.settings, self.paper());
         let ink = |is_on: bool| if is_on { palette.ink } else { palette.quiet };
         for (i, face) in Face::ALL.into_iter().enumerate() {
-            let size = if face == Face::Garamond { 36.0 } else { 31.0 };
-            let t = Type::size(size).face(face).tracked(-0.015);
-            let place = (SIDE, top + 14.0 + i as f32 * 52.0, 52.0);
-            self.button(place, face.name(), t, ink(face == settings.face), Action::Choose(Choice::Face(face)));
-        }
-        let mut left = SIDE;
-        for (size, px) in Size::ALL.into_iter().zip([19.0, 23.0, 29.0]) {
-            let t = Type::size(px).face(settings.face);
-            // On one baseline, whatever their size.
-            let row = top + 220.0 - self.cv.setter.baseline(t, 48.0);
-            let color = ink(size == settings.size);
-            left += self.button((left, row, 48.0), size.name(), t, color, Action::Choose(Choice::Size(size))) + 34.0;
-        }
-        let width = w / Paper::ALL.len() as f32;
-        for (i, paper) in Paper::ALL.into_iter().enumerate() {
-            let colors = paper.palette();
-            let r = Rect::new(i as f32 * width, h - below - PAPERS, width, PAPERS + below);
-            self.cv.fill(r, colors.page);
-            let t = Type::size(17.0);
-            let name = self.text_width(paper.name(), t);
-            let (x, y) = (r.x + (width - name) * 0.5, r.y + PAPERS - 68.0);
-            self.cv.text_in(x, y, 26.0, paper.name(), t, colors.ink);
-            if paper == current {
-                self.underline(x, y, 26.0, name, t, colors.ink);
+            let is_on = face == settings.face;
+            let t = Type::size(if face == Face::Garamond { 21.0 } else { 18.0 }).face(face);
+            let (y, choice) = (top + 12.0 + i as f32 * 46.0, Action::Choose(Choice::Face(face)));
+            let width = self.button((SIDE, y, 46.0), face.name(), t, ink(is_on), choice);
+            if is_on {
+                self.underline(SIDE, y, 46.0, width, t, palette.ink);
             }
-            self.zone(r, Action::Choose(Choice::Paper(paper)));
         }
+        let right = w - SIDE;
+        self.cv.rule(SIDE, top + 160.0, right - SIDE, palette.line);
+        self.cv.text_in(SIDE, top + 170.0, 44.0, "Size", BODY, palette.quiet);
+        self.draw_sizes(right, top + 170.0);
+        self.cv.rule(SIDE, top + 224.0, right - SIDE, palette.line);
+        self.cv.text_in(SIDE, top + 238.0, 24.0, "Background", BODY, palette.quiet);
+        let name = right - self.text_width(current.name(), BODY);
+        self.cv.text_in(name, top + 238.0, 24.0, current.name(), BODY, palette.ink);
+        self.draw_papers_in(SIDE - 8.0, right + 8.0, top + 270.0);
         // Last, as its place reaches over the first name.
-        let right = w - SIDE - self.text_width("Done", T19);
-        self.button((right, top + 14.0, 44.0), "Done", T19, palette.ink, Action::Panel(Panel::Type));
-        let right = w - SIDE - self.text_width("Settings", T19);
-        self.button((right, top + 66.0, 44.0), "Settings", T19, palette.ink, Action::OpenSettings);
+        let x = right - self.text_width("Done", BODY);
+        self.button((x, top + 12.0, 44.0), "Done", BODY, palette.ink, Action::Panel(Panel::Type));
+        let x = right - self.text_width("Settings", BODY);
+        self.button((x, top + 58.0, 44.0), "Settings", BODY, palette.ink, Action::OpenSettings);
     }
 
     fn draw_phone_contents(&mut self, pages: Option<&[u32]>) {
@@ -345,7 +362,7 @@ impl App {
         let (contents, here) = (reader.contents.clone(), reader.place.0);
         self.zone(self.cv.clip(), Action::Nothing);
         let list = Rect::new(0.0, insets.top + 60.0, w, h - insets.top - 60.0);
-        let (t, small) = (Type::size(21.0), Type::size(17.0));
+        let (t, small) = (Type::size(16.0), SMALL);
         let height = |title: &str| if is_kannada(title) { 52.0 } else { 46.0 };
         let total: f32 =
             contents.iter().map(|(_, e)| height(&e.title)).sum::<f32>() + insets.bottom + 24.0;
@@ -379,11 +396,11 @@ impl App {
         }
         if contents.is_empty() {
             let words = "This book has no table of contents.";
-            self.cv.text_in(SIDE, list.y, 36.0, words, T19, palette.quiet);
+            self.cv.text_in(SIDE, list.y, 36.0, words, BODY, palette.quiet);
         }
         self.cv.pop_clip();
-        let right = w - SIDE - self.text_width("Done", T19);
+        let right = w - SIDE - self.text_width("Done", BODY);
         let done = Action::Panel(Panel::Contents);
-        self.button((right, insets.top + 4.0, 44.0), "Done", T19, palette.ink, done);
+        self.button((right, insets.top + 4.0, 44.0), "Done", BODY, palette.ink, done);
     }
 }

@@ -8,13 +8,13 @@ mod phone;
 
 use kruthi_core::{CoreLocator, KruthiError};
 
-use super::{Leaf, Sheet, T20};
+use super::{Leaf, Sheet, BODY};
 use crate::app::{Action, App, Field, FieldId, Request, Screen};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::settings::{Colour, Paper};
 use std::time::{Duration, Instant};
 
-const T18: Type = Type::size(18.0);
+const NOTE: Type = Type::page(18.0);
 /// How far the mouse moves before it marks a passage rather than pressing something.
 const DRAG: f32 = 4.0;
 /// Two presses within this time choose a word.
@@ -589,16 +589,16 @@ impl App {
         } else if let Some(m) = removed {
             if let Some((side, y)) = self.line_of(shown, (m.chapter, m.start, m.end), sheet) {
                 let ink = self.palette().ink;
-                let width = self.text_width("Undo", T20);
+                let width = self.text_width("Undo", BODY);
                 let y = y - 17.0;
                 if let Some(margin) = Self::margin(sheet, side) {
                     let place = (margin.x(width), y, 34.0);
-                    self.link(place, "Undo", T20, ink, Action::RestoreMark);
+                    self.link(place, "Undo", BODY, ink, Action::RestoreMark);
                     taken = Some((side, y, y + 34.0));
                 } else {
                     let top = self.foot(60.0);
                     let place = (sheet.x[side], top + 8.0, 44.0);
-                    self.link(place, "Undo", T20, ink, Action::RestoreMark);
+                    self.link(place, "Undo", BODY, ink, Action::RestoreMark);
                 }
             }
         }
@@ -610,7 +610,7 @@ impl App {
         if let Some(notice) = self.notice.clone() {
             let top = self.foot(60.0);
             let red = self.palette().red;
-            self.cv.text_in(sheet.x[0], top + 8.0, 44.0, &notice, T20, red);
+            self.cv.text_in(sheet.x[0], top + 8.0, 44.0, &notice, BODY, red);
         }
     }
 
@@ -644,16 +644,16 @@ impl App {
             let Some((_, middle)) = self.line_of(&[(leaf, side)], place, sheet) else { continue };
             let leading = note_leading(&mark.note);
             let most = ((bottom - sheet.top) / leading).max(1.0) as usize;
-            let mut lines = self.cv.setter.wrap_evenly(&mark.note, T18, margin.width);
-            if lines.iter().any(|l| self.text_width(l, T18) > margin.width) {
+            let mut lines = self.cv.setter.wrap_evenly(&mark.note, NOTE, margin.width);
+            if lines.iter().any(|l| self.text_width(l, NOTE) > margin.width) {
                 // A word that is too wide is divided.
-                let ranges = self.cv.setter.wrap_typed(&mark.note, T18, margin.width);
+                let ranges = self.cv.setter.wrap_typed(&mark.note, NOTE, margin.width);
                 lines = ranges.into_iter().map(|r| mark.note[r].trim_end().to_string()).collect();
             }
             if lines.len() > most {
                 lines.truncate(most);
                 let last = format!("{} …", lines[most - 1]);
-                lines[most - 1] = self.cv.setter.shorten(&last, T18, margin.width);
+                lines[most - 1] = self.cv.setter.shorten(&last, NOTE, margin.width);
             }
             let y = next.max(middle - leading * 0.5 + 1.0);
             next = y + lines.len() as f32 * leading + 8.0;
@@ -675,8 +675,8 @@ impl App {
                 continue;
             }
             for (i, line) in lines.iter().enumerate() {
-                let x = margin.x(self.text_width(line, T18));
-                self.cv.text_in(x, y + i as f32 * leading, leading, line, T18, red);
+                let x = margin.x(self.text_width(line, NOTE));
+                self.cv.text_in(x, y + i as f32 * leading, leading, line, NOTE, red);
             }
             let area = Rect::new(margin.left, y, margin.width, height);
             self.zone(area, Action::WriteNote(id));
@@ -689,7 +689,7 @@ impl App {
         let (w, h) = (self.cv.width, self.cv.height);
         let area = Rect::new(0.0, h - height, w, height);
         self.cv.fill(area, palette.page);
-        self.cv.rule(0.0, area.y, w, palette.ink);
+        self.cv.rule(0.0, area.y, w, palette.line);
         self.zone(area, Action::Nothing);
         area.y
     }
@@ -714,14 +714,14 @@ impl App {
         let is_night = self.paper() == Paper::Night;
         let current = mark.map(|m| m.colour);
         let Some(margin) = Self::margin(sheet, side) else {
-            let lines = self.cv.setter.wrap(&note, T18, sheet.width);
+            let lines = self.cv.setter.wrap(&note, NOTE, sheet.width);
             let leading = note_leading(&note);
             let above = lines.len().min(6) as f32 * leading;
             let top = self.foot(above + 72.0);
             let red = self.palette().red;
             for (i, line) in lines.iter().take(6).enumerate() {
                 let y = top + 10.0 + i as f32 * leading;
-                self.cv.text_in(sheet.x[side], y, leading, line, T18, red);
+                self.cv.text_in(sheet.x[side], y, leading, line, NOTE, red);
             }
             let y = top + above + 18.0;
             let mut x = sheet.x[side];
@@ -731,7 +731,7 @@ impl App {
             }
             x += 24.0;
             for (text, action) in words {
-                x += self.button((x, y - 5.0, 44.0), text, T20, ink, action) + 28.0;
+                x += self.button((x, y - 5.0, 44.0), text, BODY, ink, action) + 28.0;
             }
             return None;
         };
@@ -745,9 +745,9 @@ impl App {
         }
         let mut y = top + 48.0;
         for (text, action) in words {
-            let width = self.text_width(text, T20);
+            let width = self.text_width(text, BODY);
             let x = margin.x(width);
-            self.hover_button((x, y, 34.0), text, T20, ink, action);
+            self.hover_button((x, y, 34.0), text, BODY, ink, action);
             y += 34.0;
         }
         Some((side, top, y))
@@ -793,7 +793,7 @@ impl App {
         let margin = Self::margin(sheet, side);
         let leading = note_leading(&field.text);
         let width = margin.map_or(sheet.width, |m| m.width);
-        let lines = self.cv.setter.wrap_typed(&field.text, T18, width);
+        let lines = self.cv.setter.wrap_typed(&field.text, NOTE, width);
         let bottom = self.cv.height - 88.0;
         let (top, most) = match margin {
             Some(_) => {

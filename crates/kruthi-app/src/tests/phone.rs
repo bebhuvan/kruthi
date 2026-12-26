@@ -132,6 +132,27 @@ fn going_back_closes_one_thing_at_a_time() {
 }
 
 #[test]
+fn a_finished_book_is_turned_round_with_a_finger() {
+    use crate::app::Action;
+    let home = Home::new("phone-finished");
+    let mut app = read(&home);
+    let id = app.lib.books[0].id.clone();
+    swipe(&mut app, (330.0, 400.0), (60.0, 400.0), 0.2);
+    app.back();
+    draw(&mut app);
+    let (x, y) = place_of(&app, |a| *a == Action::MarkFinished(id.clone()));
+    tap(&mut app, x, y);
+    app.go(Screen::Shelves);
+    draw(&mut app);
+    for action in [Action::TurnRound(id.clone()), Action::OpenBook(id.clone())] {
+        assert_eq!(app.screen(), &Screen::Shelves);
+        let (x, y) = place_of(&app, |a| *a == action);
+        tap(&mut app, x, y);
+    }
+    assert_eq!(app.screen(), &Screen::Book(id));
+}
+
+#[test]
 fn a_thrown_list_comes_to_rest_inside_its_ends() {
     use crate::app::ScrollId;
     let home = Home::new("phone-scroll");
@@ -274,4 +295,29 @@ fn a_word_is_marked_by_holding_it_and_a_note_is_written() {
     assert_eq!(app.screen(), &Screen::Reading);
     assert!(app.back());
     assert_eq!(app.screen(), &Screen::Notes);
+}
+
+#[test]
+fn the_type_panel_cuts_no_line_in_half() {
+    use crate::app::Action;
+    use crate::reader::Panel;
+    let home = Home::new("phone-panel");
+    let mut app = read(&home);
+    for _ in 0..4 {
+        swipe(&mut app, (330.0, 400.0), (60.0, 400.0), 0.2);
+        let whole = draw(&mut app);
+        app.do_action(Action::Panel(Panel::Type), None);
+        let covered = draw(&mut app);
+        app.do_action(Action::Panel(Panel::Type), None);
+        let width = whole.width() as usize;
+        let is_blank = |frame: &vello_cpu::Pixmap, row: usize| {
+            let row = &frame.data()[row * width..(row + 1) * width];
+            row.iter().all(|p| *p == row[0])
+        };
+        // From above the panel up to the last line that is still shown.
+        let panel = whole.height() as usize - 24 - 330;
+        let last = (100..panel - 2).rev().find(|&row| !is_blank(&covered, row));
+        let last = last.expect("some of the page is still shown");
+        assert!(is_blank(&whole, last + 1), "a line is cut at {last}");
+    }
 }

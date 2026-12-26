@@ -4,11 +4,10 @@ mod phone;
 
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, EDGE, NAV};
 use crate::canvas::{is_kannada, Face, Ink, Kannada, Rect, Type};
-use crate::settings::{clock, Choice, Colour, Covers, Night, Pages, Palette, Paper, Settings, Size, Start};
+use crate::settings::{clock, Choice, Colour, Covers, Finished, Night, Pages, Palette, Paper, Settings, Size, Start};
 
-const T18: Type = Type::size(18.0);
-const T20: Type = Type::size(20.0);
-const T22: Type = Type::size(22.0);
+const SMALL: Type = Type::size(14.0);
+const BODY: Type = Type::size(15.0);
 /// Height of a row of choices.
 const ROW: f32 = 44.0;
 /// From the names of the settings to their choices.
@@ -140,7 +139,7 @@ impl App {
         let limit = (self.settings_page.length + 48.0 - h).max(0.0);
         let at = self.scrolled(ScrollId::Settings, around, false, limit);
         self.cv.push_clip(area);
-        let end = self.draw_choices_of(125.0 - at, column, &palette) + at;
+        let end = self.draw_choices_of(116.0 - at, column, &palette) + at;
         self.cv.pop_clip();
         // How long the page is depends on what is open in it, so it is known afterwards.
         self.is_moving |= (self.settings_page.length - end).abs() > 0.5;
@@ -154,72 +153,73 @@ impl App {
         let left = EDGE + NAMES;
         let room = column - left - 40.0;
         if self.settings_page.book.is_some() {
-            self.link((EDGE, y - 40.0, ROW), "Back to the book", T20, palette.ink, Action::LeaveSettings);
+            self.link((EDGE, y - 34.0, ROW), "Back to the book", BODY, palette.ink, Action::LeaveSettings);
         }
-        let title = Type::size(100.0).tracked(-0.03);
-        let baseline = y + self.cv.setter.baseline(title, 100.0);
-        self.cv.text(EDGE - 4.0, baseline, "Settings", title, palette.ink);
-        y += 134.0;
+        self.cv.text_in(EDGE, y, 48.0, "Settings", Type::size(32.0), palette.ink);
+        y += 78.0;
         if let Some(notice) = self.notice.clone() {
-            self.cv.text_in(left, y - 26.0, 26.0, &notice, T18, palette.red);
+            self.cv.text_in(left, y - 26.0, 26.0, &notice, SMALL, palette.red);
         }
 
         let faces = Face::ALL.map(|f| {
-            let size = if f == Face::Garamond { 22.0 } else { 20.0 };
+            let size = if f == Face::Garamond { 18.0 } else { 15.0 };
             (f.name(), Type::size(size).face(f), f == settings.face, Choice::Face(f))
         });
         y = self.offer("Type", &faces, y, room);
         let kannada = Kannada::ALL
-            .map(|k| ("ಕನ್ನಡ", T22.kannada(k), k == settings.kannada, Choice::Kannada(k)));
+            .map(|k| ("ಕನ್ನಡ", Type::size(19.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
         y = self.offer("Kannada", &kannada, y, room);
-        let mut points = 14.0;
+        let mut points = 10.0;
         let sizes = Size::ALL.map(|s| {
-            points += 4.0;
+            points += 3.5;
             (s.name(), Type::size(points), s == settings.size, Choice::Size(s))
         });
         y = self.offer("Size", &sizes, y, room);
         y = self.draw_papers(y + 12.0, room, palette) + 12.0;
-        let nights = Night::ALL.map(|n| (n.name(), T22, n == settings.night, Choice::Night(n)));
+        let nights = Night::ALL.map(|n| (n.name(), BODY, n == settings.night, Choice::Night(n)));
         y = self.offer("Night", &nights, y, room);
         if settings.night == Night::Evenings {
             y = self.draw_hours(y - 8.0, left, palette) + 8.0;
         }
-        let pages = Pages::ALL.map(|p| (p.name(), T22, p == settings.pages, Choice::Pages(p)));
+        let pages = Pages::ALL.map(|p| (p.name(), BODY, p == settings.pages, Choice::Pages(p)));
         y = self.offer("Pages", &pages, y, room);
 
         y = self.divide(y, column, palette);
-        let starts = Start::ALL.map(|s| (s.name(), T22, s == settings.start, Choice::Start(s)));
+        let starts = Start::ALL.map(|s| (s.name(), BODY, s == settings.start, Choice::Start(s)));
         y = self.offer("Start with", &starts, y, room);
-        let covers = Covers::ALL.map(|c| (c.name(), T22, c == settings.covers, Choice::Covers(c)));
+        let covers = Covers::ALL.map(|c| (c.name(), BODY, c == settings.covers, Choice::Covers(c)));
         y = self.offer("Covers", &covers, y, room);
+        let finished = Finished::ALL
+            .map(|f| (f.name(), BODY, f == settings.finished, Choice::Finished(f)));
+        y = self.offer("Finished books", &finished, y, room);
 
         y = self.divide(y, column, palette);
         self.name_setting("Your books", y + 8.0);
         let open = "Open the folder";
         let folder = self.folders.books();
-        let most = room - self.text_width(open, T20) - 30.0;
-        let place = self.cv.setter.shorten(&from_home(&folder), T20, most);
-        let x = left + self.cv.text_in(left, y + 8.0, ROW, &place, T20, palette.ink) + 30.0;
+        let most = room - self.text_width(open, BODY) - 30.0;
+        let place = self.cv.setter.shorten(&from_home(&folder), BODY, most);
+        let x = left + self.cv.text_in(left, y + 8.0, ROW, &place, BODY, palette.ink) + 30.0;
         let action = Action::Request(Request::OpenFolder(folder));
-        self.hover_button((x, y + 8.0, ROW), open, T20, palette.ink, action);
+        self.hover_button((x, y + 8.0, ROW), open, BODY, palette.ink, action);
         let words = "Kruthi keeps its own copy of every book you add.";
         y = self.paragraph(words, left, y + 8.0 + ROW, room, palette.quiet) + 8.0;
         self.name_setting("Your notes", y + 8.0);
         if self.notebook.is_empty() {
-            self.cv.text_in(left, y + 8.0, ROW, "None yet", T20, palette.quiet);
+            self.cv.text_in(left, y + 8.0, ROW, "None yet", BODY, palette.quiet);
         } else {
             let words = "Save them all as a file";
-            self.hover_button((left, y + 8.0, ROW), words, T20, palette.ink, Action::SaveNotes);
+            self.hover_button((left, y + 8.0, ROW), words, BODY, palette.ink, Action::SaveNotes);
         }
         y += ROW + 16.0;
 
         y = self.divide(y, column, palette);
         self.name_setting("Kruthi", y + 8.0);
         let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", beta");
-        let x = left + self.cv.text_in(left, y + 8.0, ROW, version, T20, palette.ink) + 30.0;
+        let x = left + self.cv.text_in(left, y + 8.0, ROW, version, BODY, palette.ink) + 30.0;
         let shows_credits = self.settings_page.shows_credits;
         let words = if shows_credits { "Hide credits" } else { "Credits" };
-        self.hover_button((x, y + 8.0, ROW), words, T20, palette.ink, Action::ToggleCredits);
+        self.hover_button((x, y + 8.0, ROW), words, BODY, palette.ink, Action::ToggleCredits);
         y += 8.0 + ROW;
         if shows_credits {
             for words in CREDITS {
@@ -230,29 +230,29 @@ impl App {
         self.name_setting("Start again", y + 8.0);
         if self.settings_page.before.is_some() {
             let words = "Everything is back as it was.";
-            let x = left + self.cv.text_in(left, y + 8.0, ROW, words, T20, palette.ink) + 24.0;
-            self.link((x, y + 8.0, ROW), "Undo", T20, palette.ink, Action::UndoReset);
+            let x = left + self.cv.text_in(left, y + 8.0, ROW, words, BODY, palette.ink) + 24.0;
+            self.link((x, y + 8.0, ROW), "Undo", BODY, palette.ink, Action::UndoReset);
         } else {
             let words = "Put every setting back";
-            self.hover_button((left, y + 8.0, ROW), words, T20, palette.ink, Action::ResetSettings);
+            self.hover_button((left, y + 8.0, ROW), words, BODY, palette.ink, Action::ResetSettings);
         }
         y + 16.0 + ROW
     }
 
     fn name_setting(&mut self, name: &str, y: f32) {
         let quiet = self.palette().quiet;
-        self.cv.text_in(EDGE, y, ROW, name, T20, quiet);
+        self.cv.text_in(EDGE, y, ROW, name, BODY, quiet);
     }
 
     /// A line between two groups of settings.
     fn divide(&mut self, y: f32, column: f32, palette: &Palette) -> f32 {
-        self.cv.rule(0.0, y + 26.0, column, palette.ink);
+        self.cv.rule(EDGE, y + 26.0, column - EDGE - 40.0, palette.line);
         y + 49.0
     }
 
     fn paragraph(&mut self, words: &str, x: f32, mut y: f32, width: f32, ink: Ink) -> f32 {
-        for line in self.cv.setter.wrap(words, T18, width) {
-            self.cv.text_in(x, y, 25.0, &line, T18, ink);
+        for line in self.cv.setter.wrap(words, SMALL, width) {
+            self.cv.text_in(x, y, 25.0, &line, SMALL, ink);
             y += 25.0;
         }
         y
@@ -272,7 +272,7 @@ impl App {
                 y += ROW;
             }
             // On the baseline of the name, whatever the size.
-            let shift = self.cv.setter.baseline(T20, ROW) - self.cv.setter.baseline(t, ROW);
+            let shift = self.cv.setter.baseline(BODY, ROW) - self.cv.setter.baseline(t, ROW);
             let place = (x, y + shift, ROW);
             let ink = if is_chosen { palette.ink } else { palette.quiet };
             self.button(place, words, t, ink, Action::Choose(choice));
@@ -287,17 +287,17 @@ impl App {
     }
 
     fn draw_papers(&mut self, y: f32, room: f32, palette: &Palette) -> f32 {
-        self.name_setting("Paper", y);
+        self.name_setting("Background", y);
         let count = Paper::ALL.len() as f32;
         let size = ((room + 13.0) / count - 13.0).min(66.0);
         let mut x = EDGE + NAMES;
-        let t = Type::size(17.0);
+        let t = Type::size(13.0);
         let current = self.paper();
         for paper in Paper::ALL {
             let r = Rect::new(x, y, size, size);
             self.cv.fill(r, paper.palette().page);
-            if paper.palette().page == palette.page {
-                self.cv.outline(r, Ink::new(0xb9bdc3));
+            if matches!(paper, Paper::White | Paper::Soft) {
+                self.cv.outline(r, palette.line);
             }
             let is_chosen = paper == current;
             let ink = if is_chosen { palette.ink } else { palette.quiet };
@@ -317,8 +317,8 @@ impl App {
         let open = self.settings_page.hour;
         let mut x = left;
         for (words, hour, end) in [("From", from, NightEnd::From), ("until", until, NightEnd::Until)] {
-            x += self.cv.text_in(x, y, ROW, words, T20, palette.ink) + 7.0;
-            x += self.link((x, y, ROW), &clock(hour), T20, palette.ink, Action::OpenHours(end)) + 7.0;
+            x += self.cv.text_in(x, y, ROW, words, BODY, palette.ink) + 7.0;
+            x += self.link((x, y, ROW), &clock(hour), BODY, palette.ink, Action::OpenHours(end)) + 7.0;
         }
         y += ROW;
         let Some(end) = open else { return y };
@@ -330,9 +330,9 @@ impl App {
                 NightEnd::Until => Choice::NightUntil(hour),
             });
             if hour == current {
-                self.link(place, &clock(hour), T18, palette.ink, choice);
+                self.link(place, &clock(hour), SMALL, palette.ink, choice);
             } else {
-                self.hover_button(place, &clock(hour), T18, palette.quiet, choice);
+                self.hover_button(place, &clock(hour), SMALL, palette.quiet, choice);
             }
         }
         y + 4.0 * 36.0
@@ -399,8 +399,8 @@ impl App {
         let beside = x + width + 20.0;
         let room = area.x + area.w - beside - 20.0;
         if let Some(mut y) = note_at.filter(|_| room >= 90.0) {
-            for line in self.cv.setter.wrap(SAMPLE_NOTE, T18, room.min(150.0)) {
-                self.cv.text_in(beside, y + 4.0, 22.0, &line, T18, palette.red);
+            for line in self.cv.setter.wrap(SAMPLE_NOTE, Type::page(18.0), room.min(150.0)) {
+                self.cv.text_in(beside, y + 4.0, 22.0, &line, Type::page(18.0), palette.red);
                 y += 22.0;
             }
         }

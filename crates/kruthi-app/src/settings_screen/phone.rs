@@ -4,12 +4,11 @@ use super::{NightEnd, CREDITS, SAMPLE_KANNADA};
 use crate::app::{Action, App, Screen, ScrollId};
 use crate::canvas::{is_kannada, Face, Ink, Kannada, Rect, Type};
 use crate::reader::phone_measures;
-use crate::settings::{clock, Choice, Colour, Covers, Night, Paper, Size, Start};
+use crate::settings::{clock, Choice, Colour, Covers, Finished, Night, Paper, Size, Start};
 
 const SIDE: f32 = 26.0;
-const T17: Type = Type::size(17.0);
-const T19: Type = Type::size(19.0);
-const T20: Type = Type::size(20.0);
+const SMALL: Type = Type::size(14.0);
+const BODY: Type = Type::size(16.0);
 /// Height of a line of choices.
 const ROW: f32 = 46.0;
 /// Height of the sample, below what belongs to the system.
@@ -48,7 +47,7 @@ impl App {
         let row = self.phone.insets.top + 4.0;
         let has_book = self.settings_page.book.is_some();
         let words = if has_book { "Back to the book" } else { "Shelves" };
-        self.button((SIDE, row, 44.0), words, T19, palette.ink, Action::LeaveSettings);
+        self.button((SIDE, row, 44.0), words, BODY, palette.ink, Action::LeaveSettings);
 
         let (points, leading) = phone_measures(self.settings.size);
         let face = self.settings.face;
@@ -78,7 +77,7 @@ impl App {
         let line = SAMPLE_KANNADA[0];
         self.cv.text_in(SIDE, y + leading + 8.0, points * 1.9, line, kannada, palette.ink);
         // The page below is always white.
-        self.cv.rule(0.0, bottom - 1.0, w, Paper::White.palette().ink);
+        self.cv.rule(0.0, bottom - 1.0, w, Paper::White.palette().line);
     }
 
     /// Everything below the sample, from `y` down. Returns where it ends.
@@ -90,12 +89,12 @@ impl App {
             y = self.phone_paragraph(&notice, y + 8.0, palette.red);
         }
         let faces = Face::ALL.map(|f| {
-            let t = Type::size(if f == Face::Garamond { 18.0 } else { 16.0 }).face(f);
+            let t = Type::size(if f == Face::Garamond { 17.0 } else { 14.5 }).face(f);
             (f.name(), t, f == settings.face, Choice::Face(f))
         });
         y = self.phone_offer("Type", &faces, y, 15.0);
         let kannada = Kannada::ALL
-            .map(|k| ("ಕನ್ನಡ", T20.kannada(k), k == settings.kannada, Choice::Kannada(k)));
+            .map(|k| ("ಕನ್ನಡ", Type::size(19.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
         y = self.phone_offer("Kannada", &kannada, y, 34.0);
         let mut points = 12.0;
         let sizes = Size::ALL.map(|s| {
@@ -104,35 +103,38 @@ impl App {
         });
         y = self.phone_offer("Size", &sizes, y, 34.0);
         y = self.draw_phone_papers(y, room);
-        let nights = Night::ALL.map(|n| (n.name(), T20, n == settings.night, Choice::Night(n)));
+        let nights = Night::ALL.map(|n| (n.name(), BODY, n == settings.night, Choice::Night(n)));
         y = self.phone_offer("Night", &nights, y, 26.0);
         if settings.night == Night::Evenings {
             y = self.draw_phone_hours(y - 4.0, room);
         }
 
         y = self.phone_divide(y);
-        let starts = Start::ALL.map(|s| (s.name(), T20, s == settings.start, Choice::Start(s)));
+        let starts = Start::ALL.map(|s| (s.name(), BODY, s == settings.start, Choice::Start(s)));
         y = self.phone_offer("Start with", &starts, y, 26.0);
-        let covers = Covers::ALL.map(|c| (c.name(), T20, c == settings.covers, Choice::Covers(c)));
+        let covers = Covers::ALL.map(|c| (c.name(), BODY, c == settings.covers, Choice::Covers(c)));
         y = self.phone_offer("Covers", &covers, y, 26.0);
+        let finished = Finished::ALL
+            .map(|f| (f.name(), BODY, f == settings.finished, Choice::Finished(f)));
+        y = self.phone_offer("Finished books", &finished, y, 24.0);
 
         y = self.phone_divide(y);
-        self.cv.text_in(SIDE, y + 12.0, 22.0, "Your notes", T17, palette.quiet);
+        self.cv.text_in(SIDE, y + 12.0, 22.0, "Your notes", SMALL, palette.quiet);
         let place = (SIDE, y + 34.0, 44.0);
         if self.notebook.is_empty() {
-            self.cv.text_in(SIDE, place.1, 44.0, "None yet", T19, palette.quiet);
+            self.cv.text_in(SIDE, place.1, 44.0, "None yet", BODY, palette.quiet);
         } else {
-            self.button(place, "Save them all as a file", T19, palette.ink, Action::SaveNotes);
+            self.button(place, "Save them all as a file", BODY, palette.ink, Action::SaveNotes);
         }
         let words = "Kruthi keeps its own copy of every book you add.";
         y = self.phone_paragraph(words, y + 82.0, palette.quiet);
 
         y = self.phone_divide(y);
         let version = concat!("Kruthi, version ", env!("CARGO_PKG_VERSION"), ", beta");
-        self.cv.text_in(SIDE, y + 12.0, 22.0, version, T17, palette.quiet);
+        self.cv.text_in(SIDE, y + 12.0, 22.0, version, SMALL, palette.quiet);
         let shows_credits = self.settings_page.shows_credits;
         let words = if shows_credits { "Hide credits" } else { "Credits" };
-        self.button((SIDE, y + 34.0, 44.0), words, T19, palette.ink, Action::ToggleCredits);
+        self.button((SIDE, y + 34.0, 44.0), words, BODY, palette.ink, Action::ToggleCredits);
         y += 78.0;
         if shows_credits {
             for words in CREDITS {
@@ -141,18 +143,18 @@ impl App {
         }
         if self.settings_page.before.is_some() {
             let words = "Everything is back as it was.";
-            let x = SIDE + self.cv.text_in(SIDE, y, 44.0, words, T19, palette.ink) + 24.0;
-            self.link((x, y, 44.0), "Undo", T19, palette.ink, Action::UndoReset);
+            let x = SIDE + self.cv.text_in(SIDE, y, 44.0, words, BODY, palette.ink) + 24.0;
+            self.link((x, y, 44.0), "Undo", BODY, palette.ink, Action::UndoReset);
         } else {
             let words = "Put every setting back";
-            self.button((SIDE, y, 44.0), words, T19, palette.ink, Action::ResetSettings);
+            self.button((SIDE, y, 44.0), words, BODY, palette.ink, Action::ResetSettings);
         }
         y + 44.0
     }
 
     fn phone_paragraph(&mut self, words: &str, mut y: f32, ink: Ink) -> f32 {
-        for line in self.cv.setter.wrap(words, T17, self.cv.width - 2.0 * SIDE) {
-            self.cv.text_in(SIDE, y, 24.0, &line, T17, ink);
+        for line in self.cv.setter.wrap(words, SMALL, self.cv.width - 2.0 * SIDE) {
+            self.cv.text_in(SIDE, y, 24.0, &line, SMALL, ink);
             y += 24.0;
         }
         y
@@ -160,14 +162,14 @@ impl App {
 
     /// A line between two groups of settings.
     fn phone_divide(&mut self, y: f32) -> f32 {
-        self.cv.rule(0.0, y + 16.0, self.cv.width, self.palette().ink);
+        self.cv.rule(SIDE, y + 16.0, self.cv.width - 2.0 * SIDE, self.palette().line);
         y + 25.0
     }
 
     /// A setting above its choices, with a line under the chosen one. Returns where it ends.
     fn phone_offer(&mut self, name: &str, offers: &[Offer], top: f32, gap: f32) -> f32 {
         let palette = self.palette();
-        self.cv.text_in(SIDE, top + 12.0, 22.0, name, T17, palette.quiet);
+        self.cv.text_in(SIDE, top + 12.0, 22.0, name, SMALL, palette.quiet);
         let (mut x, mut y) = (SIDE, top + 34.0);
         for &(words, t, is_chosen, choice) in offers {
             let width = self.text_width(words, t);
@@ -175,7 +177,7 @@ impl App {
                 (x, y) = (SIDE, y + ROW);
             }
             // On one baseline, whatever the size.
-            let shift = self.cv.setter.baseline(T20, ROW) - self.cv.setter.baseline(t, ROW);
+            let shift = self.cv.setter.baseline(BODY, ROW) - self.cv.setter.baseline(t, ROW);
             let ink = if is_chosen { palette.ink } else { palette.quiet };
             self.button((x, y + shift, ROW), words, t, ink, Action::Choose(choice));
             if is_chosen {
@@ -190,17 +192,17 @@ impl App {
 
     fn draw_phone_papers(&mut self, top: f32, room: f32) -> f32 {
         let palette = self.palette();
-        self.cv.text_in(SIDE, top + 12.0, 22.0, "Paper", T17, palette.quiet);
+        self.cv.text_in(SIDE, top + 12.0, 22.0, "Background", SMALL, palette.quiet);
         let y = top + 44.0;
         let size = ((room + 10.0) / Paper::ALL.len() as f32 - 10.0).min(56.0);
-        let t = Type::size(16.0);
+        let t = Type::size(12.0);
         let current = self.paper();
         let mut x = SIDE;
         for paper in Paper::ALL {
             let r = Rect::new(x, y, size, size);
             self.cv.fill(r, paper.palette().page);
-            if paper == Paper::White {
-                self.cv.outline(r, Ink::new(0xb9bdc3));
+            if matches!(paper, Paper::White | Paper::Soft) {
+                self.cv.outline(r, palette.line);
             }
             let is_chosen = paper == current;
             let ink = if is_chosen { palette.ink } else { palette.quiet };
@@ -224,8 +226,8 @@ impl App {
         for (words, hour, end) in
             [("From", from, NightEnd::From), ("until", until, NightEnd::Until)]
         {
-            x += self.cv.text_in(x, y, 44.0, words, T19, ink) + 7.0;
-            x += self.link((x, y, 44.0), &clock(hour), T19, ink, Action::OpenHours(end)) + 7.0;
+            x += self.cv.text_in(x, y, 44.0, words, BODY, ink) + 7.0;
+            x += self.link((x, y, 44.0), &clock(hour), BODY, ink, Action::OpenHours(end)) + 7.0;
         }
         y += 44.0;
         let Some(end) = self.settings_page.hour else { return y };
@@ -239,9 +241,9 @@ impl App {
                 NightEnd::Until => Choice::NightUntil(hour),
             });
             if hour == current {
-                self.link(place, &clock(hour), T19, ink, choice);
+                self.link(place, &clock(hour), BODY, ink, choice);
             } else {
-                self.button(place, &clock(hour), T19, quiet, choice);
+                self.button(place, &clock(hour), BODY, quiet, choice);
             }
         }
         y + 6.0 * 44.0

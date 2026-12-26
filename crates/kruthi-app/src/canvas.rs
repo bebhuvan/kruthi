@@ -9,7 +9,7 @@ use kruthi_core::{
     TextMeasurer,
 };
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, Rect as KRect};
+use vello_cpu::kurbo::{Affine, BezPath, Circle, Rect as KRect, Shape, Stroke};
 use vello_cpu::peniko::{Blob, Extend, FontData, ImageQuality, ImageSampler};
 use vello_cpu::{Glyph, Image, ImageSource, Pixmap, RenderContext, Resources};
 
@@ -57,7 +57,7 @@ impl Rect {
     }
 }
 
-/// The typefaces that a book can be read in. The first is also the app's own.
+/// The typefaces that a book can be read in. The app's own words are in [`Face::Hanken`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Face {
     #[default]
@@ -176,10 +176,18 @@ pub struct Type {
 }
 
 impl Type {
-    /// Never smaller than 1, however small the window is that it was worked out for.
+    /// For the app's own words. Never smaller than 1, however small the window is that it was
+    /// worked out for.
     pub const fn size(size: f32) -> Self {
         let size = if size >= 1.0 { size } else { 1.0 };
-        Self { face: Face::Garamond, kannada: Kannada::Tiro, size, tracking: 0.0 }
+        // Anek is a light face, which is too faint for small words.
+        let kannada = if size < 20.0 { Kannada::Tiro } else { Kannada::Anek };
+        Self { face: Face::Hanken, kannada, size, tracking: 0.0 }
+    }
+
+    /// For words from a book, and those that the person writes beside them.
+    pub const fn page(size: f32) -> Self {
+        Self::size(size).face(Face::Garamond).kannada(Kannada::Tiro)
     }
 
     pub const fn tracked(self, tracking: f32) -> Self {
@@ -457,6 +465,68 @@ impl Canvas {
             .font_size(run.font_size_px * s)
             .hint(false)
             .fill_glyphs(glyphs);
+    }
+
+    /// Draw `text` from the top down, as on the spine of a book, around the line at `x`.
+    pub fn text_down(&mut self, x: f32, top: f32, text: &str, t: Type, ink: Ink) {
+        let line = self.setter.line(text, t);
+        if ink.1 <= 0.0 || !self.shows(&Rect::new(x - t.size, top, 2.0 * t.size, line.width)) {
+            return;
+        }
+        let s = self.scale;
+        // Capitals are about 0.7 of the size, and stand to the right of the baseline.
+        let start = (f64::from(((x - t.size * 0.35) * s).round()), f64::from(top * s));
+        let turned = Affine::translate(start) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        for run in &line.runs {
+            let Some(font) = self.setter.files.get(usize::from(run.font.0)) else { continue };
+            let glyphs = run.glyphs.iter().map(|g| Glyph { id: g.glyph_id, x: g.x * s, y: g.y * s });
+            self.ctx.set_transform(turned);
+            self.ctx.set_paint(ink.color());
+            // As in `glyph_run`.
+            let _ = self
+                .ctx
+                .glyph_run(&mut self.resources, font)
+                .font_size(run.font_size_px * s)
+                .hint(false)
+                .fill_glyphs(glyphs);
+        }
+        self.ctx.reset_transform();
+    }
+
+    /// Draw lines `width` thick through points that are given in logical pixels.
+    fn stroke(&mut self, path: &BezPath, width: f32, ink: Ink) {
+        self.ctx.set_transform(Affine::scale(f64::from(self.scale)));
+        self.ctx.set_paint(ink.color());
+        self.ctx.set_stroke(Stroke::new(f64::from(width)));
+        self.ctx.stroke_path(path);
+        self.ctx.reset_transform();
+    }
+
+    pub fn ring(&mut self, (x, y): (f32, f32), radius: f32, width: f32, ink: Ink) {
+        let circle = Circle::new((f64::from(x), f64::from(y)), f64::from(radius));
+        self.stroke(&circle.to_path(0.05), width, ink);
+    }
+
+    pub fn disc(&mut self, (x, y): (f32, f32), radius: f32, ink: Ink) {
+        let circle = Circle::new((f64::from(x), f64::from(y)), f64::from(radius));
+        self.ctx.set_transform(Affine::scale(f64::from(self.scale)));
+        self.ctx.set_paint(ink.color());
+        self.ctx.fill_path(&circle.to_path(0.05));
+        self.ctx.reset_transform();
+    }
+
+    /// The signs for searching and adding, around a middle.
+    pub fn magnifier(&mut self, (x, y): (f32, f32), ink: Ink) {
+        self.ring((x - 1.5, y - 1.5), 5.5, 1.5, ink);
+        let mut handle = BezPath::new();
+        handle.move_to((f64::from(x) + 2.6, f64::from(y) + 2.6));
+        handle.line_to((f64::from(x) + 7.0, f64::from(y) + 7.0));
+        self.stroke(&handle, 1.5, ink);
+    }
+
+    pub fn plus(&mut self, (x, y): (f32, f32), ink: Ink) {
+        self.fill(Rect::new(x - 7.0, y - 0.75, 14.0, 1.5), ink);
+        self.fill(Rect::new(x - 0.75, y - 7.0, 1.5, 14.0), ink);
     }
 
     pub fn picture(&mut self, picture: &Arc<Pixmap>, r: Rect, opacity: f32) {

@@ -2,7 +2,7 @@
 
 A free, open source ebook reader for Linux, Windows and Mac, in English and Kannada.
 
-![The shelves in Kruthi, with the books being read on a shelf called Now](site/img/library-w.webp)
+![The shelves in Kruthi, with the books being read on the first shelf](site/img/library-w.webp)
 
 ![Moby-Dick open at two pages, with marked passages and a note in the margin](site/img/moby-w-white.webp)
 
@@ -60,7 +60,7 @@ Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux, `%L
 | F11 | Full screen |
 | Any letter in the library | Find a book |
 
-Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Settings hold the type for English and Kannada, size, paper, when pages turn dark, one page or two, what Kruthi opens with, and covers. Notes in the library lists every mark from every book, and saves them as a text file.
+Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Settings hold the type for English and Kannada, size, paper, when pages turn dark, one page or two, what Kruthi opens with, covers, and whether finished books show their spines. Notes in the library lists every mark from every book, and saves them as a text file.
 
 On a Mac, use Command in place of Ctrl.
 

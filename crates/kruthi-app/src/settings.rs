@@ -41,6 +41,8 @@ pub enum Paper {
     #[default]
     #[serde(alias = "Snow")]
     White,
+    /// A little darker than White, and easier on the eyes in a dim room.
+    Soft,
     /// The soft grey that White was before.
     Mist,
     Sky,
@@ -126,6 +128,25 @@ impl Covers {
     }
 }
 
+/// How books that were read to the end stand on their shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Finished {
+    #[default]
+    Spines,
+    Covers,
+}
+
+impl Finished {
+    pub const ALL: [Finished; 2] = [Finished::Spines, Finished::Covers];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Finished::Spines => "Show their spines",
+            Finished::Covers => "Show their covers",
+        }
+    }
+}
+
 /// An hour of the day in words.
 pub fn clock(hour: u8) -> String {
     let half = if hour % 24 < 12 { "am" } else { "pm" };
@@ -180,6 +201,8 @@ pub struct Palette {
     pub page: Ink,
     pub ink: Ink,
     pub quiet: Ink,
+    /// Shelves, and lines between things.
+    pub line: Ink,
     /// Links and the notes they lead to.
     pub blue: Ink,
     /// The person's own notes, and what cannot be undone.
@@ -187,12 +210,13 @@ pub struct Palette {
 }
 
 impl Paper {
-    pub const ALL: [Paper; 6] =
-        [Paper::White, Paper::Mist, Paper::Sky, Paper::Lilac, Paper::Leaf, Paper::Night];
+    pub const ALL: [Paper; 7] =
+        [Paper::White, Paper::Soft, Paper::Mist, Paper::Sky, Paper::Lilac, Paper::Leaf, Paper::Night];
 
     pub fn name(self) -> &'static str {
         match self {
             Paper::White => "White",
+            Paper::Soft => "Soft",
             Paper::Mist => "Mist",
             Paper::Sky => "Sky",
             Paper::Lilac => "Lilac",
@@ -202,18 +226,20 @@ impl Paper {
     }
 
     pub const fn palette(self) -> Palette {
-        let (page, ink, quiet, blue, red) = match self {
-            Paper::White => (0xffffff, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
-            Paper::Mist => (0xeff0f1, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
-            Paper::Sky => (0xdde7ef, 0x10202c, 0x49596a, 0x1b3a94, 0x96152a),
-            Paper::Lilac => (0xd9d5e3, 0x1d1830, 0x565069, 0x1f3f9c, 0xa3182c),
-            Paper::Leaf => (0xd8e4db, 0x13211a, 0x46584d, 0x1c3c8e, 0x96152a),
-            Paper::Night => (0x14161b, 0xc9ccd2, 0x8b9099, 0x93aef0, 0xee8c94),
+        let (page, ink, quiet, line, blue, red) = match self {
+            Paper::White => (0xffffff, 0x17181a, 0x63666b, 0xdfe1e3, 0x1f3f9c, 0xa3182c),
+            Paper::Soft => (0xf7f7f5, 0x1a1b1c, 0x606367, 0xdcdddc, 0x1f3f9c, 0xa3182c),
+            Paper::Mist => (0xebedef, 0x17191c, 0x565a60, 0xd2d5d8, 0x1f3f9c, 0xa3182c),
+            Paper::Sky => (0xe1eaf1, 0x12202b, 0x4b5a67, 0xc7d3dd, 0x1b3a94, 0x96152a),
+            Paper::Lilac => (0xe7e4ef, 0x1e1a2c, 0x585268, 0xd0cbdc, 0x1f3f9c, 0xa3182c),
+            Paper::Leaf => (0xe1eae2, 0x152119, 0x4a5b4f, 0xc7d4c9, 0x1c3c8e, 0x96152a),
+            Paper::Night => (0x17191c, 0xc9ccd0, 0x91969c, 0x303338, 0x93aef0, 0xee8c94),
         };
         Palette {
             page: Ink::new(page),
             ink: Ink::new(ink),
             quiet: Ink::new(quiet),
+            line: Ink::new(line),
             blue: Ink::new(blue),
             red: Ink::new(red),
         }
@@ -233,6 +259,7 @@ pub enum Choice {
     Pages(Pages),
     Start(Start),
     Covers(Covers),
+    Finished(Finished),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +276,7 @@ pub struct Settings {
     pub pages: Pages,
     pub start: Start,
     pub covers: Covers,
+    pub finished: Finished,
     /// Marks and notes are left out of the pages.
     pub hides_notes: bool,
     /// The colour a passage was marked in last.
@@ -268,6 +296,7 @@ impl Default for Settings {
             pages: Pages::default(),
             start: Start::default(),
             covers: Covers::default(),
+            finished: Finished::default(),
             hides_notes: false,
             colour: Colour::default(),
         }
@@ -287,6 +316,7 @@ impl Settings {
             Choice::Pages(pages) => self.pages = pages,
             Choice::Start(start) => self.start = start,
             Choice::Covers(covers) => self.covers = covers,
+            Choice::Finished(finished) => self.finished = finished,
         }
     }
 
