@@ -341,6 +341,8 @@ fn annotations_crud_validation_and_locator_ordering() {
             percentage: bad_pct,
             updated_at: 1_000,
             edition: None,
+            before: String::new(),
+            after: String::new(),
         });
         assert!(matches!(err, Err(StoreError::InvalidInput(_))));
     }
@@ -351,6 +353,8 @@ fn annotations_crud_validation_and_locator_ordering() {
         percentage: 0.42,
         updated_at: 3_000,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     };
     store.set_reading_progress(&progress).unwrap();
     assert_eq!(store.get_reading_progress("b1").unwrap(), Some(progress));
@@ -418,6 +422,8 @@ fn sync_1_two_store_bidirectional_convergence() {
         percentage: 0.25,
         updated_at: 1_500,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     })
     .unwrap();
     let hl_a = a
@@ -534,6 +540,8 @@ fn sync_4_concurrent_edits_lww_and_device_id_tie_breaking() {
         percentage: 0.10,
         updated_at: 5_000,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     };
     let p_high = ReadingProgress {
         book_id: "b1".into(),
@@ -541,6 +549,8 @@ fn sync_4_concurrent_edits_lww_and_device_id_tie_breaking() {
         percentage: 0.80,
         updated_at: 5_000,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     };
 
     let op_low = SyncOp {
@@ -669,6 +679,8 @@ fn sync_6_missing_book_deferral_and_automatic_replay() {
         percentage: 0.5,
         updated_at: 2_000,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     })
     .unwrap();
     a.create_highlight(&sample_highlight(
@@ -917,6 +929,8 @@ fn regression_sync_envelope_vs_payload_consistency_and_rollback() {
         percentage: 0.2,
         updated_at: 2_000,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     })
     .unwrap();
     let hl_payload =
@@ -1175,6 +1189,8 @@ fn regression_replayed_deferred_zero_on_existing_book_metadata_update() {
         percentage: 0.25,
         updated_at: 1_500,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     })
     .unwrap();
     a.create_highlight(&sample_highlight("hl-1", "b1", 1, 5, 15, "yellow"))
@@ -1520,6 +1536,8 @@ fn library_from_schema_version_1_is_upgraded_in_place() {
         percentage: 0.5,
         updated_at: 3,
         edition: None,
+        before: String::new(),
+        after: String::new(),
     };
     {
         let mut store = Store::open(&path).unwrap();
@@ -1531,6 +1549,8 @@ fn library_from_schema_version_1_is_upgraded_in_place() {
         raw.execute_batch(
             "ALTER TABLE books DROP COLUMN opened_edition;
              ALTER TABLE reading_progress DROP COLUMN edition;
+             ALTER TABLE reading_progress DROP COLUMN text_before;
+             ALTER TABLE reading_progress DROP COLUMN text_after;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -1661,6 +1681,8 @@ fn old_search_index_is_rebuilt() {
                  VALUES ('delete', old.rowid, old.title, old.body, old.book_id, old.chapter_index);
              END;
              INSERT INTO chapters_fts(chapters_fts) VALUES ('rebuild');
+             ALTER TABLE reading_progress DROP COLUMN text_before;
+             ALTER TABLE reading_progress DROP COLUMN text_after;
              PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -1741,4 +1763,40 @@ fn opening_waits_for_another_process_that_is_updating_the_library() {
     assert_eq!(other.join().unwrap().unwrap(), CURRENT_SCHEMA_VERSION);
     drop(raw);
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn the_last_change_wins_with_two_open_copies_and_a_clock_that_was_ahead() {
+    let file = TempDb::new("two-copies");
+    let mut one = Store::open(&file.path).unwrap();
+    one.upsert_book(&sample_book("b", "Book", 1)).unwrap();
+    one.create_highlight(&sample_highlight("h", "b", 0, 0, 5, "yellow")).unwrap();
+    let mut two = Store::open(&file.path).unwrap();
+    // The first copy wrote while the clock of the computer was hours ahead.
+    let ahead = format!("{:016x}-0000-elsewhere", 1u64 << 45);
+    let mut op = one.export_sync_ops(None).unwrap().pop().unwrap();
+    (op.op_id, op.hlc_ts, op.device_id) = ("ahead".into(), ahead, "elsewhere".into());
+    one.merge_sync_ops(&[op]).unwrap();
+    let mut mark = one.get_highlight("h").unwrap().unwrap();
+    mark.color = "green".into();
+    one.update_highlight(&mark).unwrap();
+    mark.color = "blue".into();
+    two.update_highlight(&mark).unwrap();
+    two.replay_ops_for_book("b").unwrap();
+    assert_eq!(two.get_highlight("h").unwrap().unwrap().color, "blue");
+}
+
+#[test]
+fn a_wrong_entry_does_not_stop_a_book_from_opening() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.upsert_book(&sample_book("b", "Book", 1)).unwrap();
+    store.create_highlight(&sample_highlight("h", "b", 0, 0, 5, "yellow")).unwrap();
+    // The same mark, in a book that is not here.
+    let mut other = Store::open_in_memory().unwrap();
+    other.upsert_book(&sample_book("elsewhere", "Other", 1)).unwrap();
+    other.create_highlight(&sample_highlight("h", "elsewhere", 0, 0, 5, "blue")).unwrap();
+    let wrong: Vec<_> = other.export_sync_ops(None).unwrap().into_iter().filter(|op| op.entity_id == "h").collect();
+    store.merge_sync_ops(&wrong).unwrap();
+    store.replay_ops_for_book("b").unwrap();
+    assert_eq!(store.get_highlight("h").unwrap().unwrap().color, "yellow");
 }

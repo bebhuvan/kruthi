@@ -150,6 +150,13 @@ impl HlcClock {
         self.current_hlc()
     }
 
+    /// Go on from `other`, if it is later.
+    fn pass(&mut self, other: &HlcTimestamp) {
+        if (other.wall_ms, other.logical) > (self.wall_ms, self.logical) {
+            (self.wall_ms, self.logical) = (other.wall_ms, other.logical);
+        }
+    }
+
     /// Advance local high-water mark upon observing a remote HLC timestamp.
     pub fn observe(&mut self, remote_hlc: &str) -> Result<()> {
         self.observe_at(remote_hlc, now_epoch_ms_u64())
@@ -346,6 +353,7 @@ enum MaterializeOutcome {
 #[derive(Debug, Clone)]
 struct StoredOpRow {
     op_id: String,
+    book_id: String,
     hlc_ts: String,
     payload: String,
     created_at: i64,
@@ -449,16 +457,15 @@ pub(crate) fn record_local_op_tx(
     payload: &str,
     created_at: i64,
 ) -> Result<SyncOp> {
-    let op_id = Uuid::now_v7().to_string();
-    // Another window can have written since, with a clock that was ahead.
+    // Another copy of the app may have written since, with a clock that was ahead.
     let last: Option<String> = tx
         .prepare_cached("SELECT value FROM store_meta WHERE key = ?1")?
-        .query_row(params![META_LAST_HLC], |row| row.get(0))
+        .query_row([META_LAST_HLC], |row| row.get(0))
         .optional()?;
-    if let Some(last) = last {
-        // One that cannot be read is replaced below.
-        let _ = clock.observe(&last);
+    if let Some(Ok(last)) = last.as_deref().map(HlcTimestamp::parse) {
+        clock.pass(&last);
     }
+    let op_id = Uuid::now_v7().to_string();
     let hlc_ts = clock.tick();
     let device_id = clock.device_id().to_string();
 
@@ -588,6 +595,13 @@ fn materialize_entity_tx(
 
     let latest_delete = query_latest_op(tx, entity_type, entity_id, OpKind::Delete)?;
     let latest_upsert = query_latest_op(tx, entity_type, entity_id, OpKind::Upsert)?;
+    if let Some(upsert) = &latest_upsert {
+        // A wrong entry can name another book, which this device may not have. That must not
+        // stop the one that is being opened.
+        if !book_exists_tx(tx, &upsert.book_id)? {
+            return Ok(MaterializeOutcome::Superseded);
+        }
+    }
 
     match (latest_delete, latest_upsert) {
         (None, Some(u)) => {
@@ -693,7 +707,7 @@ fn query_latest_op(
     op_kind: OpKind,
 ) -> Result<Option<StoredOpRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT op_id, payload, created_at, hlc_ts
+        "SELECT op_id, payload, created_at, hlc_ts, book_id
          FROM sync_ops
          WHERE entity_type = ?1 AND entity_id = ?2 AND op_kind = ?3
          ORDER BY hlc_ts DESC, op_id DESC
@@ -707,6 +721,7 @@ fn query_latest_op(
                 payload: row.get(1)?,
                 created_at: row.get(2)?,
                 hlc_ts: row.get(3)?,
+                book_id: row.get(4)?,
             })
         },
     )

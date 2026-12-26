@@ -123,6 +123,12 @@ pub struct ReadingProgress {
     /// Fingerprint of the edition that `locator` refers to, if known.
     #[serde(default)]
     pub edition: Option<String>,
+    /// Some text on each side of `locator`, to find it again in another edition. Empty if it
+    /// was saved without.
+    #[serde(default)]
+    pub before: String,
+    #[serde(default)]
+    pub after: String,
 }
 
 /// User highlight record with resilient anchor and soft-delete tombstone.

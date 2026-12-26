@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use crate::error::{Result, StoreError};
 
 /// Current SQLite schema version stored in `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 const PRAGMAS_SQL: &str = r#"
 PRAGMA busy_timeout = 5000;
@@ -199,6 +199,12 @@ CREATE TABLE IF NOT EXISTS book_cards (
 );
 "#;
 
+/// Some text around the reading position, to find it again in a corrected file.
+const MIGRATION_V5_SQL: &str = r#"
+ALTER TABLE reading_progress ADD COLUMN text_before TEXT NOT NULL DEFAULT '';
+ALTER TABLE reading_progress ADD COLUMN text_after TEXT NOT NULL DEFAULT '';
+"#;
+
 /// By default the search index splits words at vowel signs, which are most of the marks in
 /// Kannada and other Indic scripts, so that ಕೂತು was found in ಕೃತಿ. Count marks as letters.
 ///
@@ -375,6 +381,9 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<i32> {
     }
     if version < 4 {
         tx.execute_batch(MIGRATION_V4_SQL)?;
+    }
+    if version < 5 {
+        tx.execute_batch(MIGRATION_V5_SQL)?;
     }
     tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     tx.commit()?;

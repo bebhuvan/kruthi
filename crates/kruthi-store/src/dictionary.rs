@@ -6,7 +6,7 @@
 //! such as "ran" with the word they belong to. Nothing in it is trusted.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use rusqlite::{params, Connection};
@@ -18,8 +18,11 @@ use crate::schema::to_search_form;
 /// The version of the file format that is understood.
 const FORMAT: u32 = 1;
 /// More than any real dictionary has, in bytes, when unpacked.
-const MAX_PART: u64 = 100 << 20;
-const MAX_LINES: usize = 2_000_000;
+const MAX_PART: u64 = 200 << 20;
+/// More lines than any real part of a dictionary has. Short ones cost the most time.
+const MAX_LINES: usize = 1_500_000;
+/// Longer than any real line, in bytes.
+const MAX_LINE: u64 = 64 << 10;
 const MAX_ABOUT: u64 = 64 << 10;
 /// Words that are given for one that was looked up.
 const MOST_WORDS: usize = 3;
@@ -107,38 +110,49 @@ fn read_part(archive: &mut zip::ZipArchive<File>, name: &str, most: u64) -> Resu
     Ok(text)
 }
 
-/// How words are compared: in small letters, and written in one way.
-fn key(word: &str) -> String {
-    // Joiners only change how letters are drawn, and are often left out.
-    let word = word.replace(['\u{200C}', '\u{200D}', '\u{AD}'], "");
-    to_search_form(&word.replace(['’', 'ʼ'], "'").to_lowercase())
+/// Give each line of a part of the file to `each`, without ever holding more than one.
+fn read_lines(
+    archive: &mut zip::ZipArchive<File>,
+    name: &str,
+    mut each: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    let mut part = BufReader::new(archive.by_name(name).map_err(bad)?.take(MAX_PART + 1));
+    let mut line = Vec::new();
+    let mut size = 0;
+    for number in 1.. {
+        line.clear();
+        let len = (&mut part).take(MAX_LINE + 1).read_until(b'\n', &mut line).map_err(bad)? as u64;
+        if len == 0 {
+            break;
+        }
+        size += len;
+        if len > MAX_LINE || size > MAX_PART || number > MAX_LINES {
+            return Err(bad(format!("{name} is too large at line {number}")));
+        }
+        let text = std::str::from_utf8(&line).map_err(bad)?.trim_end_matches(['\r', '\n']);
+        each(text).map_err(|err| match err {
+            StoreError::InvalidInput(_) => bad(format!("line {number} of {name}")),
+            err => err,
+        })?;
+    }
+    Ok(())
 }
 
-fn is_damaged(err: &rusqlite::Error) -> bool {
-    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
-    matches!(err.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
+/// How words are compared: in small letters, and written in one way. Kannada words are often
+/// written with an invisible joiner that others leave out.
+fn key(word: &str) -> String {
+    to_search_form(&word.replace(['’', 'ʼ'], "'").replace(['\u{200C}', '\u{200D}'], "").to_lowercase())
+}
+
+/// Whether the file of the dictionaries is damaged, and not just in use.
+fn is_damaged(err: &StoreError) -> bool {
+    let StoreError::Sqlite(rusqlite::Error::SqliteFailure(err, _)) = err else { return false };
+    matches!(err.code, rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
 }
 
 impl Dictionaries {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::with(Connection::open(path)?)
-    }
-
-    /// Open the file at `path` and add a dictionary to it. If the file is damaged it is made
-    /// anew, as all that was in it can be had again.
-    pub fn add_to(path: &Path, dictionary: &Path) -> Result<DictionaryInfo> {
-        let add = || Self::open(path)?.add(dictionary);
-        match add() {
-            Err(StoreError::Sqlite(err)) if is_damaged(&err) => {
-                for ending in ["", "-wal", "-shm"] {
-                    let mut file = path.as_os_str().to_owned();
-                    file.push(ending);
-                    let _ = std::fs::remove_file(file);
-                }
-                add()
-            }
-            result => result,
-        }
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -149,6 +163,25 @@ impl Dictionaries {
         conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
+    }
+
+    /// Add the dictionary in `file` to those at `path`. If they are damaged they are made anew,
+    /// as they can be had again and are of no more use.
+    pub fn add_to(path: &Path, file: &Path) -> Result<DictionaryInfo> {
+        let add = || Self::open(path)?.add(file);
+        let result = add();
+        if !result.as_ref().is_err_and(is_damaged) {
+            return result;
+        }
+        for end in ["", "-wal", "-shm"] {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(end);
+            match std::fs::remove_file(&name) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(bad(err)),
+                _ => {}
+            }
+        }
+        add()
     }
 
     pub fn list(&self) -> Result<Vec<DictionaryInfo>> {
@@ -173,13 +206,6 @@ impl Dictionaries {
         if info.language.is_empty() || info.name.is_empty() {
             return Err(bad("it does not say what it is"));
         }
-        let words = read_part(&mut archive, "words.tsv", MAX_PART)?;
-        let forms = read_part(&mut archive, "forms.tsv", MAX_PART)?;
-
-        if words.lines().count() > MAX_LINES || forms.lines().count() > MAX_LINES {
-            return Err(bad("it has too many words"));
-        }
-
         let tx = self.conn.transaction()?;
         for table in ["dictionaries", "meanings", "forms"] {
             tx.execute(&format!("DELETE FROM {table} WHERE language = ?1"), [&info.language])?;
@@ -189,19 +215,18 @@ impl Dictionaries {
                 "INSERT INTO meanings (language, key, word, sound, kind, meaning)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            for (i, line) in words.lines().enumerate() {
-                let parts: Vec<&str> = line.split('\t').collect();
-                let &[word, sound, kind, meaning] = &parts[..] else {
-                    return Err(bad(format!("line {} of its words", i + 1)));
-                };
+            read_lines(&mut archive, "words.tsv", |line| {
+                let parts: Vec<&str> = line.splitn(5, '\t').collect();
+                let &[word, sound, kind, meaning] = &parts[..] else { return Err(bad("")) };
                 add.execute(params![info.language, key(word), word, sound, kind, meaning])?;
-            }
+                Ok(())
+            })?;
             let mut add = tx.prepare("INSERT OR IGNORE INTO forms (language, form, key) VALUES (?1, ?2, ?3)")?;
-            for (i, line) in forms.lines().enumerate() {
-                let (form, word) =
-                    line.split_once('\t').ok_or_else(|| bad(format!("line {} of its forms", i + 1)))?;
+            read_lines(&mut archive, "forms.tsv", |line| {
+                let (form, word) = line.split_once('\t').ok_or_else(|| bad(""))?;
                 add.execute(params![info.language, key(form), key(word)])?;
-            }
+                Ok(())
+            })?;
         }
         tx.execute(
             "INSERT INTO dictionaries (language, name, credit) VALUES (?1, ?2, ?3)",
@@ -398,7 +423,7 @@ mod tests {
 
     #[test]
     fn kannada_words_are_found_without_what_was_added_to_them() {
-        let words = ["ಮನೆ", "ಮರ", "ಮರು", "ಊರು", "ಮಾಡು", "ಪುಸ್ತಕ", "ಕೊಠಡಿ", "ಓದು"];
+        let words = ["ಮನೆ", "ಮರ", "ಮರು", "ಊರು", "ಮಾಡು", "ಪುಸ್ತಕ", "ಕೊಠಡಿ", "ಓದು", "ಹಾಲ್\u{200C}ಗಡಲು"];
         let words: String = words.iter().map(|w| format!("{w}\ts\tnoun\tm\n")).collect();
         let all = with("kn", &words, "");
         for (text, word) in [
@@ -413,8 +438,44 @@ mod tests {
             ("ಕ\u{CC6}\u{CC2}ಠಡಿ", "ಕೊಠಡಿ"),
             ("ಓದುತ್ತಾಳೆ", "ಓದು"),
             ("ಮಲೆನಾಡು", ""),
+            // With and without a joiner, in the book or in the dictionary.
+            ("ಮ\u{200C}ನೆ", "ಮನೆ"),
+            ("ಹಾಲ್ಗಡಲು", "ಹಾಲ್\u{200C}ಗಡಲು"),
+            ("ಹಾಲ್\u{200D}ಗಡಲು", "ಹಾಲ್\u{200C}ಗಡಲು"),
         ] {
             assert_eq!(found(&all, "kn", text).join(" "), word, "{text}");
+        }
+    }
+
+    const ABOUT: &str = r#"{"format":1,"language":"en","name":"N","credit":"C"}"#;
+
+    #[test]
+    fn a_damaged_file_of_dictionaries_is_made_anew() {
+        let parts = [("dictionary.json", ABOUT), ("words.tsv", "run\t\tverb\tgo fast\n"), ("forms.tsv", "")];
+        let good = file("good.zip", &parts);
+        let kept = good.with_file_name("kept.sqlite");
+        std::fs::write(&kept, "not a database ".repeat(1000)).unwrap();
+        assert!(Dictionaries::open(&kept).is_err());
+        Dictionaries::add_to(&kept, &good).unwrap();
+        assert_eq!(found(&Dictionaries::open(&kept).unwrap(), "en", "run"), ["run"]);
+        // A broken dictionary is no reason to do so.
+        let broken = file("broken.zip", &[("dictionary.json", ABOUT), ("words.tsv", "run\n"), ("forms.tsv", "")]);
+        assert!(Dictionaries::add_to(&kept, &broken).is_err());
+        assert_eq!(found(&Dictionaries::open(&kept).unwrap(), "en", "run"), ["run"]);
+        [good, broken, kept].iter().for_each(|path| std::fs::remove_file(path).unwrap());
+    }
+
+    #[test]
+    fn a_dictionary_far_larger_than_any_other_is_refused() {
+        let long = format!("{}\t\t\tm\n", "a".repeat(20_000_000));
+        let many = "a\tb\n".repeat(MAX_LINES + 1);
+        for (name, words, forms) in [("long.zip", long.as_str(), ""), ("many.zip", "", many.as_str())] {
+            let path = file(name, &[("dictionary.json", ABOUT), ("words.tsv", words), ("forms.tsv", forms)]);
+            let mut all = Dictionaries::open_in_memory().unwrap();
+            let err = all.add(&path).unwrap_err().to_string();
+            assert!(err.contains("too large"), "{name}: {err}");
+            assert!(all.list().unwrap().is_empty());
+            std::fs::remove_file(path).unwrap();
         }
     }
 
@@ -436,23 +497,5 @@ mod tests {
         let other = file("other.zip", &[("mimetype", "application/epub+zip")]);
         assert!(!is_dictionary(&other) && all.add(&other).is_err());
         std::fs::remove_file(other).unwrap();
-    }
-
-    #[test]
-    fn joiners_make_no_difference() {
-        let kn = with("kn", "ಹಾಲ್\u{200C}ಗಡಲು\t\tnoun\tthe sea of milk\n", "");
-        for word in ["ಹಾಲ್ಗಡಲು", "ಹಾಲ್\u{200C}ಗಡಲು"] {
-            assert_eq!(kn.look_up("kn", word).unwrap().len(), 1, "{word}");
-        }
-    }
-
-    #[test]
-    fn a_damaged_file_is_made_anew() {
-        let about = r#"{"format":1,"language":"en","name":"N","credit":"C"}"#;
-        let good = file("good.zip", &[("dictionary.json", about), ("words.tsv", "a\t\t\tb\n"), ("forms.tsv", "")]);
-        let path = good.with_file_name("damaged.sqlite");
-        std::fs::write(&path, "This was a dictionary once, but not any more. ".repeat(200)).unwrap();
-        Dictionaries::add_to(&path, &good).unwrap();
-        assert_eq!(Dictionaries::open(&path).unwrap().look_up("en", "a").unwrap().len(), 1);
     }
 }
