@@ -5,26 +5,23 @@
 
 use std::time::Duration;
 
-use super::{capital, ease, in_words, RED};
+use super::{capital, count_words, ease, in_words, Spines, NAME, RED};
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, Zone};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
-use crate::library::{Row, ShelfKind};
+use crate::library::{place_words, Row, ShelfKind};
 
 /// Space at both sides.
 const SIDE: f32 = 26.0;
 /// How much of the top of the design belongs to the system.
 const STATUS: f32 = 46.0;
-const T16: Type = Type::size(16.0);
-const T17: Type = Type::size(17.0);
-const T18: Type = Type::size(18.0);
-const T19: Type = Type::size(19.0);
-const T22: Type = Type::size(22.0);
-
-/// Large type is set a little tighter, except in Kannada.
-fn large(text: &str, size: f32, tracking: f32) -> Type {
-    Type::size(size).tracked(if is_kannada(text) { 0.0 } else { tracking })
-}
+const TINY: Type = Type::size(13.0);
+const SMALL: Type = Type::size(14.0);
+const BODY: Type = Type::size(15.0);
+const LARGE: Type = Type::size(18.0);
+/// From the top of a row to its books.
+const HEAD: f32 = 44.0;
+const SPINES: Spines = Spines { cover: 100.0, pages: 20.0, letters: Type::size(11.0), space: 6.0 };
 
 impl App {
     /// A height in the design, on this screen.
@@ -36,13 +33,12 @@ impl App {
     fn top_row(&mut self, left: Option<(&str, Ink, Action)>, right: &[(&str, Action)], y: f32) {
         let ink = self.palette().ink;
         if let Some((words, ink, action)) = left {
-            let t = if words == "Kruthi" { Type::size(24.0) } else { T19 };
-            self.button((SIDE, y, 44.0), words, t, ink, action);
+            self.button((SIDE, y, 44.0), words, BODY, ink, action);
         }
         let mut x = self.cv.width - SIDE;
         for (words, action) in right {
-            x -= self.text_width(words, T19);
-            self.button((x, y, 44.0), words, T19, ink, action.clone());
+            x -= self.text_width(words, BODY);
+            self.button((x, y, 44.0), words, BODY, ink, action.clone());
             x -= 24.0;
         }
     }
@@ -63,51 +59,72 @@ impl App {
         if rows.is_empty() {
             return self.leave_for(Screen::Add);
         }
-        let ink = self.palette().ink;
-        let tall = |i: usize| if i == 0 { 300.0 } else { 222.0 };
-        let height = |i: usize| 66.0 + tall(i) + if i == 0 { 122.0 } else { 104.0 };
-        let start = self.down(112.0);
-        let total: f32 =
-            start + (0..rows.len()).map(height).sum::<f32>() + self.phone.insets.bottom + 12.0;
+        let tall = |app: &App, i: usize, row: &Row| match i {
+            _ if app.shows_spines(row) => SPINES.room(),
+            0 => 176.0,
+            _ => 116.0,
+        };
+        let below = |row: &Row| if row.kind == ShelfKind::Now { 70.0 } else { 52.0 };
+        let height = |app: &App, i: usize, row: &Row| HEAD + tall(app, i, row) + below(row) + 26.0;
+        let start = self.down(110.0);
+        let heights = rows.iter().enumerate().map(|(i, row)| height(self, i, row));
+        let total = start + heights.sum::<f32>() + self.phone.insets.bottom + 12.0;
         let whole = self.cv.clip();
         let at = self.scrolled(ScrollId::Shelves, whole, false, total - whole.h);
         let mut y = start - at;
         for (i, row) in rows.iter().enumerate() {
-            let area = Rect::new(0.0, y, whole.w, height(i));
+            let area = Rect::new(0.0, y, whole.w, height(self, i, row));
             if self.cv.shows(&area) {
-                self.draw_phone_row(row, area, tall(i));
+                self.draw_phone_row(row, area, tall(self, i, row));
             }
             y += area.h;
         }
-        let places = [
-            ("Settings", Action::OpenSettings),
-            ("Add", Action::Request(Request::PickFiles)),
-            ("Notes", Action::Go(Screen::Notes)),
-        ];
         let top = self.down(50.0) - at;
-        self.top_row(Some(("All books", ink, Action::Go(Screen::All))), &places, top);
+        self.draw_phone_places(top);
         if let Some(notice) = self.notice.clone() {
-            self.cv.text_in(SIDE, top + 40.0, 22.0, &notice, T17, RED);
+            self.cv.text_in(SIDE, top + 38.0, 22.0, &notice, TINY, RED);
         }
         self.cover_status();
     }
 
+    fn draw_phone_places(&mut self, top: f32) {
+        let palette = self.palette();
+        let places = [
+            ("Shelves", Action::Go(Screen::Shelves)),
+            ("All", Action::Go(Screen::All)),
+            ("Notes", Action::Go(Screen::Notes)),
+            ("Settings", Action::OpenSettings),
+        ];
+        let gap = if self.cv.width < 360.0 { 14.0 } else { 20.0 };
+        let mut x = SIDE;
+        for (i, (words, action)) in places.into_iter().enumerate() {
+            let ink = if i == 0 { palette.ink } else { palette.quiet };
+            x += self.button((x, top, 44.0), words, BODY, ink, action) + gap;
+        }
+        self.nav_signs(self.cv.width - SIDE, top + 22.0);
+    }
+
     fn draw_phone_row(&mut self, row: &Row, area: Rect, tall: f32) {
         let palette = self.palette();
-        let t = large(&row.name, 48.0, -0.025);
-        let name = self.cv.setter.shorten(&row.name, t, area.w - 2.0 * SIDE);
-        let up = if is_kannada(&name) { -7.0 } else { 0.0 };
-        self.cv.text_in(SIDE - 2.0, area.y + up, 48.0, &name, t, palette.ink);
+        let name = self.cv.setter.shorten(&row.name, NAME, area.w - 2.0 * SIDE - 80.0);
+        let width = self.cv.text_in(SIDE, area.y, 28.0, &name, NAME, palette.ink);
+        let baseline = area.y + self.cv.setter.baseline(NAME, 28.0);
+        let count = count_words(row.books.len());
+        self.cv.text(SIDE + width + 12.0, baseline, &count, SMALL, palette.quiet);
         if row.kind == ShelfKind::New {
-            let name = Rect::new(0.0, area.y, area.w, 60.0);
+            let name = Rect::new(0.0, area.y - 8.0, area.w, 44.0);
             self.zone(name, Action::Go(Screen::Arrivals));
         }
-        let line = area.y + 66.0 + tall;
-        self.cv.rule(0.0, line, area.w, palette.ink);
+        let line = area.y + HEAD + tall;
+        self.cv.rule(0.0, line, area.w, palette.line);
+        let books = Rect::new(0.0, area.y + HEAD, area.w, area.h - HEAD);
+        if self.shows_spines(row) {
+            return self.draw_spines(row, books, line, SIDE, SPINES);
+        }
+        let gap = if row.kind == ShelfKind::Now { 24.0 } else { 20.0 };
         let widths: Vec<f32> =
             row.books.iter().map(|&i| (self.lib.books[i].cover_ratio() * tall).round()).collect();
-        let total = 2.0 * SIDE - 22.0 + widths.iter().map(|w| w + 22.0).sum::<f32>();
-        let books = Rect::new(0.0, area.y + 66.0, area.w, area.h - 66.0);
+        let total = 2.0 * SIDE - gap + widths.iter().map(|w| w + gap).sum::<f32>();
         let at = self.scrolled(ScrollId::Row(row.kind.clone()), books, true, total - area.w);
         let mut x = SIDE - at;
         for (&index, &width) in row.books.iter().zip(&widths) {
@@ -115,42 +132,46 @@ impl App {
             if self.cv.shows(&Rect::new(x, books.y, width, books.h)) {
                 self.draw_phone_standing(index, r, None);
             }
-            x += width + 22.0;
+            x += width + gap;
         }
-        if let (ShelfKind::Named(id), true) = (&row.kind, row.books.is_empty()) {
-            let place = (SIDE, line + 6.0, 44.0);
-            let words = "Remove this shelf";
-            self.button(place, words, T18, palette.quiet, Action::RemoveShelf(id.clone()));
+        if let ShelfKind::Named(id) = &row.kind {
+            if self.lib.is_unused(id) {
+                let place = (SIDE, line + 6.0, 44.0);
+                let words = "Remove this shelf";
+                self.button(place, words, SMALL, palette.quiet, Action::RemoveShelf(id.clone()));
+            }
         }
     }
 
-    /// A book on a shelf, with its title below the line.
     /// A book on a shelf, with its title below the line. Returns where the words end.
     fn draw_phone_standing(&mut self, index: usize, r: Rect, action: Option<Action>) -> f32 {
         let palette = self.palette();
         let book = self.lib.books[index].clone();
         self.draw_cover(index, book.cover, r, r);
-        let leading = if is_kannada(&book.title) { 27.0 } else { 22.0 };
+        self.draw_part_read(index, r);
+        let leading = if is_kannada(&book.title) { 21.0 } else { 18.0 };
         let mut y = r.y + r.h + 12.0;
-        let lines = self.cv.setter.wrap(&book.title, T18, r.w);
-        for (i, line) in lines.iter().take(3).enumerate() {
-            let is_cut = i == 2 && lines.len() > 3;
+        let lines = self.cv.setter.wrap(book.short_title(), TINY, r.w);
+        for (i, line) in lines.iter().take(2).enumerate() {
+            let is_cut = i == 1 && lines.len() > 2;
             let line = if is_cut { format!("{line}…") } else { line.clone() };
-            let line = self.cv.setter.shorten(&line, T18, r.w);
-            self.cv.text_in(r.x, y, leading, &line, T18, palette.ink);
+            let line = self.cv.setter.shorten(&line, TINY, r.w);
+            self.cv.text_in(r.x, y, leading, &line, TINY, palette.ink);
             y += leading;
         }
         let place = if book.is_being_read() { self.place_of(index) } else { None };
         let words = match place {
-            Some((page, pages)) => format!("Page {page} of {pages}"),
-            None => book.author.clone(),
+            Some((page, pages)) => place_words(page, pages, &book.title),
+            // On the shelves the title is enough.
+            None if action.is_some() => book.author.clone(),
+            None => String::new(),
         };
-        let words = self.cv.setter.shorten(&words, T16, r.w);
-        self.cv.text_in(r.x, y, 22.0, &words, T16, palette.quiet);
-        let area = self.cv.clip().meet(&Rect::new(r.x, r.y, r.w, r.h + 100.0));
+        let words = self.cv.setter.shorten(&words, TINY, r.w);
+        self.cv.text_in(r.x, y, 20.0, &words, TINY, palette.quiet);
+        let area = self.cv.clip().meet(&Rect::new(r.x, r.y, r.w, y + 20.0 - r.y));
         let action = action.unwrap_or(Action::OpenBook(book.id));
         self.zones.push(Zone { area, action, cover: Some(r) });
-        y + 22.0
+        y + 20.0
     }
 
     pub(crate) fn draw_phone_book(&mut self, id: &str) {
@@ -165,7 +186,7 @@ impl App {
         let tall = (foot - top - 346.0).clamp(120.0, 440.0).min((w - 2.0 * SIDE - 96.0) / ratio);
         let line = top + tall;
         let settled = Rect::new(SIDE, top, (tall * ratio).round(), tall);
-        self.cv.rule(0.0, line, w, palette.ink);
+        self.cv.rule(0.0, line, w, palette.line);
 
         let (mut opacity, mut r) = (1.0, settled);
         if let Some((started, from)) = self.growth {
@@ -192,6 +213,9 @@ impl App {
         let room = w - x - 8.0;
         let mut y = line - 10.0;
         let mut beside = vec![("Change details", Action::Go(Screen::Edit(id.to_string())))];
+        if book.is_being_read() {
+            beside.push(("Mark as finished", Action::MarkFinished(id.to_string())));
+        }
         if book.own_cover.is_some() || book.chosen_cover.is_some() {
             let (words, name) = match (matches!(book.cover, Cover::Plain(_)), book.own_cover) {
                 (false, _) => ("Use a plain cover", "plain"),
@@ -201,16 +225,19 @@ impl App {
             beside.push((words, Action::SetCover(id.to_string(), name.to_string())));
         }
         for (words, action) in beside.into_iter().rev() {
-            let lines = self.cv.setter.wrap(words, T17, room);
+            let lines = self.cv.setter.wrap(words, SMALL, room);
             let height = lines.len() as f32 * 22.0;
             y -= height;
             for (i, text) in lines.iter().enumerate() {
-                self.cv.text_in(x, y + i as f32 * 22.0, 22.0, text, T17, quiet);
+                self.cv.text_in(x, y + i as f32 * 22.0, 22.0, text, SMALL, quiet);
             }
             self.zone(Rect::new(x - 8.0, y - 8.0, w - x + 8.0, height + 16.0), action);
             y -= 18.0;
         }
         self.draw_cover(index, book.cover, r, settled);
+        if self.growth.is_none() {
+            self.draw_part_read(index, settled);
+        }
 
         let read = |from_start| Action::Read { book_id: id.to_string(), from_start };
         let place = book.is_being_read().then(|| self.place_of(index));
@@ -219,23 +246,22 @@ impl App {
         let links = if place.is_some() { foot - 88.0 } else { foot - 44.0 };
         if let Some(place) = place {
             let words = place.map_or("Continue".into(), |(page, _)| format!("Continue on page {page}"));
-            self.link((SIDE, links, 44.0), &words, T22, ink, read(false));
-            self.link((SIDE, links + 44.0, 44.0), "Open at the beginning", T22, ink, read(true));
+            self.link((SIDE, links, 44.0), &words, LARGE, ink, read(false));
+            self.link((SIDE, links + 44.0, 44.0), "Open at the beginning", LARGE, ink, read(true));
         } else {
-            let is_read = book.progress.is_some() && !book.is_being_read();
-            let words = if is_read { "Read again" } else { "Begin reading" };
-            self.link((SIDE, links, 44.0), words, T22, ink, read(true));
+            let words = if book.is_finished() { "Read again" } else { "Begin reading" };
+            self.link((SIDE, links, 44.0), words, LARGE, ink, read(true));
         }
 
         let room = w - 2.0 * SIDE;
         let kannada = is_kannada(&book.title);
-        let leading = if kannada { 1.36 } else { 1.04 };
-        let mut size: f32 = if book.title.chars().count() > 18 { 38.0 } else { 46.0 };
+        let leading = if kannada { 1.4 } else { 1.16 };
+        let mut size: f32 = 30.0;
         let (t, title) = loop {
-            let t = large(&book.title, size, -0.025);
+            let t = Type::size(size);
             let lines = self.cv.setter.wrap_evenly(&book.title, t, room);
             let widest = lines.iter().map(|l| self.text_width(l, t)).fold(0.0, f32::max);
-            if widest <= room && lines.len() <= 3 || size < 22.0 {
+            if widest <= room && lines.len() <= 3 || size < 18.0 {
                 break (t, lines);
             }
             size *= 0.93;
@@ -246,19 +272,19 @@ impl App {
             y += size * leading;
         }
         y += 6.0;
-        let author = self.cv.setter.shorten(&book.author, Type::size(20.0), room);
-        self.cv.text_in(SIDE, y, 28.0, &author, Type::size(20.0), ink);
+        let author = self.cv.setter.shorten(&book.author, BODY, room);
+        self.cv.text_in(SIDE, y, 28.0, &author, BODY, quiet);
         y += 40.0;
         let words = self.notice.clone().or_else(|| book.card.opening.clone());
         if let Some(words) = words {
-            let ink = if self.notice.is_some() { RED } else { quiet };
+            let (t, ink) = if self.notice.is_some() { (BODY, RED) } else { (Type::page(19.0), ink) };
             let height = if is_kannada(&words) { 31.0 } else { 25.0 };
             let fit = ((links - 8.0 - y) / height).floor().clamp(0.0, 4.0) as usize;
-            let lines = self.cv.setter.wrap(&words, T18, room);
+            let lines = self.cv.setter.wrap(&words, t, room);
             for (i, text) in lines.iter().take(fit).enumerate() {
                 let is_cut = i + 1 == fit && lines.len() > fit;
                 let text = if is_cut { format!("{text}…") } else { text.clone() };
-                self.cv.text_in(SIDE, y, height, &text, T18, ink);
+                self.cv.text_in(SIDE, y, height, &text, t, ink);
                 y += height;
             }
         }
@@ -285,23 +311,23 @@ impl App {
             let cover = Rect::new(SIDE, r.y + 7.0, width, 66.0);
             self.draw_cover(index, book.cover, cover, cover);
             let x = SIDE + 60.0_f32.max(width + 16.0);
-            let (t, room) = (Type::size(20.0), w - x - SIDE);
+            let (t, room) = (Type::size(16.0), w - x - SIDE);
             let title = self.cv.setter.shorten(&book.title, t, room);
-            let author = self.cv.setter.shorten(&book.author, T17, room);
+            let author = self.cv.setter.shorten(&book.author, SMALL, room);
             let top = if author.is_empty() { r.y + 28.0 } else { r.y + 16.0 };
             self.cv.text_in(x, top, 24.0, &title, t, palette.ink);
-            self.cv.text_in(x, top + 25.0, 23.0, &author, T17, palette.quiet);
+            self.cv.text_in(x, top + 25.0, 23.0, &author, SMALL, palette.quiet);
             let zone = self.cv.clip().meet(&r);
             let action = Action::OpenBook(book.id);
             self.zones.push(Zone { area: zone, action, cover: Some(cover) });
         }
         if found.is_empty() {
             let words = "No book or author by that name.";
-            self.cv.text_in(SIDE, area.y + 8.0, 28.0, words, T19, palette.quiet);
+            self.cv.text_in(SIDE, area.y + 8.0, 28.0, words, BODY, palette.quiet);
         }
         self.cv.pop_clip();
         let search = Rect::new(SIDE, self.down(106.0), w - 2.0 * SIDE, 52.0);
-        self.draw_field(FieldId::Find, search, Type::size(26.0), "Find a book or author");
+        self.draw_field(FieldId::Find, search, Type::size(20.0), "Find a book or author");
         let home = Some(("Shelves", palette.ink, Action::Go(Screen::Shelves)));
         self.top_row(home, &[], self.down(50.0));
     }
@@ -311,37 +337,27 @@ impl App {
         let (w, h) = (self.cv.width, self.cv.height);
         let line = self.down(583.0).min(h - self.phone.insets.bottom - 140.0);
         let is_running = self.import.running > 0;
-        let words: &[&str] = if is_running {
-            &["Reading", "your", "books"]
+        let words = if is_running {
+            "Reading your books"
         } else if self.lib.books.is_empty() {
-            &["Add", "your first", "book"]
+            "Add your first book"
         } else {
-            &["Add", "more", "books"]
+            "Add more books"
         };
-        let widest = |app: &App, size: f32| {
-            let t = Type::size(size).tracked(-0.04);
-            words.iter().map(|line| app.text_width(line, t)).fold(1.0, f32::max)
-        };
-        let size = 100.0_f32.min(100.0 * (w - 44.0) / widest(self, 100.0)).min(line * 0.2).max(8.0);
-        let t = Type::size(size).tracked(-0.04);
-        let mut y = line + 3.0 - 3.0 * size * 0.92;
-        for text in words {
-            self.cv.text_in(SIDE - 4.0, y, size * 0.92, text, t, palette.ink);
-            y += size * 0.92;
-        }
-        self.cv.rule(0.0, line, w, palette.ink);
+        self.cv.text_in(SIDE, line - 58.0, 44.0, words, Type::size(28.0), palette.ink);
+        self.cv.rule(0.0, line, w, palette.line);
         let place = (SIDE, line + 19.0, 44.0);
         if is_running {
             let read = self.import.new.len() + self.import.known.len();
             if read > 0 {
                 let words = format!("{} so far.", capital(&in_words(read)));
-                self.cv.text_in(SIDE, place.1, 44.0, &words, T22, palette.quiet);
+                self.cv.text_in(SIDE, place.1, 44.0, &words, LARGE, palette.quiet);
             }
         } else {
             let pick = Action::Request(Request::PickFiles);
-            self.link(place, "Choose files", Type::size(26.0), palette.ink, pick);
+            self.link(place, "Choose files", LARGE, palette.ink, pick);
             let words = "Kruthi opens EPUB files.";
-            self.cv.text_in(SIDE, line + 71.0, 26.0, words, T19, palette.quiet);
+            self.cv.text_in(SIDE, line + 71.0, 26.0, words, BODY, palette.quiet);
         }
         let has_books = !self.lib.books.is_empty();
         let words = if has_books { "Shelves" } else { "Kruthi" };
@@ -390,12 +406,12 @@ impl App {
             None => "New".to_string(),
         };
         let shown = if name.is_empty() { "Name it" } else { &name };
-        let natural = self.text_width(shown, large(shown, 76.0, -0.035)).max(1.0);
-        let t = large(shown, (76.0 * (room - 6.0) / natural).clamp(24.0, 76.0), -0.035);
+        let natural = self.text_width(shown, Type::size(32.0)).max(1.0);
+        let t = Type::size((32.0 * (room - 6.0) / natural).clamp(18.0, 32.0));
         let top = self.down(112.0);
 
         let line = self.down(440.0);
-        self.cv.rule(0.0, line, w, palette.ink);
+        self.cv.rule(0.0, line, w, palette.line);
         let strip = Rect::new(0.0, line - 226.0, w, 350.0);
         let total = 2.0 * SIDE - 20.0 + books.len() as f32 * 170.0;
         let at = self.scrolled(ScrollId::Arrivals, strip, true, total - w);
@@ -410,15 +426,15 @@ impl App {
                 let read = Action::Read { book_id: id.clone(), from_start: false };
                 let below = self.draw_phone_standing(index, r, Some(read));
                 let edit = Action::Go(Screen::Edit(id));
-                self.button((x, below, 40.0), "Edit", T17, palette.quiet, edit);
+                self.button((x, below, 40.0), "Edit", SMALL, palette.quiet, edit);
             }
             x += 170.0;
         }
         if is_naming {
-            let area = Rect::new(SIDE - 3.0, top, room + 6.0, 84.0);
+            let area = Rect::new(SIDE, top, room, 48.0);
             self.draw_field(FieldId::ShelfName, area, t, "Name it");
         } else {
-            self.cv.text_in(SIDE - 3.0, top, 84.0, &name, t, palette.ink);
+            self.cv.text_in(SIDE, top, 48.0, &name, t, palette.ink);
         }
 
         // Below the books: where they can go, though they can be read without, and what was left out.
@@ -432,8 +448,8 @@ impl App {
         }
         y += 18.0;
         for sentence in report.iter().filter(|_| !is_naming) {
-            for text in self.cv.setter.wrap(sentence, T17, room - 14.0) {
-                self.cv.text_in(SIDE, y, 23.0, &text, T17, palette.quiet);
+            for text in self.cv.setter.wrap(sentence, SMALL, room - 14.0) {
+                self.cv.text_in(SIDE, y, 23.0, &text, SMALL, palette.quiet);
                 y += 23.0;
             }
             y += 6.0;
@@ -459,7 +475,7 @@ impl App {
                 2 => "Both are".into(),
                 _ => format!("All {} are", in_words(count)),
             };
-            let t = Type::size(24.0);
+            let t = LARGE;
             let mut y = top;
             for text in self.cv.setter.wrap(&format!("{who} on {name}."), t, self.cv.width - 52.0) {
                 self.cv.text_in(SIDE, y, 32.0, &text, t, palette.ink);
@@ -479,7 +495,7 @@ impl App {
             shelves.map(|s| (s.name.clone(), palette.ink, false, Action::PutOn(s.id.clone()))),
         );
         words.push(("A new shelf".into(), palette.ink, false, Action::NameShelf));
-        self.flow(top, T19, 24.0, 44.0, &words)
+        self.flow(top, BODY, 24.0, 44.0, &words)
     }
 
     pub(crate) fn draw_phone_edit(&mut self, id: &str) {
@@ -504,17 +520,17 @@ impl App {
         let room = w - 2.0 * SIDE;
 
         let line = y(self, 350.0);
-        self.cv.rule(0.0, line, w, palette.ink);
+        self.cv.rule(0.0, line, w, palette.line);
         let tall = (160.0 / book.cover_ratio()).min(240.0);
         let hero = Rect::new(SIDE, line - tall, tall * book.cover_ratio(), tall);
         self.draw_cover(index, book.cover, hero, hero);
 
         let title = self.field_text(FieldId::Title).to_string();
-        let natural = self.text_width(&title, large(&title, 42.0, -0.02)).max(1.0);
-        let t = large(&title, (42.0 * (room - 4.0) / natural).clamp(20.0, 42.0), -0.02);
+        let natural = self.text_width(&title, Type::size(28.0)).max(1.0);
+        let t = Type::size((28.0 * (room - 4.0) / natural).clamp(17.0, 28.0));
         self.draw_field(FieldId::Title, Rect::new(SIDE, y(self, 366.0), room, 54.0), t, "Title");
         let author = Rect::new(SIDE, y(self, 422.0), room, 44.0);
-        self.draw_field(FieldId::Author, author, Type::size(23.0), "Author");
+        self.draw_field(FieldId::Author, author, Type::size(17.0), "Author");
 
         let top = y(self, 492.0);
         let mut covers = Vec::new();
@@ -536,14 +552,14 @@ impl App {
             x += r.w + 14.0;
         }
         let pick = Action::Request(Request::PickPicture(id.to_string()));
-        self.link((SIDE, y(self, 604.0), 44.0), "Choose a picture", T19, palette.ink, pick);
+        self.link((SIDE, y(self, 604.0), 44.0), "Choose a picture", BODY, palette.ink, pick);
 
         let top = y(self, 668.0);
-        let t = Type::size(26.0);
+        let t = Type::size(19.0);
         let height = if self.field == Some(FieldId::ShelfName) {
             self.draw_field(FieldId::ShelfName, Rect::new(SIDE, top, room - 70.0, 48.0), t, "Name it");
-            let right = w - SIDE - self.text_width("Keep", T19);
-            self.link((right, top, 48.0), "Keep", T19, palette.ink, Action::KeepShelf);
+            let right = w - SIDE - self.text_width("Keep", BODY);
+            self.link((right, top, 48.0), "Keep", BODY, palette.ink, Action::KeepShelf);
             48.0
         } else {
             let mut words = vec![("New".to_string(), None)];
@@ -569,7 +585,7 @@ impl App {
         let done = Action::Go(self.before_edit(id));
         self.top_row(remove, &[("Done", done)], self.down(50.0));
         if let Some(notice) = self.notice.clone() {
-            self.cv.text_in(SIDE, self.down(92.0), 20.0, &notice, T16, RED);
+            self.cv.text_in(SIDE, self.down(92.0), 20.0, &notice, TINY, RED);
         }
     }
 
@@ -578,11 +594,11 @@ impl App {
         let w = self.cv.width;
         let line = self.down(350.0);
         let empty = Rect::new(SIDE, line - 240.0, 160.0, 240.0);
-        self.cv.outline(empty, Ink::new(0xc3c7cc));
-        self.cv.rule(0.0, line, w, palette.ink);
+        self.cv.outline(empty, palette.line);
+        self.cv.rule(0.0, line, w, palette.line);
         let title = self.lib.get(id).map(|b| b.title.clone()).unwrap_or_default();
-        let t = large(&title, 42.0, -0.02);
-        let leading = if is_kannada(&title) { 58.0 } else { 46.0 };
+        let t = Type::size(28.0);
+        let leading = if is_kannada(&title) { 42.0 } else { 34.0 };
         let room = w - 2.0 * SIDE;
         let mut y = line + 20.0;
         for text in self.cv.setter.wrap(&title, t, room).iter().take(3) {
@@ -595,11 +611,11 @@ impl App {
             "Removed. Your place is kept, and comes back with the book if you add it again."
                 .into()
         });
-        for text in self.cv.setter.wrap(&words, T22, room) {
-            self.cv.text_in(SIDE, y, 30.0, &text, T22, palette.ink);
-            y += 30.0;
+        for text in self.cv.setter.wrap(&words, BODY, room) {
+            self.cv.text_in(SIDE, y, 25.0, &text, BODY, palette.ink);
+            y += 25.0;
         }
-        self.link((SIDE, y + 14.0, 44.0), "Undo", T22, palette.ink, Action::Restore(id.to_string()));
+        self.link((SIDE, y + 14.0, 44.0), "Undo", LARGE, palette.ink, Action::Restore(id.to_string()));
         self.top_row(None, &[("Done", Action::Go(Screen::Shelves))], self.down(50.0));
     }
 }

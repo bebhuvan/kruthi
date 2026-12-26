@@ -7,8 +7,10 @@ use crate::settings::Colour;
 
 /// Space at both sides of a page.
 const SIDE: f32 = 26.0;
-const T18: Type = Type::size(18.0);
-const T22: Type = Type::size(22.0);
+const SMALL: Type = Type::size(14.0);
+const BODY: Type = Type::size(16.0);
+/// What the person wrote.
+const WRITTEN: Type = Type::page(20.0);
 /// Height of the colours.
 const COLOURS: f32 = 64.0;
 /// From the top of the sheet for writing to the note, and the room for the note.
@@ -93,7 +95,7 @@ impl App {
     }
 
     pub(in crate::reader) fn draw_stars(&mut self, page: (u32, u32), sheet: &Sheet) {
-        let t = Type::size(26.0);
+        let t = Type::page(26.0);
         let red = self.palette().red;
         // The margin of this page, which may be on its way.
         let right = sheet.x[0] + sheet.width + (self.cv.width - sheet.width) * 0.5;
@@ -112,7 +114,7 @@ impl App {
         let Some(note) = mark.map(|m| m.note.as_str()).filter(|n| !n.is_empty()) else {
             return Vec::new();
         };
-        let mut lines = self.cv.setter.wrap(note, T22, self.cv.width - 2.0 * SIDE);
+        let mut lines = self.cv.setter.wrap(note, WRITTEN, self.cv.width - 2.0 * SIDE);
         if lines.len() > MOST {
             lines.truncate(MOST);
             lines[MOST - 1].push_str(" …");
@@ -170,7 +172,7 @@ impl App {
         let palette = self.palette();
         let area = Rect::new(0.0, top, self.cv.width, self.cv.height - top);
         self.cv.fill(area, palette.page);
-        self.cv.rule(0.0, top, area.w, palette.ink);
+        self.cv.rule(0.0, top, area.w, palette.line);
         self.zone(area, action);
     }
 
@@ -186,15 +188,15 @@ impl App {
         } else if self.reader.as_ref().is_some_and(|r| r.marks.removed.is_some()) {
             let top = self.cv.height - below - 60.0;
             self.sheet_over_page(top, Action::Nothing);
-            self.link((SIDE, top + 8.0, 44.0), "Undo", T22, palette.ink, Action::RestoreMark);
+            self.link((SIDE, top + 8.0, 44.0), "Undo", BODY, palette.ink, Action::RestoreMark);
         }
         if let Some(notice) = self.notice.clone() {
-            let lines = self.cv.setter.wrap(&notice, T18, self.cv.width - 2.0 * SIDE);
+            let lines = self.cv.setter.wrap(&notice, SMALL, self.cv.width - 2.0 * SIDE);
             let top = self.cv.height - below - 24.0 - lines.len() as f32 * 24.0;
             self.sheet_over_page(top, Action::Nothing);
             for (i, line) in lines.iter().enumerate() {
                 let y = top + 12.0 + i as f32 * 24.0;
-                self.cv.text_in(SIDE, y, 24.0, line, T18, palette.red);
+                self.cv.text_in(SIDE, y, 24.0, line, SMALL, palette.red);
             }
         }
     }
@@ -214,7 +216,7 @@ impl App {
             let leading = note_leading(first);
             for (i, line) in lines.iter().enumerate() {
                 let y = y + 18.0 + i as f32 * leading;
-                self.cv.text_in(SIDE, y, leading, line, T22, palette.red);
+                self.cv.text_in(SIDE, y, leading, line, WRITTEN, palette.red);
             }
             let height = 34.0 + lines.len() as f32 * leading;
             self.zone(Rect::new(0.0, y, w, height), Action::WriteOnPassage);
@@ -238,7 +240,7 @@ impl App {
         }
         let mut x = SIDE;
         for (text, action) in words {
-            x += self.button((x, y, 48.0), text, T22, palette.ink, action) + 32.0;
+            x += self.button((x, y, 48.0), text, BODY, palette.ink, action) + 32.0;
         }
     }
 
@@ -252,14 +254,14 @@ impl App {
         self.sheet_over_page(top, Action::Focus(FieldId::Note));
         let room = w - SIDE - 90.0;
         let leading = if is_kannada(&words) { 30.0 } else { 25.0 };
-        let mut lines = self.cv.setter.wrap(&words, T18, room);
+        let mut lines = self.cv.setter.wrap(&words, SMALL, room);
         if lines.len() > 2 {
             lines.truncate(2);
-            lines[1] = self.cv.setter.shorten(&format!("{} …", lines[1]), T18, room);
+            lines[1] = self.cv.setter.shorten(&format!("{} …", lines[1]), SMALL, room);
         }
         for (i, line) in lines.iter().enumerate() {
             let y = top + 18.0 + i as f32 * leading;
-            self.cv.text_in(SIDE, y, leading, line, T18, palette.quiet);
+            self.cv.text_in(SIDE, y, leading, line, SMALL, palette.quiet);
         }
         let field = self.composed_field(FieldId::Note);
         let leading = if is_kannada(&field.text) { 42.0 } else { 32.0 };
@@ -267,7 +269,7 @@ impl App {
         let lines = self.cv.setter.wrap_typed(&field.text, self.typed(), area.w);
         self.draw_typing(FieldId::Note, area, leading, false, lines, "Write here");
         // Touching anything but the note keeps it, so this has nothing more to do.
-        let t = Type::size(19.0);
+        let t = BODY;
         let right = w - SIDE - self.text_width("Done", t);
         self.button((right, top + 10.0, 44.0), "Done", t, palette.ink, Action::Nothing);
     }

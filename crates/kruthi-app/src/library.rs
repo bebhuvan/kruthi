@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use kruthi_core::{BookCard, BookRecord, KruthiEngine, KruthiError, ReadingProgress, Shelf};
 
+use crate::canvas::is_kannada;
 use crate::covers::{self, Cover};
 
 /// Where the app keeps its files.
@@ -45,6 +46,11 @@ impl Folders {
 
     pub fn settings(&self) -> PathBuf {
         self.root.join("settings.json")
+    }
+
+    /// See [`crate::looks`].
+    pub fn looks(&self) -> PathBuf {
+        self.root.join("looks.json")
     }
 
     pub fn books(&self) -> PathBuf {
@@ -150,6 +156,16 @@ impl Book {
         self.progress.as_ref().is_some_and(|p| p.percentage < 0.995)
     }
 
+    /// Read to the end, or marked as finished.
+    pub fn is_finished(&self) -> bool {
+        self.progress.is_some() && !self.is_being_read()
+    }
+
+    /// How much of it has been read, from 0 to 1.
+    pub fn part_read(&self) -> f32 {
+        self.progress.as_ref().map_or(0.0, |p| p.percentage as f32).clamp(0.0, 1.0)
+    }
+
     /// Width of the cover for a height of 1.
     pub fn cover_ratio(&self) -> f32 {
         match self.cover {
@@ -158,6 +174,11 @@ impl Book {
             Cover::Plain(_) => None,
         }
         .unwrap_or(covers::PLAIN_RATIO)
+    }
+
+    /// The title without what is only explained after it, for a shelf.
+    pub fn short_title(&self) -> &str {
+        short_title(&self.title)
     }
 
     /// For ordering by title, as in a library.
@@ -176,6 +197,8 @@ pub enum ShelfKind {
     /// Books that have not been put on a shelf.
     New,
     Named(String),
+    /// Books that were read to the end, from every shelf.
+    Finished,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,14 +255,14 @@ impl Library {
         });
         let is_on = |book: &Book, shelf: Option<&str>| {
             let known = book.card.shelf_id.as_deref();
-            !book.is_being_read() && known == shelf
+            book.progress.is_none() && known == shelf
         };
         let on = |shelf: Option<&str>| -> Vec<usize> {
             (0..self.books.len()).filter(|&i| is_on(&self.books[i], shelf)).collect()
         };
         let mut rows = Vec::new();
         if !now.is_empty() {
-            rows.push(Row { kind: ShelfKind::Now, name: "Now".into(), books: now });
+            rows.push(Row { kind: ShelfKind::Now, name: "Reading".into(), books: now });
         }
         let mut new = on(None);
         if !new.is_empty() {
@@ -253,7 +276,19 @@ impl Library {
                 books: on(Some(&shelf.id)),
             });
         }
+        let mut finished: Vec<usize> =
+            (0..self.books.len()).filter(|&i| self.books[i].is_finished()).collect();
+        if !finished.is_empty() {
+            // In the order in which they were read, so that the shelf grows to the right.
+            finished.sort_by_key(|&i| self.books[i].progress.as_ref().map_or(0, |p| p.updated_at));
+            rows.push(Row { kind: ShelfKind::Finished, name: "Finished".into(), books: finished });
+        }
         rows
+    }
+
+    /// Whether no book belongs to a shelf, not even one that is being read or finished.
+    pub fn is_unused(&self, shelf_id: &str) -> bool {
+        !self.books.iter().any(|b| b.card.shelf_id.as_deref() == Some(shelf_id))
     }
 
     /// The colours of the plain covers added last.
@@ -276,6 +311,31 @@ impl Library {
         let matches = |book: &Book| has_words(&format!("{} {}", book.title, book.author), &words);
         (0..self.books.len()).filter(|&i| matches(&self.books[i])).collect()
     }
+}
+
+fn short_title(title: &str) -> &str {
+    let ends = [": ", " : ", " / ", "; "].iter().filter_map(|mark| title.find(mark));
+    let Some(end) = ends.min().filter(|&end| end > 2) else { return title };
+    // Volumes of one work are told apart by what comes after.
+    let rest = title[end..].to_lowercase();
+    let is_volume = rest.contains(|c: char| c.is_numeric())
+        || rest.split(|c: char| !c.is_alphabetic()).any(|w| matches!(w, "vol" | "volume" | "part" | "book"));
+    if is_volume { title } else { title[..end].trim_end() }
+}
+
+/// A number in the numerals of a book's own script.
+pub fn numerals(n: u32, title: &str) -> String {
+    let own = |c: char| match c.to_digit(10) {
+        Some(digit) if is_kannada(title) => char::from_u32(0xCE6 + digit).unwrap_or(c),
+        _ => c,
+    };
+    n.to_string().chars().map(own).collect()
+}
+
+/// Where the reader is, in the script of the book.
+pub fn place_words(page: u32, pages: u32, title: &str) -> String {
+    let (page, pages) = (numerals(page, title), numerals(pages, title));
+    if is_kannada(title) { format!("ಪುಟ {page} / {pages}") } else { format!("Page {page} of {pages}") }
 }
 
 /// The words of a search, for [`has_words`].
@@ -330,4 +390,30 @@ pub fn epubs_in(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     paths.iter().for_each(|p| visit(p, 0, &mut out));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_are_short_on_a_shelf() {
+        for (title, short) in [
+            ("The French Revolution: A History", "The French Revolution"),
+            ("The Chartreuse of Parma / Translated from the French", "The Chartreuse of Parma"),
+            ("A Doll's House : a play", "A Doll's House"),
+            ("Moby-Dick; or, The Whale", "Moby-Dick"),
+            ("Middlemarch: Volume Two", "Middlemarch: Volume Two"),
+            ("Poems: 1890", "Poems: 1890"),
+            ("ವಚನಗಳು", "ವಚನಗಳು"),
+        ] {
+            assert_eq!(short_title(title), short);
+        }
+    }
+
+    #[test]
+    fn kannada_books_are_counted_in_kannada() {
+        assert_eq!(place_words(40, 212, "ವಚನಗಳು"), "ಪುಟ ೪೦ / ೨೧೨");
+        assert_eq!(place_words(40, 212, "The Garden Party"), "Page 40 of 212");
+    }
 }

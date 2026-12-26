@@ -104,9 +104,12 @@ kruthi-android ─▶ kruthi-app ──┐
 6. **The Desktop Reader (`kruthi-app`):**
    - `App` takes input and draws into a picture. It knows nothing of the window (`window.rs`), so tests use the whole app without one.
    - Every screen is drawn afresh from type, covers, flat colour and thin lines. Frames are drawn only when something changes.
-   - Adding books, counting pages and reading pictures happen on two other threads (`worker.rs`), which have engines of their own and never write to the library.
-   - The library is a folder: `library.sqlite`, `books/`, `covers/` and `settings.json`.
-   - Comes with its own fonts, under the SIL Open Font License: EB Garamond, Source Serif 4, Hanken Grotesk and Tiro Kannada.
+   - The app's own words are set in Hanken Grotesk and stay small, so that the covers stand out. The words of books, and notes, are in the reader's typeface or EB Garamond.
+   - Three things are Kruthi's own. The line under a book, and at the foot of its pages, is thicker as far as the book has been read, in the main colour of its cover. Finished books stand with their spines out, as thick as they are long. Books in Kannada are counted in Kannada numerals.
+   - Adding books, counting pages, reading pictures, and finding a cover's main colour and a book's length happen on two other threads (`worker.rs`), which have engines of their own and never write to the library.
+   - The library is a folder: `library.sqlite`, `books/`, `covers/`, `settings.json` and `looks.json`. The last holds the colours and lengths that were found (`looks.rs`), and is made again if it is lost.
+   - The controls for type and page are drawn by `reader/controls.rs` wherever they appear: in the panel of a phone, in the one of a computer, and in the settings.
+   - Comes with its own fonts, under the SIL Open Font License: EB Garamond, Source Serif 4, Literata, Hanken Grotesk, Atkinson Hyperlegible Next, OpenDyslexic, Tiro Kannada, Benne and Anek Kannada. Literata is there because it was made for reading on screens, Atkinson for weak eyesight, and OpenDyslexic because some people with dyslexia ask for it. They are the files of the projects' own repositories: Literata 3.103, Atkinson Hyperlegible Next 2.001, and OpenDyslexic from its tag v0.91.12, as the files after it were never released. OpenDyslexic is set with ragged lines until even ones are chosen, as it is so wide that even lines have large gaps. A long list of typefaces, or any font from a file, was left out to keep the choice easy.
 7. **The Android Reader (`kruthi-android`, `android/`):**
    - In windows narrower than 600 the app draws its phone screens, in the `phone.rs` files of `kruthi-app`. They share the library, the reader and the look of the desktop.
    - The app lives on one thread of its own, which draws into the screen's surface. Nothing is drawn while nothing changes.

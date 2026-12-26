@@ -6,33 +6,126 @@ use serde::{Deserialize, Serialize};
 
 use crate::canvas::{Face, Ink, Kannada};
 
+/// Sizes of type, from one that fills a page to one that can be read without glasses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Size {
+    Smallest,
+    Smaller,
     Small,
     #[default]
     Medium,
     Large,
+    Larger,
+    Largest,
+    Huge,
 }
 
 impl Size {
-    pub const ALL: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Size::Small => "Small",
-            Size::Medium => "Medium",
-            Size::Large => "Large",
-        }
-    }
+    pub const ALL: [Size; 8] = [
+        Size::Smallest,
+        Size::Smaller,
+        Size::Small,
+        Size::Medium,
+        Size::Large,
+        Size::Larger,
+        Size::Largest,
+        Size::Huge,
+    ];
 
     /// Type size in Garamond, and the distance from one line to the next.
-    pub fn measures(self) -> (f32, f32) {
+    fn measures(self) -> (f32, f32) {
         match self {
+            Size::Smallest => (16.0, 23.0),
+            Size::Smaller => (18.0, 26.0),
             Size::Small => (20.0, 29.0),
             Size::Medium => (22.0, 32.0),
             Size::Large => (25.0, 36.0),
+            Size::Larger => (28.0, 40.0),
+            Size::Largest => (33.0, 47.0),
+            Size::Huge => (39.0, 55.0),
         }
     }
+
+    /// The same on a phone, which is held closer.
+    fn phone_measures(self) -> (f32, f32) {
+        match self {
+            Size::Smallest => (15.0, 22.0),
+            Size::Smaller => (17.0, 24.0),
+            Size::Small => (19.0, 27.0),
+            Size::Medium => (21.0, 30.0),
+            Size::Large => (24.0, 34.0),
+            Size::Larger => (27.0, 38.0),
+            Size::Largest => (31.0, 43.0),
+            Size::Huge => (36.0, 50.0),
+        }
+    }
+}
+
+/// How far apart lines stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Lines {
+    Close,
+    #[default]
+    Usual,
+    Open,
+}
+
+impl Lines {
+    pub const ALL: [Lines; 3] = [Lines::Close, Lines::Usual, Lines::Open];
+
+    fn scale(self) -> f32 {
+        match self {
+            Lines::Close => 0.88,
+            Lines::Usual => 1.0,
+            Lines::Open => 1.18,
+        }
+    }
+}
+
+/// Room at the sides of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Margins {
+    Narrow,
+    #[default]
+    Usual,
+    Wide,
+}
+
+impl Margins {
+    pub const ALL: [Margins; 3] = [Margins::Narrow, Margins::Usual, Margins::Wide];
+
+    /// The longest line, in sizes of its type.
+    pub fn longest_line(self) -> f32 {
+        match self {
+            Margins::Narrow => 31.0,
+            // About 72 letters, and no more than are easy to follow.
+            Margins::Usual => 25.5,
+            Margins::Wide => 20.5,
+        }
+    }
+
+    /// Room at both sides on a phone.
+    pub fn on_phone(self) -> f32 {
+        match self {
+            Margins::Narrow => 16.0,
+            Margins::Usual => 26.0,
+            Margins::Wide => 42.0,
+        }
+    }
+}
+
+/// Where lines end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Align {
+    /// All at the same place, as in most printed books.
+    #[default]
+    Even,
+    /// Where their words do, which leaves the space between words alone.
+    Ragged,
+}
+
+impl Align {
+    pub const ALL: [Align; 2] = [Align::Even, Align::Ragged];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -41,6 +134,8 @@ pub enum Paper {
     #[default]
     #[serde(alias = "Snow")]
     White,
+    /// A little darker than White, and easier on the eyes in a dim room.
+    Soft,
     /// The soft grey that White was before.
     Mist,
     Sky,
@@ -126,6 +221,25 @@ impl Covers {
     }
 }
 
+/// How books that were read to the end stand on their shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Finished {
+    #[default]
+    Spines,
+    Covers,
+}
+
+impl Finished {
+    pub const ALL: [Finished; 2] = [Finished::Spines, Finished::Covers];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Finished::Spines => "Show their spines",
+            Finished::Covers => "Show their covers",
+        }
+    }
+}
+
 /// An hour of the day in words.
 pub fn clock(hour: u8) -> String {
     let half = if hour % 24 < 12 { "am" } else { "pm" };
@@ -180,6 +294,8 @@ pub struct Palette {
     pub page: Ink,
     pub ink: Ink,
     pub quiet: Ink,
+    /// Shelves, and lines between things.
+    pub line: Ink,
     /// Links and the notes they lead to.
     pub blue: Ink,
     /// The person's own notes, and what cannot be undone.
@@ -187,12 +303,13 @@ pub struct Palette {
 }
 
 impl Paper {
-    pub const ALL: [Paper; 6] =
-        [Paper::White, Paper::Mist, Paper::Sky, Paper::Lilac, Paper::Leaf, Paper::Night];
+    pub const ALL: [Paper; 7] =
+        [Paper::White, Paper::Soft, Paper::Mist, Paper::Sky, Paper::Lilac, Paper::Leaf, Paper::Night];
 
     pub fn name(self) -> &'static str {
         match self {
             Paper::White => "White",
+            Paper::Soft => "Soft",
             Paper::Mist => "Mist",
             Paper::Sky => "Sky",
             Paper::Lilac => "Lilac",
@@ -202,18 +319,20 @@ impl Paper {
     }
 
     pub const fn palette(self) -> Palette {
-        let (page, ink, quiet, blue, red) = match self {
-            Paper::White => (0xffffff, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
-            Paper::Mist => (0xeff0f1, 0x14161a, 0x5a5f67, 0x1f3f9c, 0xa3182c),
-            Paper::Sky => (0xdde7ef, 0x10202c, 0x49596a, 0x1b3a94, 0x96152a),
-            Paper::Lilac => (0xd9d5e3, 0x1d1830, 0x565069, 0x1f3f9c, 0xa3182c),
-            Paper::Leaf => (0xd8e4db, 0x13211a, 0x46584d, 0x1c3c8e, 0x96152a),
-            Paper::Night => (0x14161b, 0xc9ccd2, 0x8b9099, 0x93aef0, 0xee8c94),
+        let (page, ink, quiet, line, blue, red) = match self {
+            Paper::White => (0xffffff, 0x17181a, 0x63666b, 0xdfe1e3, 0x1f3f9c, 0xa3182c),
+            Paper::Soft => (0xf7f7f5, 0x1a1b1c, 0x606367, 0xdcdddc, 0x1f3f9c, 0xa3182c),
+            Paper::Mist => (0xebedef, 0x17191c, 0x565a60, 0xd2d5d8, 0x1f3f9c, 0xa3182c),
+            Paper::Sky => (0xe1eaf1, 0x12202b, 0x4b5a67, 0xc7d3dd, 0x1b3a94, 0x96152a),
+            Paper::Lilac => (0xe7e4ef, 0x1e1a2c, 0x585268, 0xd0cbdc, 0x1f3f9c, 0xa3182c),
+            Paper::Leaf => (0xe1eae2, 0x152119, 0x4a5b4f, 0xc7d4c9, 0x1c3c8e, 0x96152a),
+            Paper::Night => (0x17191c, 0xc9ccd0, 0x91969c, 0x303338, 0x93aef0, 0xee8c94),
         };
         Palette {
             page: Ink::new(page),
             ink: Ink::new(ink),
             quiet: Ink::new(quiet),
+            line: Ink::new(line),
             blue: Ink::new(blue),
             red: Ink::new(red),
         }
@@ -226,6 +345,9 @@ pub enum Choice {
     Face(Face),
     Kannada(Kannada),
     Size(Size),
+    Lines(Lines),
+    Margins(Margins),
+    Align(Align),
     Paper(Paper),
     Night(Night),
     NightFrom(u8),
@@ -233,6 +355,7 @@ pub enum Choice {
     Pages(Pages),
     Start(Start),
     Covers(Covers),
+    Finished(Finished),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,6 +364,10 @@ pub struct Settings {
     pub face: Face,
     pub kannada: Kannada,
     pub size: Size,
+    pub lines: Lines,
+    pub margins: Margins,
+    /// Only once it was chosen, as what suits a page depends on its typeface.
+    pub align: Option<Align>,
     pub paper: Paper,
     pub night: Night,
     /// The hours when the evening begins and the night ends, from 0 to 23.
@@ -249,6 +376,7 @@ pub struct Settings {
     pub pages: Pages,
     pub start: Start,
     pub covers: Covers,
+    pub finished: Finished,
     /// Marks and notes are left out of the pages.
     pub hides_notes: bool,
     /// The colour a passage was marked in last.
@@ -261,6 +389,9 @@ impl Default for Settings {
             face: Face::default(),
             kannada: Kannada::default(),
             size: Size::default(),
+            lines: Lines::default(),
+            margins: Margins::default(),
+            align: None,
             paper: Paper::default(),
             night: Night::default(),
             night_from: 20,
@@ -268,6 +399,7 @@ impl Default for Settings {
             pages: Pages::default(),
             start: Start::default(),
             covers: Covers::default(),
+            finished: Finished::default(),
             hides_notes: false,
             colour: Colour::default(),
         }
@@ -280,6 +412,9 @@ impl Settings {
             Choice::Face(face) => self.face = face,
             Choice::Kannada(kannada) => self.kannada = kannada,
             Choice::Size(size) => self.size = size,
+            Choice::Lines(lines) => self.lines = lines,
+            Choice::Margins(margins) => self.margins = margins,
+            Choice::Align(align) => self.align = Some(align),
             Choice::Paper(paper) => self.paper = paper,
             Choice::Night(night) => self.night = night,
             Choice::NightFrom(hour) => self.night_from = hour,
@@ -287,7 +422,15 @@ impl Settings {
             Choice::Pages(pages) => self.pages = pages,
             Choice::Start(start) => self.start = start,
             Choice::Covers(covers) => self.covers = covers,
+            Choice::Finished(finished) => self.finished = finished,
         }
+    }
+
+    /// Type size in Garamond, and the distance from one line to the next.
+    pub fn measures(&self, is_phone: bool) -> (f32, f32) {
+        let (size, leading) =
+            if is_phone { self.size.phone_measures() } else { self.size.measures() };
+        (size, (leading * self.lines.scale()).round())
     }
 
     /// Whether pages turn dark by themselves at `hour`.
@@ -299,6 +442,13 @@ impl Settings {
             hour >= from || hour < until
         };
         self.night == Night::Evenings && is_between
+    }
+
+    /// Whether the lines of a page end evenly. OpenDyslexic is so wide that even lines have large
+    /// gaps between their words, which makes them harder to read for those who need it.
+    pub fn align(&self) -> Align {
+        let of_face = if self.face == Face::Dyslexic { Align::Ragged } else { Align::Even };
+        self.align.unwrap_or(of_face)
     }
 
     /// The saved settings, or the usual ones if there are none that can be read.

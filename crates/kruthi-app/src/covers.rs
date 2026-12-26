@@ -37,14 +37,14 @@ const fn plain(name: &'static str, ground: u32, letters: u32) -> Plain {
 }
 
 pub const PLAIN: [Plain; 8] = [
-    plain("blue", 0x1d3d8f, 0xdbe5fc),
-    plain("green", 0x1f4f3d, 0xd5ebd6),
-    plain("yellow", 0xf2b61f, 0x2c1e02),
-    plain("red", 0xb8241d, 0xfbe2d8),
-    plain("sky", 0xa9cbe0, 0x0e2c3b),
-    plain("plum", 0x4a1d33, 0xf3d3dc),
-    plain("orange", 0xe2702a, 0x2f1002),
-    plain("lime", 0xbfc866, 0x24290a),
+    plain("blue", 0x34495c, 0xe6edf3),
+    plain("green", 0x4c5e50, 0xe8efe8),
+    plain("yellow", 0xdcb84f, 0x2a2005),
+    plain("red", 0x7c3b36, 0xf6e9e6),
+    plain("sky", 0xc9d6df, 0x1d2f3c),
+    plain("plum", 0x4a2e3f, 0xf0dfe6),
+    plain("orange", 0xa5552e, 0xfff1e9),
+    plain("lime", 0xd5dacb, 0x2b331f),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,17 +253,17 @@ pub fn draw_plain(cv: &mut Canvas, plain: &Plain, title: &str, author: &str, r: 
     cv.push_clip(r);
     let words: Vec<&str> = title.split_whitespace().collect();
     let kannada = is_kannada(title);
-    let room = r.w * 0.86;
+    let room = r.w * 0.82;
     // As large as the longest word allows.
     let widest = |cv: &Canvas, size: f32| {
-        let t = Type::size(size).tracked(-0.03);
+        let t = Type::size(size).tracked(-0.01);
         words.iter().map(|w| cv.setter.width(w, t)).fold(1.0, f32::max)
     };
-    let usual = r.w * if kannada { 0.15 } else { 0.2 };
+    let usual = r.w * if kannada { 0.13 } else { 0.115 };
     let mut size = usual.min(usual * room / widest(cv, usual)).max(1.0);
-    let leading = if kannada { 1.42 } else { 1.0 };
+    let leading = if kannada { 1.42 } else { 1.14 };
     let lines = loop {
-        let t = Type::size(size).tracked(-0.03);
+        let t = Type::size(size).tracked(-0.01);
         let lines = if words.len() < 4 {
             words.iter().map(|w| (*w).to_string()).collect()
         } else {
@@ -274,20 +274,20 @@ pub fn draw_plain(cv: &mut Canvas, plain: &Plain, title: &str, author: &str, r: 
         }
         size *= 0.92;
     };
-    let t = Type::size(size).tracked(-0.03);
+    let t = Type::size(size).tracked(-0.01);
     for (i, line) in lines.iter().enumerate() {
-        let top = r.y + r.h * 0.046 + i as f32 * size * leading;
-        cv.text_in(r.x + r.w * 0.078, top, size * leading, line, t, plain.letters);
+        let top = r.y + r.w * 0.09 + i as f32 * size * leading;
+        cv.text_in(r.x + r.w * 0.09, top, size * leading, line, t, plain.letters);
     }
     if r.w >= 100.0 && !author.is_empty() {
-        let t = Type::size(r.w * 0.072);
-        let height = t.size * if is_kannada(author) { 1.45 } else { 1.1 };
+        let t = Type::size(r.w * 0.066);
+        let height = t.size * if is_kannada(author) { 1.45 } else { 1.3 };
         let lines = cv.setter.wrap(author, t, room);
         let shown = &lines[..lines.len().min(2)];
         for (i, line) in shown.iter().enumerate() {
             let line = cv.setter.shorten(line, t, room);
-            let top = r.y + r.h * 0.946 - (shown.len() - i) as f32 * height;
-            cv.text_in(r.x + r.w * 0.082, top, height, &line, t, plain.letters);
+            let top = r.y + r.h - r.w * 0.09 - (shown.len() - i) as f32 * height;
+            cv.text_in(r.x + r.w * 0.09, top, height, &line, t, plain.letters);
         }
     }
     cv.pop_clip();

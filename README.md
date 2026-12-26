@@ -2,11 +2,11 @@
 
 A free, open source ebook reader for Linux, Windows and Mac, in English and Kannada.
 
-![The shelves in Kruthi, with the books being read on a shelf called Now](site/img/library-w.webp)
+![The shelves in Kruthi, with the books being read on the first shelf and the spines of finished ones below](site/img/library-w.webp)
 
 ![Moby-Dick open at two pages, with marked passages and a note in the margin](site/img/moby-w-white.webp)
 
-| Notes from every book, on one page | Typefaces, sizes and papers |
+| Notes from every book, on one page | Typefaces, sizes, spacing and backgrounds |
 | :--- | :--- |
 | ![The Notes page, with passages from two books](site/img/notes-w.webp) | ![Settings, beside a page that shows the result](site/img/settings-w.webp) |
 
@@ -60,7 +60,7 @@ Books are copied into Kruthi's own folder, `~/.local/share/kruthi` on Linux, `%L
 | F11 | Full screen |
 | Any letter in the library | Find a book |
 
-Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Settings hold the type for English and Kannada, size, paper, when pages turn dark, one page or two, what Kruthi opens with, and covers. Notes in the library lists every mark from every book, and saves them as a text file.
+Drag over a passage, or press a word twice, to colour it, write a note beside it or copy it. Settings hold the type for English (six typefaces, among them Atkinson Hyperlegible for weak eyesight and OpenDyslexic) and Kannada (three), its size, line spacing, margins, whether lines end evenly, the background, when pages turn dark, one page or two, what Kruthi opens with, covers, and whether finished books show their spines. Notes in the library lists every mark from every book, and saves them as a text file.
 
 On a Mac, use Command in place of Ctrl.
 
@@ -125,7 +125,7 @@ These use estimated letter widths. With real fonts, laying out 10,000 words took
 
 The site in `site/` is plain HTML, CSS and one small script, with nothing to build. To see it, run `python3 -m http.server -d site` and open http://localhost:8000. GitHub Pages publishes it from `main` with `.github/workflows/website.yml`.
 
-The pictures of the app in `site/img/` were drawn by the app itself with its `screens` example. Those of pages are there once for each paper.
+The pictures of the app in `site/img/` were drawn by the app itself with its `screens` example. Those of pages are there once for each background.
 
 ## Documentation
 

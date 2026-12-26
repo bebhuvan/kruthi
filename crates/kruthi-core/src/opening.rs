@@ -17,6 +17,16 @@ const FRONT_MATTER: &[&str] = &[
     "introduction", "list of", "note", "preface", "publisher", "table of", "title", "translator",
 ];
 
+const GUTENBERG_START: &str = "*** START OF TH";
+/// Shorter paragraphs can be lines of a title page.
+const MIN_PROSE_CHARS: usize = 60;
+/// Words about the file or the printed book, not from it.
+const OF_THE_FILE: &[&str] = &[
+    "click on", "copyright", "corrected in this", "distributed proof", "e-text", "etext",
+    "gutenberg", "illustrat", "printed ", "produced by", "proofread", "transcri", "translated by",
+    "this edition", "this volume", "typographical", "updated editions",
+];
+
 pub(crate) fn find(source: &dyn BookSource) -> Option<String> {
     let mut fallback = None;
     for index in 0..source.chapter_count().min(MAX_CHAPTERS) {
@@ -24,8 +34,11 @@ pub(crate) fn find(source: &dyn BookSource) -> Option<String> {
         let length = doc.plain_text.chars().count();
         let Some(first) = first_paragraph(&doc.blocks) else { continue };
         let words = first_sentences(&first);
-        let title = doc.title.as_deref().unwrap_or_default().trim().to_lowercase();
-        let is_front = FRONT_MATTER.iter().any(|f| title.starts_with(f))
+        // A number, or the name of who speaks first in a play.
+        if !words.contains(' ') {
+            continue;
+        }
+        let is_front = is_front_matter(doc.title.as_deref().unwrap_or_default())
             || words.contains("Project Gutenberg");
         if length >= MIN_CHAPTER_CHARS && !is_front {
             return Some(words);
@@ -37,30 +50,84 @@ pub(crate) fn find(source: &dyn BookSource) -> Option<String> {
     fallback
 }
 
-/// The first paragraph that reads like a sentence.
+/// What a block of the book is, for finding where it begins.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Heading,
+    Paragraph,
+    /// Not where a book begins, such as what is quoted.
+    Other,
+}
+
+/// The first paragraph that reads like a sentence. Books from Project Gutenberg can have its
+/// licence and their title page in the same file as their first chapter. The licence ends with a
+/// line that says so, and after it only prose under a heading of the book itself will do.
 fn first_paragraph(blocks: &[Block]) -> Option<String> {
-    blocks.iter().find_map(|block| {
-        if matches!(block.kind, BlockKind::Paragraph) {
-            let mut text = String::new();
-            for inline in &block.inlines {
-                if let Inline::Text { text: part, style, .. } = inline {
-                    // Not the number of a footnote.
-                    if !style.superscript {
-                        text.push_str(part);
-                    }
+    let mut found = Vec::new();
+    collect(blocks, &mut found);
+    let Some(start) = found.iter().rposition(|(text, _)| text.starts_with(GUTENBERG_START)) else {
+        let mut book = found.into_iter();
+        return book.find(|(text, part)| *part == Part::Paragraph && is_sentence(text)).map(|f| f.0);
+    };
+    let mut is_front = false;
+    for (text, part) in found.into_iter().skip(start + 1) {
+        match part {
+            Part::Heading => is_front = is_front_matter(&text),
+            Part::Paragraph if !is_front && is_sentence(&text) && is_prose(&text) => {
+                return Some(text);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_front_matter(title: &str) -> bool {
+    let title = title.trim().to_lowercase();
+    FRONT_MATTER.iter().any(|f| title.starts_with(f))
+}
+
+fn is_sentence(text: &str) -> bool {
+    text.contains(' ')
+        && text.contains(['.', '!', '?', '…', ',', ';', '—', '।'])
+        && text.chars().count() >= 16
+}
+
+/// Whether this is a paragraph of a book, and not a line of its title page.
+fn is_prose(text: &str) -> bool {
+    let start: Vec<char> = text.chars().take(MAX_CHARS).collect();
+    let capitals = start.iter().filter(|c| c.is_uppercase()).count();
+    let is_long = start.len() >= MIN_PROSE_CHARS;
+    let is_closed = text.ends_with(['.', '!', '?', '…', '”', '’', '"', '\'', '—', ':', ';', '।']);
+    let lower = start.iter().collect::<String>().to_lowercase();
+    is_long && is_closed && capitals * 8 < start.len() && !OF_THE_FILE.iter().any(|w| lower.contains(w))
+}
+
+/// The words of every block, with what it is.
+fn collect(blocks: &[Block], found: &mut Vec<(String, Part)>) {
+    for block in blocks {
+        let mut text = String::new();
+        for inline in &block.inlines {
+            if let Inline::Text { text: part, style, .. } = inline {
+                // Not the number of a footnote.
+                if !style.superscript {
+                    text.push_str(part);
                 }
             }
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace('\u{AD}', "");
-            let is_sentence = text.contains(' ')
-                && text.contains(['.', '!', '?', '…', ',', ';', '—', '।'])
-                && text.chars().count() >= 16;
-            return is_sentence.then_some(text);
         }
-        match block.kind {
-            BlockKind::Heading { .. } | BlockKind::Blockquote | BlockKind::Aside { .. } => None,
-            _ => first_paragraph(&block.children),
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace('\u{AD}', "");
+        let part = match block.kind {
+            BlockKind::Heading { .. } => Part::Heading,
+            BlockKind::Paragraph => Part::Paragraph,
+            _ => Part::Other,
+        };
+        found.push((text, part));
+        let inside = found.len();
+        collect(&block.children, found);
+        if matches!(block.kind, BlockKind::Blockquote | BlockKind::Aside { .. }) {
+            found[inside..].iter_mut().for_each(|(_, part)| *part = Part::Other);
         }
-    })
+    }
 }
 
 /// Whether the full stop after `text` belongs to an initial or a title such as `Mr.`
@@ -103,7 +170,9 @@ fn first_sentences(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::first_sentences;
+    use super::{first_paragraph, first_sentences};
+    use kruthi_epub::html::html_to_chapter_document;
+    use kruthi_epub::ReaderStyle;
 
     #[test]
     fn stops_at_the_first_real_sentence() {
@@ -121,5 +190,21 @@ mod tests {
         let long = first_sentences(&"word after word ".repeat(40));
         assert!(long.ends_with("word…") || long.ends_with("after…"));
         assert!(long.chars().count() <= 241);
+    }
+
+    #[test]
+    fn the_licence_and_the_title_page_of_a_gutenberg_book_are_passed_over() {
+        let html = "<html><body><header><h2>The Project Gutenberg eBook of Dead Souls</h2>
+            <div>This eBook is for the use of anyone anywhere in the United States.</div>
+            <p><strong>Title</strong>: Dead Souls, by Nikolai Gogol.</p>
+            <div>*** START OF THE PROJECT GUTENBERG EBOOK DEAD SOULS ***</div></header>
+            <h1>DEAD SOULS</h1><p>By Nikolai Gogol, with an introduction</p>
+            <p>Printed in Great Britain by the Temple Press, at Letchworth, in Hertfordshire.</p>
+            <h2>PREFACE</h2><p>These words are about the book, and so they are not its first ones.</p>
+            <h2>CHAPTER I</h2><p>To the door of an inn in the provincial town of N. there drew up a
+            smart britchka. In it was seated a gentleman.</p></body></html>";
+        let doc = html_to_chapter_document(0, "a.xhtml", html, &ReaderStyle::default(), |_| None);
+        let first = first_paragraph(&doc.unwrap().blocks).unwrap();
+        assert!(first.starts_with("To the door of an inn"), "{first}");
     }
 }

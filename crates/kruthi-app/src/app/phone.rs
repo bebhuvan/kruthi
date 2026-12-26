@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::canvas::Rect;
+use crate::reader::Track;
 use super::{Action, App, Field, FieldId, Input, Screen, ScrollId, Zone};
 use crate::settings::Paper;
 
@@ -47,6 +49,10 @@ enum Gesture {
     Caught,
     Scroll { id: ScrollId, is_sideways: bool, from: f32 },
     Page,
+    /// Drawn along something that has a value at every place.
+    Slide { track: Track, area: Rect },
+    /// The panel for type is pulled down.
+    Panel,
     /// It rested on a word, and marks from there on.
     Marking,
     /// Nothing here can be moved that way.
@@ -75,6 +81,10 @@ pub(crate) struct Phone {
     pub shift: f32,
     /// Where the page is moving to by itself: 1 for the next one, -1 for the one before.
     pub settling: Option<i32>,
+    /// Where a finger on the line at the foot would lead, as a part of the book.
+    pub seek: Option<f32>,
+    /// How far the panel for type is below its place.
+    pub lowered: f32,
     /// The buttons above the page are shown.
     pub has_buttons: bool,
     /// The book was found in the list of all books.
@@ -90,6 +100,11 @@ pub(crate) struct Phone {
 }
 
 impl Phone {
+    /// Whether a finger holds the panel for type.
+    pub fn is_pulling(&self) -> bool {
+        self.finger.as_ref().is_some_and(|f| f.gesture == Gesture::Panel)
+    }
+
     pub(super) fn hold_at(&self) -> Option<Instant> {
         let finger = self.finger.as_ref().filter(|f| f.gesture == Gesture::Open)?;
         finger.held_since.map(|at| at + HOLD)
@@ -274,7 +289,8 @@ impl App {
                     && self.screen == Screen::Reading
                     && !self.has_panel()
                     && !self.is_writing()
-                    && self.zone_at(x, y).is_none();
+                    && self.zone_at(x, y).is_none()
+                    && self.track_at(x, y).is_none();
                 let held_since = is_on_page.then(Instant::now);
                 self.phone.finger = Some(Finger { start, last: start, at, speed, gesture, held_since });
             }
@@ -286,6 +302,7 @@ impl App {
             Touch::Cancel => {
                 match self.phone.finger.take().map(|f| f.gesture) {
                     Some(Gesture::Page) => self.phone.settling = Some(0),
+                    Some(Gesture::Slide { .. }) => self.phone.seek = None,
                     Some(Gesture::Marking) => {
                         self.end_drag();
                     }
@@ -341,6 +358,8 @@ impl App {
                 scroll.target = scroll.at;
             }
             Gesture::Page => self.pull_page(x - finger.start.0),
+            Gesture::Slide { track, area } => self.slide(*track, *area, x),
+            Gesture::Panel => self.pull_panel(y - finger.start.1),
             Gesture::Marking => self.drag_to(x, y),
             _ => {}
         }
@@ -350,6 +369,9 @@ impl App {
     /// What a finger that starts to move does.
     fn gesture(&mut self, (x, y): (f32, f32), dx: f32, dy: f32) -> Gesture {
         let is_sideways = dx.abs() > dy.abs();
+        if let Some((area, track)) = self.track_at(x, y).filter(|_| is_sideways) {
+            return Gesture::Slide { track, area };
+        }
         let under = self.scroll_areas.iter().rev().filter(|(area, ..)| area.has(x, y));
         // The page around a row moves too, when it cannot move the way the finger does.
         let found = under.clone().find(|(_, _, s)| *s == is_sideways);
@@ -364,7 +386,24 @@ impl App {
         {
             return Gesture::Page;
         }
+        if self.screen == Screen::Reading && !is_sideways && self.is_on_panel(y) {
+            return Gesture::Panel;
+        }
         Gesture::Lost
+    }
+
+    fn track_at(&self, x: f32, y: f32) -> Option<(Rect, Track)> {
+        // The handle at either end can be taken by its outer half.
+        let has = |area: &Rect| Rect::new(area.x - 16.0, area.y, area.w + 32.0, area.h).has(x, y);
+        self.tracks.iter().find(|(area, _)| has(area)).copied()
+    }
+
+    fn slide(&mut self, track: Track, area: Rect, x: f32) {
+        let part = ((x - area.x) / area.w.max(1.0)).clamp(0.0, 1.0);
+        match track {
+            Track::Book => self.phone.seek = Some(part),
+            Track::Size => self.slide_size(part),
+        }
     }
 
     fn let_go(&mut self, at: f32) {
@@ -382,6 +421,12 @@ impl App {
                 }
             }
             Gesture::Page => self.let_go_of_page(vx),
+            Gesture::Slide { .. } => {
+                if let Some(part) = self.phone.seek {
+                    self.go_to_part(part);
+                }
+            }
+            Gesture::Panel => self.let_go_of_panel(vy),
             Gesture::Marking => {
                 self.end_drag();
             }
@@ -390,6 +435,9 @@ impl App {
     }
 
     fn tap(&mut self, x: f32, y: f32) {
+        if let Some((area, Track::Book)) = self.track_at(x, y) {
+            return self.go_to_part(((x - area.x) / area.w.max(1.0)).clamp(0.0, 1.0));
+        }
         let is_on_zone = self.zones.iter().any(|z: &Zone| z.area.has(x, y));
         if self.is_phone() && self.screen == Screen::Reading && !is_on_zone {
             return self.tap_page(x, y);

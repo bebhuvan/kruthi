@@ -10,7 +10,7 @@ use crate::app::{Action, App, Field, FieldId, Input, Key, Request, Screen};
 use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
 use crate::canvas::{Face, Kannada};
-use crate::settings::{Choice, Colour, Covers, Night, Pages, Paper, Settings, Size, Start};
+use crate::settings::{Align, Lines, Margins, Choice, Colour, Covers, Finished, Night, Pages, Paper, Settings, Size, Start};
 use crate::settings_screen::NightEnd;
 
 mod phone;
@@ -165,11 +165,14 @@ fn type_and_paper_are_chosen_and_remembered() {
     let before = draw(&mut app);
     app.input(Input::Text("t".into()));
     draw(&mut app);
-    click(&mut app, 1360.0, 700.0);
+    press(&mut app, &Action::Choose(Choice::Paper(Paper::Night)));
     assert_eq!(app.settings.paper, Paper::Night);
-    click(&mut app, 1035.0, 432.0);
+    press(&mut app, &Action::Choose(Choice::Size(Size::Large)));
     assert_eq!(app.settings.size, Size::Large);
-    key(&mut app, Key::Escape);
+    // The page can be seen beside the panel, and pressing it puts the panel away.
+    click(&mut app, 300.0, 500.0);
+    assert!(!app.has_panel());
+    assert_eq!(app.screen(), &Screen::Reading);
     let after = draw(&mut app);
     let corner = |frame: &Pixmap| frame.data()[0];
     assert_ne!(corner(&before), corner(&after));
@@ -248,6 +251,7 @@ fn every_screen_can_be_drawn_at_any_size() {
         Screen::Shelves,
         Screen::Shelf(ShelfKind::Now),
         Screen::Shelf(ShelfKind::New),
+        Screen::Shelf(ShelfKind::Finished),
         Screen::Book(plain.clone()),
         Screen::Edit(plain.clone()),
         Screen::Book(id.clone()),
@@ -716,7 +720,11 @@ fn settings_are_chosen_put_back_and_kept() {
     ] {
         press(&mut app, &Action::Choose(choice));
     }
+    // The hours come into sight by themselves, though the window ends above them.
     press(&mut app, &Action::OpenHours(NightEnd::From));
+    while app.is_moving {
+        draw(&mut app);
+    }
     press(&mut app, &Action::Choose(Choice::NightFrom(22)));
     let chosen = app.settings;
     assert_eq!((chosen.kannada, chosen.pages, chosen.night_from), (Kannada::Benne, Pages::One, 22));
@@ -791,4 +799,111 @@ fn snow_is_now_called_white() {
     let file = home.write("settings.json", br#"{"paper":"Snow","size":"Large"}"#);
     let settings = Settings::load(&file);
     assert_eq!((settings.paper, settings.size), (Paper::White, Size::Large));
+}
+
+#[test]
+fn finished_books_show_their_spines() {
+    let home = Home::new("finished");
+    let mut app = read(&home, &home.long_book());
+    for _ in 0..3 {
+        key(&mut app, Key::Right);
+    }
+    let id = app.lib.books[0].id.clone();
+    let shelf = app.engine.create_shelf("Sea").unwrap().id;
+    app.change_card(&id, |card| card.shelf_id = Some(shelf.clone()));
+    press(&mut app, &Action::Close);
+    assert_eq!(app.screen(), &Screen::Shelves, "the way out of a book leads to the shelves");
+    assert_eq!(app.lib.rows()[0].kind, ShelfKind::Now);
+
+    app.go(Screen::Book(id.clone()));
+    press(&mut app, &Action::MarkFinished(id.clone()));
+    let rows = app.lib.rows();
+    let last = rows.last().unwrap();
+    assert_eq!((&last.kind, last.books.as_slice()), (&ShelfKind::Finished, &[0][..]));
+    // Its own shelf is empty for now, but it still belongs there.
+    assert!(rows.iter().any(|r| r.name == "Sea" && r.books.is_empty()));
+    app.go(Screen::Shelves);
+    draw(&mut app);
+    assert!(!app.zones.iter().any(|z| z.action == Action::RemoveShelf(shelf.clone())));
+
+    // It is as thick as it is long, once its words have been counted, which is remembered.
+    let look = |app: &App| app.looks.pages(&app.lib.books[0]);
+    let usual = look(&app);
+    while look(&app) == usual {
+        assert!(app.wait_for_work(), "the words were not counted");
+    }
+    assert!((10.0..60.0).contains(&look(&app)), "{} pages", look(&app));
+    draw(&mut app);
+
+    // Pressing the spine turns the book round, and pressing its cover opens it.
+    press(&mut app, &Action::TurnRound(id.clone()));
+    assert_eq!(app.screen(), &Screen::Shelves);
+    press(&mut app, &Action::OpenBook(id.clone()));
+    assert_eq!(app.screen(), &Screen::Book(id.clone()));
+    let pages = look(&app);
+    app.finish();
+    drop(app);
+
+    let mut app = home.open();
+    assert_eq!(look(&app), pages);
+    app.choose(Choice::Finished(Finished::Covers));
+    app.go(Screen::Shelves);
+    draw(&mut app);
+    find(&app, &Action::OpenBook(id.clone()));
+
+    // Reading it again takes it back among those being read.
+    app.open_reader(&id, true);
+    draw(&mut app);
+    app.close_reader();
+    assert_eq!(app.lib.rows()[0].kind, ShelfKind::Now);
+}
+
+#[test]
+fn pages_can_be_set_in_every_way() {
+    let home = Home::new("ways");
+    let mut app = read(&home, &home.long_book());
+    key(&mut app, Key::Right);
+    for size in Size::ALL {
+        for (lines, (margins, align)) in
+            Lines::ALL.into_iter().zip(Margins::ALL.into_iter().zip([Align::Even, Align::Ragged, Align::Even]))
+        {
+            app.choose(Choice::Size(size));
+            app.choose(Choice::Lines(lines));
+            app.choose(Choice::Margins(margins));
+            app.choose(Choice::Align(align));
+            for (width, height) in [(1440, 900), (640, 480), (320, 480)] {
+                draw_at(&mut app, width, height);
+                assert!(app.reading_at().is_some());
+            }
+        }
+    }
+    app.finish();
+    drop(app);
+    let app = home.open();
+    let (lines, margins) = (app.settings.lines, app.settings.margins);
+    assert_eq!((app.settings.size, lines, margins), (Size::Huge, Lines::Open, Margins::Wide));
+}
+
+#[test]
+fn every_typeface_sets_a_book_in_its_own_letters() {
+    let home = Home::new("faces");
+    let mut app = read(&home, &home.long_book());
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    for face in Face::ALL {
+        app.choose(Choice::Face(face));
+        let frame = draw(&mut app);
+        let bytes: Vec<u8> = frame.data().iter().map(|p| p.r).collect();
+        assert!(!seen.contains(&bytes), "{face:?} looks like another typeface");
+        seen.push(bytes);
+    }
+}
+
+#[test]
+fn a_wide_typeface_has_ragged_lines_until_even_ones_are_chosen() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.align(), Align::Even);
+    settings.choose(Choice::Face(Face::Dyslexic));
+    assert_eq!(settings.align(), Align::Ragged);
+    settings.choose(Choice::Align(Align::Even));
+    assert_eq!(settings.align(), Align::Even);
 }

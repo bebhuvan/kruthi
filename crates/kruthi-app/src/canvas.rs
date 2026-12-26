@@ -9,7 +9,7 @@ use kruthi_core::{
     TextMeasurer,
 };
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, Rect as KRect};
+use vello_cpu::kurbo::{Affine, BezPath, Circle, Rect as KRect, RoundedRect, Shape, Stroke};
 use vello_cpu::peniko::{Blob, Extend, FontData, ImageQuality, ImageSampler};
 use vello_cpu::{Glyph, Image, ImageSource, Pixmap, RenderContext, Resources};
 
@@ -57,23 +57,49 @@ impl Rect {
     }
 }
 
-/// The typefaces that a book can be read in. The first is also the app's own.
+/// The typefaces that a book can be read in. The app's own words are in [`Face::Hanken`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Face {
     #[default]
     Garamond,
     SourceSerif,
+    /// Made for reading on screens.
+    Literata,
     Hanken,
+    /// Letters that are hard to mistake for each other, for weak eyesight.
+    Atkinson,
+    /// Heavy at the foot, which some people with dyslexia find easier.
+    Dyslexic,
 }
 
 impl Face {
-    pub const ALL: [Face; 3] = [Face::Garamond, Face::SourceSerif, Face::Hanken];
+    pub const ALL: [Face; 6] = [
+        Face::Garamond,
+        Face::SourceSerif,
+        Face::Literata,
+        Face::Hanken,
+        Face::Atkinson,
+        Face::Dyslexic,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Face::Garamond => "EB Garamond",
             Face::SourceSerif => "Source Serif",
+            Face::Literata => "Literata",
             Face::Hanken => "Hanken Grotesk",
+            Face::Atkinson => "Atkinson Hyperlegible",
+            Face::Dyslexic => "OpenDyslexic",
+        }
+    }
+
+    /// Its name where there is little room.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Face::Garamond => "Garamond",
+            Face::Hanken => "Hanken",
+            Face::Atkinson => "Atkinson",
+            _ => self.name(),
         }
     }
 
@@ -84,7 +110,12 @@ impl Face {
 
     /// Letters of Garamond are small for their size, so the others are set smaller.
     pub fn scale(self) -> f32 {
-        if self == Face::Garamond { 1.0 } else { 0.86 }
+        match self {
+            Face::Garamond => 1.0,
+            Face::SourceSerif | Face::Hanken | Face::Atkinson => 0.86,
+            Face::Literata => 0.82,
+            Face::Dyslexic => 0.74,
+        }
     }
 }
 
@@ -117,31 +148,43 @@ pub fn families(face: Face, kannada: Kannada) -> FontFamily {
 
 macro_rules! font {
     ($name:literal) => {
-        include_bytes!(concat!("../fonts/", $name, ".ttf"))
+        include_bytes!(concat!("../fonts/", $name))
     };
 }
 
 /// In the order in which they stand in for each other.
 const FONT_FILES: &[(&[u8], Face)] = &[
-    (font!("EBGaramond_400Regular"), Face::Garamond),
-    (font!("EBGaramond_400Regular_Italic"), Face::Garamond),
-    (font!("EBGaramond_700Bold"), Face::Garamond),
-    (font!("EBGaramond_700Bold_Italic"), Face::Garamond),
-    (font!("SourceSerif4_400Regular"), Face::SourceSerif),
-    (font!("SourceSerif4_400Regular_Italic"), Face::SourceSerif),
-    (font!("SourceSerif4_700Bold"), Face::SourceSerif),
-    (font!("SourceSerif4_700Bold_Italic"), Face::SourceSerif),
-    (font!("HankenGrotesk_400Regular"), Face::Hanken),
-    (font!("HankenGrotesk_400Regular_Italic"), Face::Hanken),
-    (font!("HankenGrotesk_700Bold"), Face::Hanken),
-    (font!("HankenGrotesk_700Bold_Italic"), Face::Hanken),
+    (font!("EBGaramond_400Regular.ttf"), Face::Garamond),
+    (font!("EBGaramond_400Regular_Italic.ttf"), Face::Garamond),
+    (font!("EBGaramond_700Bold.ttf"), Face::Garamond),
+    (font!("EBGaramond_700Bold_Italic.ttf"), Face::Garamond),
+    (font!("SourceSerif4_400Regular.ttf"), Face::SourceSerif),
+    (font!("SourceSerif4_400Regular_Italic.ttf"), Face::SourceSerif),
+    (font!("SourceSerif4_700Bold.ttf"), Face::SourceSerif),
+    (font!("SourceSerif4_700Bold_Italic.ttf"), Face::SourceSerif),
+    (font!("HankenGrotesk_400Regular.ttf"), Face::Hanken),
+    (font!("HankenGrotesk_400Regular_Italic.ttf"), Face::Hanken),
+    (font!("HankenGrotesk_700Bold.ttf"), Face::Hanken),
+    (font!("HankenGrotesk_700Bold_Italic.ttf"), Face::Hanken),
+    (font!("Literata_400Regular.ttf"), Face::Literata),
+    (font!("Literata_400Regular_Italic.ttf"), Face::Literata),
+    (font!("Literata_700Bold.ttf"), Face::Literata),
+    (font!("Literata_700Bold_Italic.ttf"), Face::Literata),
+    (font!("AtkinsonHyperlegibleNext_400Regular.ttf"), Face::Atkinson),
+    (font!("AtkinsonHyperlegibleNext_400Regular_Italic.ttf"), Face::Atkinson),
+    (font!("AtkinsonHyperlegibleNext_700Bold.ttf"), Face::Atkinson),
+    (font!("AtkinsonHyperlegibleNext_700Bold_Italic.ttf"), Face::Atkinson),
+    (font!("OpenDyslexic_400Regular.otf"), Face::Dyslexic),
+    (font!("OpenDyslexic_400Regular_Italic.otf"), Face::Dyslexic),
+    (font!("OpenDyslexic_700Bold.otf"), Face::Dyslexic),
+    (font!("OpenDyslexic_700Bold_Italic.otf"), Face::Dyslexic),
 ];
 
 const KANNADA_FILES: &[(&[u8], Kannada)] = &[
-    (font!("TiroKannada_400Regular"), Kannada::Tiro),
-    (font!("TiroKannada_400Regular_Italic"), Kannada::Tiro),
-    (font!("Benne_400Regular"), Kannada::Benne),
-    (font!("AnekKannada_300Light"), Kannada::Anek),
+    (font!("TiroKannada_400Regular.ttf"), Kannada::Tiro),
+    (font!("TiroKannada_400Regular_Italic.ttf"), Kannada::Tiro),
+    (font!("Benne_400Regular.ttf"), Kannada::Benne),
+    (font!("AnekKannada_300Light.ttf"), Kannada::Anek),
 ];
 
 /// The fonts that come with the app, for the engine or for the app's own text.
@@ -176,10 +219,18 @@ pub struct Type {
 }
 
 impl Type {
-    /// Never smaller than 1, however small the window is that it was worked out for.
+    /// For the app's own words. Never smaller than 1, however small the window is that it was
+    /// worked out for.
     pub const fn size(size: f32) -> Self {
         let size = if size >= 1.0 { size } else { 1.0 };
-        Self { face: Face::Garamond, kannada: Kannada::Tiro, size, tracking: 0.0 }
+        // Anek is a light face, which is too faint for small words.
+        let kannada = if size < 20.0 { Kannada::Tiro } else { Kannada::Anek };
+        Self { face: Face::Hanken, kannada, size, tracking: 0.0 }
+    }
+
+    /// For words from a book, and those that the person writes beside them.
+    pub const fn page(size: f32) -> Self {
+        Self::size(size).face(Face::Garamond).kannada(Kannada::Tiro)
     }
 
     pub const fn tracked(self, tracking: f32) -> Self {
@@ -307,6 +358,13 @@ impl Setter {
         }
         cut(low)
     }
+}
+
+/// A shape with round corners, `inside` the edges of `r`.
+fn rounded(r: Rect, radius: f32, inside: f32) -> BezPath {
+    let (x, y) = (f64::from(r.x + inside), f64::from(r.y + inside));
+    let (right, foot) = (f64::from(r.x + r.w - inside), f64::from(r.y + r.h - inside));
+    RoundedRect::new(x, y, right, foot, f64::from(radius - inside)).to_path(0.05)
 }
 
 /// One frame being drawn.
@@ -457,6 +515,92 @@ impl Canvas {
             .font_size(run.font_size_px * s)
             .hint(false)
             .fill_glyphs(glyphs);
+    }
+
+    /// Draw `text` from the top down, as on the spine of a book, around the line at `x`.
+    pub fn text_down(&mut self, x: f32, top: f32, text: &str, t: Type, ink: Ink) {
+        let line = self.setter.line(text, t);
+        if ink.1 <= 0.0 || !self.shows(&Rect::new(x - t.size, top, 2.0 * t.size, line.width)) {
+            return;
+        }
+        let s = self.scale;
+        // Capitals are about 0.7 of the size, and stand to the right of the baseline.
+        let start = (f64::from(((x - t.size * 0.35) * s).round()), f64::from(top * s));
+        let turned = Affine::translate(start) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        for run in &line.runs {
+            let Some(font) = self.setter.files.get(usize::from(run.font.0)) else { continue };
+            let glyphs = run.glyphs.iter().map(|g| Glyph { id: g.glyph_id, x: g.x * s, y: g.y * s });
+            self.ctx.set_transform(turned);
+            self.ctx.set_paint(ink.color());
+            // As in `glyph_run`.
+            let _ = self
+                .ctx
+                .glyph_run(&mut self.resources, font)
+                .font_size(run.font_size_px * s)
+                .hint(false)
+                .fill_glyphs(glyphs);
+        }
+        self.ctx.reset_transform();
+    }
+
+    /// Draw lines `width` thick through points that are given in logical pixels.
+    fn stroke(&mut self, path: &BezPath, width: f32, ink: Ink) {
+        self.ctx.set_transform(Affine::scale(f64::from(self.scale)));
+        self.ctx.set_paint(ink.color());
+        self.ctx.set_stroke(Stroke::new(f64::from(width)));
+        self.ctx.stroke_path(path);
+        self.ctx.reset_transform();
+    }
+
+    pub fn ring(&mut self, (x, y): (f32, f32), radius: f32, width: f32, ink: Ink) {
+        let circle = Circle::new((f64::from(x), f64::from(y)), f64::from(radius));
+        self.stroke(&circle.to_path(0.05), width, ink);
+    }
+
+    pub fn disc(&mut self, (x, y): (f32, f32), radius: f32, ink: Ink) {
+        let circle = Circle::new((f64::from(x), f64::from(y)), f64::from(radius));
+        self.ctx.set_transform(Affine::scale(f64::from(self.scale)));
+        self.ctx.set_paint(ink.color());
+        self.ctx.fill_path(&circle.to_path(0.05));
+        self.ctx.reset_transform();
+    }
+
+    /// A line around a shape with round corners, inside its edge.
+    pub fn round_outline(&mut self, r: Rect, radius: f32, width: f32, ink: Ink) {
+        self.stroke(&rounded(r, radius, width * 0.5), width, ink);
+    }
+
+    pub fn round_fill(&mut self, r: Rect, radius: f32, ink: Ink) {
+        self.ctx.set_transform(Affine::scale(f64::from(self.scale)));
+        self.ctx.set_paint(ink.color());
+        self.ctx.fill_path(&rounded(r, radius, 0.0));
+        self.ctx.reset_transform();
+    }
+
+    /// Lines from point to point, around a middle.
+    pub fn sign(&mut self, (x, y): (f32, f32), points: &[(f32, f32)], ink: Ink) {
+        let at = |p: &(f32, f32)| (f64::from(x + p.0), f64::from(y + p.1));
+        let mut path = BezPath::new();
+        let mut points = points.iter();
+        if let Some(first) = points.next() {
+            path.move_to(at(first));
+            points.for_each(|p| path.line_to(at(p)));
+            self.stroke(&path, 1.5, ink);
+        }
+    }
+
+    /// The signs for searching and adding, around a middle.
+    pub fn magnifier(&mut self, (x, y): (f32, f32), ink: Ink) {
+        self.ring((x - 1.5, y - 1.5), 5.5, 1.5, ink);
+        let mut handle = BezPath::new();
+        handle.move_to((f64::from(x) + 2.6, f64::from(y) + 2.6));
+        handle.line_to((f64::from(x) + 7.0, f64::from(y) + 7.0));
+        self.stroke(&handle, 1.5, ink);
+    }
+
+    pub fn plus(&mut self, (x, y): (f32, f32), ink: Ink) {
+        self.fill(Rect::new(x - 7.0, y - 0.75, 14.0, 1.5), ink);
+        self.fill(Rect::new(x - 0.75, y - 7.0, 1.5, 14.0), ink);
     }
 
     pub fn picture(&mut self, picture: &Arc<Pixmap>, r: Rect, opacity: f32) {

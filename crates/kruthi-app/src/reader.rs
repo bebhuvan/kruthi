@@ -1,5 +1,6 @@
 //! Reading: pages side by side, turning them, notes in the margin, and type and paper.
 
+mod controls;
 mod marks;
 
 use std::collections::VecDeque;
@@ -10,27 +11,35 @@ use kruthi_core::{
     Viewport,
 };
 
-pub(crate) use self::phone::measures as phone_measures;
+pub(crate) use self::controls::{Track, PICTURE, ROW as CONTROL_ROW};
 pub(crate) use self::marks::{in_one_line, notes_by_mark};
 use self::marks::Marks;
 use crate::app::{Action, App, Key, Request, Screen, ScrollId, EDGE};
-use crate::canvas::{families, is_kannada, Face, Rect, Type};
+use crate::canvas::{families, is_kannada, Ink, Rect, Type};
 use crate::covers::Cover;
-use crate::settings::{Choice, Pages, Paper, Settings, Size};
+use crate::library::{numerals, place_words};
+use crate::settings::{Align, Pages, Paper, Settings};
 use crate::worker::{CountJob, Counts};
 
 mod phone;
 
 /// Top of the text on a page.
-const TOP: f32 = 76.0;
+const TOP: f32 = 92.0;
+/// From the foot of the window to the line that shows how much has been read.
+const READ_LINE: f32 = 70.0;
 /// Between the text of two pages side by side.
 const GUTTER: f32 = 96.0;
+/// Lines shorter than this, in sizes of their type, never end evenly.
+const FEW_WORDS: f32 = 12.0;
+/// What lies over a page at night.
+const RAISED_AT_NIGHT: Ink = Ink::new(0x212429);
 /// Below this width one page is shown.
 const TWO_PAGES: f32 = 1080.0;
 const TWO_AT_LEAST: f32 = 920.0;
 /// How far one notch of a mouse wheel moves things.
 const NOTCH: f32 = 120.0;
-const T20: Type = Type::size(20.0);
+const BODY: Type = Type::size(15.0);
+const SMALL: Type = Type::size(14.0);
 /// Places kept for going back after following links.
 const MAX_HISTORY: usize = 50;
 
@@ -70,8 +79,6 @@ pub(crate) struct Reader {
     /// Entries of the table of contents, with their depth.
     contents: Vec<(usize, TocEntryDto)>,
     panel: Option<Panel>,
-    /// How visible the buttons at the top are.
-    buttons: f32,
     note: Option<MarginNote>,
     pub marks: Marks,
     /// Where closing the book leads, if not to its own screen.
@@ -83,9 +90,22 @@ pub(crate) struct Reader {
     last_wheel: Instant,
 }
 
+impl Reader {
+    /// Keep the place on screen, for the way back to it.
+    fn remember_place(&mut self) {
+        if self.at == Leaf::Cover {
+            return;
+        }
+        if self.history.len() == MAX_HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(self.place);
+    }
+}
+
 /// The size and position of pages in the window.
 #[derive(Debug, Clone)]
-struct Sheet {
+pub(crate) struct Sheet {
     is_double: bool,
     /// Left edges of the text of both pages.
     x: [f32; 2],
@@ -95,8 +115,16 @@ struct Sheet {
     /// From one line to the next.
     leading: f32,
     viewport: Viewport,
-    style: ReaderStyle,
+    pub style: ReaderStyle,
     key: String,
+}
+
+/// The entry of the contents that a file of the book belongs to: the last one that starts in it
+/// or before it. Where several start in the same file, the first of them names it.
+fn entry_at(contents: &[(usize, TocEntryDto)], chapter: u32) -> Option<usize> {
+    let starts = |(_, e): &(usize, TocEntryDto)| e.spine_index.filter(|&c| c <= chapter);
+    let last = contents.iter().filter_map(starts).max()?;
+    contents.iter().position(|entry| starts(entry) == Some(last))
 }
 
 fn flatten(entries: Vec<TocEntryDto>, depth: usize, out: &mut Vec<(usize, TocEntryDto)>) {
@@ -113,9 +141,8 @@ impl App {
             return self.phone_sheet();
         }
         let (w, h) = (self.cv.width, self.cv.height);
-        let (size, leading) = self.settings.size.measures();
-        // Lines hold up to about 72 letters, and no more than are easy to follow.
-        let widest = size * 25.5;
+        let (size, leading) = self.settings.measures(false);
+        let widest = size * self.settings.margins.longest_line();
         let is_double = match self.settings.pages {
             Pages::One => false,
             // As long as both can still be read.
@@ -123,11 +150,11 @@ impl App {
             Pages::AsFit => w >= TWO_PAGES,
         };
         let (width, x) = if is_double {
-            let width = ((w - GUTTER) * 0.5 - 192.0).clamp(380.0, widest);
+            let width = ((w - GUTTER) * 0.5 - 192.0).min(widest).max(300.0);
             let left = (w - GUTTER) * 0.5 - width;
             (width, [left, left + width + GUTTER])
         } else {
-            let width = (w - 2.0 * EDGE).clamp(200.0, widest);
+            let width = (w - 2.0 * EDGE).min(widest).max(200.0);
             (width, [(w - width) * 0.5; 2])
         };
         let (width, x) = (width.floor(), x.map(f32::round));
@@ -144,16 +171,32 @@ impl App {
             base_font_size: size,
             ..Viewport::default()
         };
-        let style = ReaderStyle {
+        let style = self.page_style(size, leading, width);
+        let key = self.page_key(width, lines);
+        Sheet { is_double, x, top, width, leading, viewport, style, key }
+    }
+
+    /// `size` is that of the type, and `width` that of the page.
+    fn page_style(&self, size: f32, leading: f32, width: f32) -> ReaderStyle {
+        let align = match self.settings.align() {
+            // With only a few words in a line, there would be holes between them.
+            Align::Even if width >= size * FEW_WORDS => TextAlign::Justify,
+            _ => TextAlign::Left,
+        };
+        ReaderStyle {
             font_family: Some(families(self.settings.face, self.settings.kannada)),
             line_height: Some(leading / size),
-            text_align: Some(TextAlign::Justify),
+            text_align: Some(align),
             force_override: true,
             ..ReaderStyle::default()
-        };
-        let Settings { size, face, kannada, .. } = self.settings;
-        let key = format!("{width}/{lines}/{size:?}/{face:?}/{kannada:?}");
-        Sheet { is_double, x, top, width, leading, viewport, style, key }
+        }
+    }
+
+    /// Everything that where pages begin depends on.
+    fn page_key(&self, width: f32, lines: f32) -> String {
+        let Settings { size, lines: spacing, face, kannada, .. } = self.settings;
+        let align = self.settings.align();
+        format!("{width}/{lines}/{size:?}/{spacing:?}/{align:?}/{face:?}/{kannada:?}")
     }
 
     fn count_job(&self, index: usize, sheet: &Sheet, places: Vec<(u32, u32)>) -> CountJob {
@@ -214,7 +257,6 @@ impl App {
             starts_with_cover: false,
             contents,
             panel: None,
-            buttons: 0.0,
             note: None,
             marks: Marks::default(),
             back_to: None,
@@ -404,11 +446,8 @@ impl App {
     pub(crate) fn go_to(&mut self, chapter: u32, offset: u32, remember: bool) {
         let sheet = self.sheet();
         let Some(reader) = &mut self.reader else { return };
-        if remember && reader.at != Leaf::Cover {
-            if reader.history.len() == MAX_HISTORY {
-                reader.history.pop_front();
-            }
-            reader.history.push_back(reader.place);
+        if remember {
+            reader.remember_place();
         }
         reader.moved_at = Some(Instant::now());
         self.show_place(chapter, offset, &sheet);
@@ -463,9 +502,12 @@ impl App {
         self.leave_field();
         if let Some(reader) = &mut self.reader {
             reader.panel = (reader.panel != Some(panel)).then_some(panel);
+            // On a phone the panel rises from below.
+            self.phone.lowered = 300.0;
             reader.note = None;
             reader.marks.close();
         }
+        self.show_chosen_face();
     }
 
     // ── Input ────────────────────────────────────────────────────────────────
@@ -537,7 +579,7 @@ impl App {
         let reader = self.reader.as_ref()?;
         let (left, panel) = (reader.at, reader.panel);
         let is_right = sheet.is_double && x >= sheet.x[1] - GUTTER * 0.5;
-        if panel.is_some() && (is_right || !sheet.is_double) {
+        if panel == Some(Panel::Contents) && (is_right || !sheet.is_double) {
             return None;
         }
         let leaf = if is_right { self.after(left, sheet)? } else { left };
@@ -618,16 +660,17 @@ impl App {
         let palette = self.palette();
         let pages = self.book_pages(&sheet);
 
-        let covers_page = panel.is_some() && !sheet.is_double;
-        if !covers_page {
+        let has_contents = panel == Some(Panel::Contents);
+        if !has_contents || sheet.is_double {
             let mut shown = vec![(at, 0)];
             self.draw_leaf(at, 0, &sheet, pages.as_deref());
-            if sheet.is_double && panel.is_none() {
+            if sheet.is_double && !has_contents {
                 if let Some(right) = self.after(at, &sheet) {
                     self.draw_leaf(right, 1, &sheet, pages.as_deref());
                     shown.push((right, 1));
                 }
             }
+            self.draw_read_line(h - READ_LINE, &sheet);
             if panel.is_none() {
                 let margin = (sheet.x[0] - 2.0).max(EDGE);
                 self.zone(Rect::new(0.0, 90.0, margin, h - 180.0), Action::TurnBack);
@@ -636,59 +679,73 @@ impl App {
             let taken = self.draw_footnote(&sheet);
             self.draw_beside(&shown, &sheet, taken);
         }
-        if let Some(panel) = panel {
-            let left = if sheet.is_double { (w * 0.5).round() } else { 0.0 };
-            let area = Rect::new(left, 0.0, w - left, h);
-            self.cv.fill(area, palette.page);
-            self.zone(area, Action::Nothing);
-            match panel {
-                Panel::Type => self.draw_type_panel(area),
-                Panel::Contents => self.draw_contents(area, pages.as_deref()),
+        match panel {
+            Some(Panel::Contents) => {
+                let left = if sheet.is_double { (w * 0.5).round() } else { 0.0 };
+                let area = Rect::new(left, 0.0, w - left, h);
+                self.cv.fill(area, palette.page);
+                self.zone(area, Action::Nothing);
+                self.draw_contents(area, pages.as_deref());
+                let right = w - EDGE - self.text_width("Done", BODY);
+                self.button((right, 14.0, 44.0), "Done", BODY, palette.ink, Action::Panel(Panel::Contents));
             }
-            let right = w - EDGE - self.text_width("Done", T20);
-            self.button((right, 14.0, 44.0), "Done", T20, palette.ink, Action::Panel(panel));
+            Some(Panel::Type) => {
+                self.draw_reading_buttons();
+                self.draw_type_panel();
+            }
+            None => self.draw_reading_buttons(),
         }
-        self.draw_reading_buttons(at, panel.is_some());
     }
 
-    /// Close, and the panels: shown while the mouse is at the top of the window.
-    fn draw_reading_buttons(&mut self, at: Leaf, has_panel: bool) {
+    /// The line along the foot of the page, in the colour of the book's cover as far as it has
+    /// been read. It is the same line that the book stands on in the library.
+    fn draw_read_line(&mut self, y: f32, sheet: &Sheet) {
+        let part = self.part_read(sheet) as f32;
+        let right = sheet.x[usize::from(sheet.is_double)] + sheet.width;
+        self.draw_line_to(sheet.x[0], right, y, part);
+    }
+
+    fn draw_line_to(&mut self, left: f32, right: f32, y: f32, part: f32) {
+        let Some(index) = self.current_index() else { return };
+        let (line, ink) = (self.palette().line, self.line_colour(index));
+        self.cv.round_fill(Rect::new(left, y - 1.0, right - left, 2.0), 1.0, line);
+        let width = ((right - left) * part).max(3.0);
+        self.cv.round_fill(Rect::new(left, y - 1.5, width, 3.0), 1.5, ink);
+    }
+
+    /// The way back, the name of the book, and the panels.
+    fn draw_reading_buttons(&mut self) {
         let palette = self.palette();
-        let is_near = self.mouse.is_some_and(|(_, y)| y < TOP) || has_panel;
-        let step = self.seconds / 0.2;
-        let Some(reader) = &mut self.reader else { return };
-        let target = if is_near { 1.0 } else { 0.0 };
-        let change = (target - reader.buttons).clamp(-step, step);
-        reader.buttons += change;
-        let (opacity, can_go_back) = (reader.buttons, !reader.history.is_empty());
-        self.is_moving |= change != 0.0;
-        if opacity == 0.0 {
-            return;
-        }
-        // On the cover, the words stand on a strip of the page's colour.
-        if at == Leaf::Cover && !has_panel {
-            let strip = Rect::new(0.0, 0.0, self.cv.width, 72.0);
-            self.cv.fill(strip, palette.page.faded(opacity));
-        }
-        let ink = palette.ink.faded(opacity);
-        let mut x = EDGE;
-        x += self.button((x, 14.0, 44.0), "Close", T20, ink, Action::Close) + 36.0;
+        let w = self.cv.width;
+        let Some(index) = self.current_index() else { return };
+        let Some(reader) = &self.reader else { return };
+        let (can_go_back, is_open) = (!reader.history.is_empty(), reader.panel == Some(Panel::Type));
+        let home = if reader.back_to == Some(Screen::Notes) { "All notes" } else { "Shelves" };
+        let mut left = EDGE;
+        left += self.button((left, 14.0, 44.0), home, SMALL, palette.quiet, Action::Close) + 28.0;
         if can_go_back {
-            self.button((x, 14.0, 44.0), "Back", T20, ink, Action::GoBack);
+            left += self.button((left, 14.0, 44.0), "Back", SMALL, palette.quiet, Action::GoBack) + 28.0;
         }
-        if !has_panel {
-            let mut x = self.cv.width - EDGE;
-            for (words, panel) in [("Type", Panel::Type), ("Contents", Panel::Contents)] {
-                x -= self.text_width(words, T20);
-                self.button((x, 14.0, 44.0), words, T20, ink, Action::Panel(panel));
-                x -= 36.0;
-            }
-            let place = (x - self.text_width("Notes", T20), 14.0, 44.0);
-            if self.settings.hides_notes {
-                self.button(place, "Notes", T20, ink, Action::ToggleNotes);
-            } else {
-                self.link(place, "Notes", T20, ink, Action::ToggleNotes);
-            }
+        let aa = Type::size(17.0);
+        let mut right = w - EDGE - self.text_width("Aa", aa);
+        let ink = if is_open { palette.ink } else { palette.quiet };
+        self.button((right, 14.0, 44.0), "Aa", aa, ink, Action::Panel(Panel::Type));
+        right -= 28.0 + self.text_width("Notes", SMALL);
+        // Quieter while they are hidden.
+        if self.settings.hides_notes {
+            self.button((right, 14.0, 44.0), "Notes", SMALL, palette.quiet, Action::ToggleNotes);
+        } else {
+            self.link((right, 14.0, 44.0), "Notes", SMALL, palette.quiet, Action::ToggleNotes);
+        }
+        right -= 28.0 + self.text_width("Contents", SMALL);
+        let contents = Action::Panel(Panel::Contents);
+        self.button((right, 14.0, 44.0), "Contents", SMALL, palette.quiet, contents);
+        // In the middle of the window, with as much room at both sides.
+        let room = 2.0 * (w * 0.5 - left.max(w - right)) - 24.0;
+        if room > 80.0 {
+            let title = self.cv.setter.shorten(&self.lib.books[index].title, SMALL, room);
+            let x = (w - self.text_width(&title, SMALL)) * 0.5;
+            self.cv.text_in(x, 14.0, 44.0, &title, SMALL, palette.quiet);
         }
     }
 
@@ -698,7 +755,7 @@ impl App {
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
         let x = sheet.x[side];
-        let foot = self.cv.height - 62.0;
+        let foot = self.cv.height - 50.0;
         match self.engine.get_page(&id, chapter, page, sheet.viewport) {
             Ok(content) => {
                 self.draw_marks((chapter, page), side, sheet);
@@ -717,7 +774,7 @@ impl App {
             }
             Err(_) => {
                 let words = "This part of the book could not be read.";
-                self.cv.text_in(x, sheet.top, sheet.leading, words, T20, palette.quiet);
+                self.cv.text_in(x, sheet.top, sheet.leading, words, BODY, palette.quiet);
             }
         }
         if self.is_phone() {
@@ -725,10 +782,12 @@ impl App {
         }
         if let Some(pages) = pages {
             let before: u32 = pages.iter().take(chapter as usize).sum();
-            let number = (before + page + 1).to_string();
+            let (page, all) = (before + page + 1, pages.iter().sum());
+            let title = self.current_index().map_or("", |i| self.lib.books[i].title.as_str());
             // At the outer edges of a spread, and on the left of a single page.
-            let left = if side == 1 { x + sheet.width - self.text_width(&number, T20) } else { x };
-            self.cv.text_in(left, foot, 28.0, &number, T20, palette.quiet);
+            let words = if side == 1 { numerals(page, title) } else { place_words(page, all, title) };
+            let left = if side == 1 { x + sheet.width - self.text_width(&words, SMALL) } else { x };
+            self.cv.text_in(left, foot, 28.0, &words, SMALL, palette.quiet);
         }
     }
 
@@ -762,7 +821,7 @@ impl App {
                 match picture {
                     Some(picture) => self.cv.picture(&picture, r, self.picture_opacity()),
                     None if !alt.is_empty() && r.h >= sheet.leading => {
-                        let t = Type::size(18.0);
+                        let t = SMALL;
                         let words = self.cv.setter.shorten(alt, t, r.w);
                         self.cv.text_in(r.x, r.y, 24.0, &words, t, palette.quiet);
                     }
@@ -777,17 +836,15 @@ impl App {
         if self.paper() == Paper::Night { 0.75 } else { 1.0 }
     }
 
-    /// The cover fills the left side of the window, as when a real book lies open.
+    /// The cover is on the left, as when a real book lies open.
     fn draw_front_cover(&mut self, sheet: &Sheet) {
         let Some(index) = self.current_index() else { return };
-        let (w, h) = (self.cv.width, self.cv.height);
         let book = &self.lib.books[index];
-        let cover = book.cover;
-        let widest = if sheet.is_double { sheet.x[1] - 48.0 } else { w };
-        let ratio = book.cover_ratio();
-        let tall = h.min(widest / ratio);
-        let left = if sheet.is_double { 0.0 } else { (w - tall * ratio) * 0.5 };
-        let r = Rect::new(left, 0.0, tall * ratio, tall);
+        let (cover, ratio) = (book.cover, book.cover_ratio());
+        let room = (self.cv.height - READ_LINE - 32.0 - sheet.top).max(40.0);
+        let tall = room.min(sheet.width / ratio);
+        let left = sheet.x[0] + (sheet.width - tall * ratio) * 0.5;
+        let r = Rect::new(left, sheet.top + (room - tall) * 0.5, tall * ratio, tall);
         self.draw_cover(index, cover, r, r);
         if self.paper() == Paper::Night {
             self.cv.fill(r, self.palette().page.faded(0.25));
@@ -799,7 +856,7 @@ impl App {
         let palette = self.palette();
         let note = self.reader.as_ref()?.note.clone()?;
         let is_right = Some(note.leaf) != self.reader.as_ref().map(|r| r.at);
-        let t = Type::size(18.0);
+        let t = Type::page(18.0);
         let h = self.cv.height;
         let leading = if is_kannada(&note.text) { 27.0 } else { 22.0 };
         let margin = sheet.x[0] - 20.0 - 24.0;
@@ -843,45 +900,32 @@ impl App {
         is_beside.then_some((usize::from(is_right), y - height, y))
     }
 
-    fn draw_type_panel(&mut self, area: Rect) {
+    /// Typefaces, sizes and backgrounds, over the page that they change.
+    fn draw_type_panel(&mut self) {
         let palette = self.palette();
-        let x = area.x + if area.x > 0.0 { 48.0 } else { EDGE };
-        let (settings, current) = (self.settings, self.paper());
-        self.button((x, 14.0, 44.0), "All settings", T20, palette.ink, Action::OpenSettings);
-        let ink = |is_on: bool| if is_on { palette.ink } else { palette.quiet };
-        // In a low window the names stand closer together.
-        let papers = (area.h * 380.0 / 900.0).clamp(130.0, 420.0);
-        let row = ((area.h - papers - 76.0 - 80.0) / 3.0).clamp(44.0, 100.0);
-        let mut y = 76.0;
-        for face in Face::ALL {
-            let widest = (area.x + area.w - x - EDGE) / 7.0;
-            let size = if face == Face::Garamond { 68.0 } else { 58.0_f32 };
-            let t = Type::size(size.min(row * 0.8).min(widest)).face(face).tracked(-0.02);
-            self.button((x, y, row), face.name(), t, ink(face == settings.face), Action::Choose(Choice::Face(face)));
-            y += row;
+        let (w, h) = (self.cv.width, self.cv.height);
+        // Pressing anything else puts the panel away.
+        self.zone(Rect::new(0.0, 58.0, w, h), Action::Panel(Panel::Type));
+        let area = Rect::new((w - EDGE - 340.0).max(8.0), 62.0, 340.0, 462.0);
+        self.draw_raised(area, 14.0);
+        self.zone(area, Action::Nothing);
+        let (x, right) = (area.x + 22.0, area.x + area.w - 22.0);
+        let y = self.draw_type_controls(x, right, area.y + 22.0) + 10.0;
+        self.button((x, y, 44.0), "All settings", BODY, palette.quiet, Action::OpenSettings);
+    }
+
+    /// A surface that lies over the page.
+    fn draw_raised(&mut self, area: Rect, radius: f32) {
+        let is_dark = self.paper() == Paper::Night;
+        let palette = self.palette();
+        // A soft shadow, of thin layers. At night the surface is lighter than the page instead.
+        for i in 1..=if is_dark { 0 } else { 9_u8 } {
+            let out = f32::from(i) * 2.0;
+            let r = Rect::new(area.x - out, area.y - out + 2.0, area.w + 2.0 * out, area.h + 2.0 * out);
+            self.cv.round_fill(r, radius + out, palette.ink.faded(0.007));
         }
-        y += 24.0;
-        let mut left = x;
-        for (size, px) in Size::ALL.into_iter().zip([20.0, 26.0, 34.0]) {
-            let t = Type::size(px).face(settings.face);
-            // On one baseline, whatever their size.
-            let top = y + 40.0 - self.cv.setter.baseline(t, 64.0);
-            let color = ink(size == settings.size);
-            left += self.button((left, top, 64.0), size.name(), t, color, Action::Choose(Choice::Size(size))) + 52.0;
-        }
-        let start = area.x + if area.x > 0.0 { 30.0 } else { 0.0 };
-        let width = (area.x + area.w - start) / Paper::ALL.len() as f32;
-        for (i, paper) in Paper::ALL.into_iter().enumerate() {
-            let colors = paper.palette();
-            let r = Rect::new(start + i as f32 * width, area.h - papers, width, papers);
-            self.cv.fill(r, colors.page);
-            let (x, top) = (r.x + 18.0_f32.min(width * 0.15), area.h - 28.0 - 28.0);
-            let name_width = self.cv.text_in(x, top, 28.0, paper.name(), T20, colors.ink);
-            if paper == current {
-                self.underline(x, top, 28.0, name_width, T20, colors.ink);
-            }
-            self.zone(r, Action::Choose(Choice::Paper(paper)));
-        }
+        self.cv.round_fill(area, radius, if is_dark { RAISED_AT_NIGHT } else { palette.page });
+        self.cv.round_outline(area, radius, 1.0, palette.line);
     }
 
     fn draw_contents(&mut self, area: Rect, pages: Option<&[u32]>) {
@@ -892,12 +936,11 @@ impl App {
         let x = area.x + if area.x > 0.0 { 48.0 } else { EDGE };
         let right = area.x + area.w - EDGE;
         let list = Rect::new(area.x, TOP, area.w, area.h - TOP);
-        let t = Type::size(23.0);
+        let t = Type::size(16.0);
         let height = |entry: &TocEntryDto| if is_kannada(&entry.title) { 42.0 } else { 36.0 };
         let total: f32 = contents.iter().map(|(_, e)| height(e)).sum::<f32>() + 48.0;
         let at = self.scrolled(ScrollId::Contents, list, false, total - list.h);
-        // The last entry that starts in or before the chapter on screen.
-        let current = contents.iter().rposition(|(_, e)| e.spine_index.is_some_and(|c| c <= here));
+        let current = entry_at(&contents, here);
         self.cv.push_clip(list);
         let mut y = list.y - at;
         for (i, (depth, entry)) in contents.iter().enumerate() {
@@ -913,12 +956,12 @@ impl App {
                 .filter(|_| entry.fragment.is_none())
                 .map(|(pages, c)| pages.iter().take(c as usize).sum::<u32>() + 1);
             let number = page.map(|p| p.to_string()).unwrap_or_default();
-            let number_width = self.text_width(&number, T20);
+            let number_width = self.text_width(&number, BODY);
             let left = x + (*depth).min(5) as f32 * 28.0;
             let title = self.cv.setter.shorten(&entry.title, t, right - left - number_width - 24.0);
             let baseline = r.y + self.cv.setter.baseline(t, r.h);
             self.cv.text(left, baseline, &title, t, ink);
-            self.cv.text(right - number_width, baseline, &number, T20, ink);
+            self.cv.text(right - number_width, baseline, &number, BODY, ink);
             if entry.spine_index.is_some() {
                 self.zone(r, Action::Contents(i));
             }
