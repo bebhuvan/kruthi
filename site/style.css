@@ -175,3 +175,4 @@ article .verse{text-align:left;line-height:39.5px}
   .close{position:fixed}.turn{position:fixed;inset:auto 0 0;height:60px;background:var(--page);display:flex;justify-content:space-between;padding:8px var(--edge)}.turn button,.turn button:first-child{position:static}
 }
 @media(prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}
+main.plain{max-width:42rem;margin:3rem auto;padding:0 1.25rem 4rem}
