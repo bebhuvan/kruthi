@@ -193,6 +193,7 @@ fn links_without_an_exact_place_lead_to_the_start() {
             chapter_index,
             char_offset: 0,
             page_index: 0,
+            picture: Some(0),
             is_exact,
         };
         assert_eq!(reader.place(0, label), expected, "{label}");

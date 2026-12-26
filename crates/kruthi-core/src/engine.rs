@@ -15,19 +15,19 @@ use kruthi_epub::{
     ReaderStyle,
 };
 use kruthi_layout::{
-    layout_chapter, resolve_cfi, DisplayItem, HighlightAnchor as LayoutAnchor,
+    layout_chapter, resolve_cfi, HighlightAnchor as LayoutAnchor,
     FontFace, FontId, FontSet, GlyphRun, ProportionalMeasurer, Rect, ResolutionTier, TextMeasurer,
     Viewport,
 };
 use kruthi_store::{
-    BookCard, BookIdentity, BookRecord, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
+    BookCard, BookIdentity, BookRecord, HighlightAnchor, HighlightRecord, MergeReport, NoteRecord, ReadingProgress, SearchDocument,
     Locator as StoreLocator, SearchHit, Shelf, Store, SyncOp,
 };
 
 use crate::adapters::{
     built_context_to_dto, chapter_layout_to_summary, highlight_to_ai, hit_test_to_dto,
     layout_anchor_to_store, metadata_to_dto, page_to_dto, search_hit_to_ai,
-    store_anchor_to_layout, store_locator_to_reading_position, toc_to_dtos, usize_to_u32,
+    store_anchor_to_layout, stored_picture, store_locator_to_reading_position, toc_to_dtos, usize_to_u32,
 };
 use crate::anchoring::{anchor_for_position, reading_cost, Finder, Location};
 use crate::cache::{
@@ -41,21 +41,39 @@ use crate::types::{
     SpoilerFreeContextDto, TocEntryDto,
 };
 
-/// The text before and after a position, or `None` if its chapter cannot be read.
-fn text_around(source: &dyn BookSource, position: &StoreLocator) -> Option<(String, String)> {
-    let doc = source.load_chapter(position.chapter_index as usize, &ReaderStyle::default()).ok()?;
-    let at = position.char_offset as usize;
-    let start = at.saturating_sub(POSITION_CONTEXT_CHARS);
-    let mut chars = doc.plain_text.chars().skip(start);
-    let before = chars.by_ref().take(at - start).collect();
-    Some((before, chars.take(POSITION_CONTEXT_CHARS).collect()))
-}
-
 struct OpenBookEntry {
     source: Box<dyn BookSource>,
     page_progression_direction: PageProgressionDirection,
     /// Where highlights are in this file. The text cannot change while it is open.
     finder: Mutex<Finder>,
+    /// The text of the chapter asked for last. Reading it takes far longer than a frame.
+    text: Mutex<Option<(u32, Arc<str>)>>,
+}
+
+/// Up to [`POSITION_CONTEXT_CHARS`] on each side of a position in the text of a chapter.
+fn text_around(text: &str, char_offset: u32) -> (String, String) {
+    let at = text.char_indices().nth(char_offset as usize).map_or(text.len(), |(byte, _)| byte);
+    let start = text[..at].char_indices().rev().take(POSITION_CONTEXT_CHARS).last();
+    let before = &text[start.map_or(at, |(byte, _)| byte)..at];
+    (before.to_string(), text[at..].chars().take(POSITION_CONTEXT_CHARS).collect())
+}
+
+/// Where the text that was `before` and `after` a position is now.
+fn find_position(
+    source: &dyn BookSource,
+    finder: &mut Finder,
+    position: &StoreLocator,
+    before: &str,
+    after: &str,
+) -> Option<(u32, u32)> {
+    let (chapter, offset) = (position.chapter_index as usize, position.char_offset as usize);
+    let Some((anchor, offset_in_quote)) = anchor_for_position(chapter, offset, before, after) else {
+        // A chapter of pictures has no words to look for.
+        return (chapter < source.chapter_count()).then_some(position.position_key());
+    };
+    let found = finder.locate(source, &anchor)?;
+    let offset = (found.start_char + offset_in_quote).min(found.end_char);
+    Some((usize_to_u32(found.chapter_index), usize_to_u32(offset)))
 }
 
 /// How much text around the reading position is used to find it in a new edition.
@@ -78,8 +96,6 @@ pub struct KruthiEngine {
     open_books: HashMap<String, OpenBookEntry>,
     measurer: Box<dyn TextMeasurer>,
     layout_cache: ChapterLayoutCache,
-    /// The text that was asked for last, as it is often asked for again.
-    last_text: Mutex<Option<(String, u32, Arc<str>)>>,
     reader_style: ReaderStyle,
 }
 
@@ -116,7 +132,6 @@ impl KruthiEngine {
             open_books: HashMap::new(),
             measurer: Box::new(ProportionalMeasurer),
             layout_cache: ChapterLayoutCache::default(),
-            last_text: Mutex::default(),
             reader_style: ReaderStyle::default(),
         }
     }
@@ -306,15 +321,10 @@ impl KruthiEngine {
         // unknown and another device has opened the book since, it may be out of date.
         let index_outdated = edition_changed || (opened.is_none() && record.file_hash.is_some());
         if index_outdated && self.store.is_indexed(&book_id)? {
-            self.carry_over_progress(&book_id, opened, None, &fingerprint, source.as_ref())?;
+            self.carry_over_progress(&book_id, opened, &fingerprint, source.as_ref())?;
             self.store.clear_index(&book_id)?;
         } else if edition_changed {
-            let old = opened.or_else(|| record.file_hash.clone());
-            // Its file, if it is still there and has not been replaced.
-            let file = record.file_path.as_deref().and_then(|path| EpubBook::open(path).ok());
-            if let Some(file) = file.filter(|file| Some(file.content_fingerprint()) == old) {
-                self.carry_over_progress(&book_id, old, Some(&file), &fingerprint, source.as_ref())?;
-            }
+            self.carry_over_progress(&book_id, None, &fingerprint, source.as_ref())?;
         }
         if edition_changed || restored {
             record.word_count = 0; // Not counted yet.
@@ -348,13 +358,14 @@ impl KruthiEngine {
         let toc = toc_to_dtos(source.toc());
         let warnings = source.warnings().to_vec();
 
-        self.forget_pages(&book_id);
+        self.layout_cache.invalidate_book(&book_id);
         self.open_books.insert(
             book_id.clone(),
             OpenBookEntry {
                 source,
                 page_progression_direction: direction,
                 finder: Mutex::default(),
+                text: Mutex::default(),
             },
         );
 
@@ -372,51 +383,37 @@ impl KruthiEngine {
 
     /// Move the reading position to the same text in a new edition.
     ///
-    /// The old text comes from the file of the `old` edition, or else from the search index,
-    /// which belongs to it.
-    /// If the position is from another edition or its text is gone, it stays as it is.
+    /// The old text was saved with the position. If it was not, it comes from the search index,
+    /// which belongs to the `indexed` edition. If the position is from another edition or its
+    /// text is gone, it stays as it is.
     fn carry_over_progress(
         &mut self,
         book_id: &str,
-        old: Option<String>,
-        old_file: Option<&dyn BookSource>,
+        indexed: Option<String>,
         new_edition: &Option<String>,
         source: &dyn BookSource,
     ) -> Result<(), KruthiError> {
         let Some(mut progress) = self.store.get_reading_progress(book_id)? else {
             return Ok(());
         };
-        // Positions saved before editions were recorded are taken to be from this device.
-        if progress.edition.is_some()
-            && (progress.edition != old || progress.edition == *new_edition)
-        {
+        if progress.edition.is_some() && progress.edition == *new_edition {
             return Ok(());
         }
         let position = &progress.locator;
-        let around = match old_file {
-            Some(file) => text_around(file, position),
-            None => self.store.indexed_text_around(book_id, position, POSITION_CONTEXT_CHARS)?,
-        };
-        let Some((before, after)) = around else {
-            return Ok(());
-        };
-        let anchor = anchor_for_position(
-            position.chapter_index as usize,
-            position.char_offset as usize,
-            &before,
-            &after,
-        );
-        let Some((anchor, offset_in_quote)) = anchor else {
-            return Ok(());
-        };
-        if let Some(found) = Finder::default().locate(source, &anchor) {
-            let offset = (found.start_char + offset_in_quote).min(found.end_char);
-            progress.locator = StoreLocator::new(
-                usize_to_u32(found.chapter_index),
-                usize_to_u32(offset),
-                None,
-            );
+        let mut near = None;
+        if progress.edition.is_some() && !(progress.before.is_empty() && progress.after.is_empty()) {
+            near = Some((progress.before.clone(), progress.after.clone()));
+        } else if progress.edition.is_none() || progress.edition == indexed {
+            // Positions saved before editions were recorded are taken to be from this device.
+            near = self.store.indexed_text_around(book_id, position, POSITION_CONTEXT_CHARS)?;
+        }
+        let Some((before, after)) = near else { return Ok(()) };
+        let mut finder = Finder::default();
+        if let Some((chapter, offset)) = find_position(source, &mut finder, position, &before, &after) {
+            progress.locator = StoreLocator::new(chapter, offset, position.cfi.clone());
             progress.edition.clone_from(new_edition);
+            progress.before = before;
+            progress.after = after;
             progress.updated_at = now_epoch_ms();
             self.store.set_reading_progress(&progress)?;
         }
@@ -427,6 +424,17 @@ impl KruthiEngine {
     fn find_highlight(entry: &OpenBookEntry, highlight: &HighlightRecord) -> Option<Location> {
         // A panic elsewhere leaves only cached results behind, so they stay usable.
         let mut finder = entry.finder.lock().unwrap_or_else(PoisonError::into_inner);
+        let HighlightAnchor { start, exact, prefix, suffix, .. } = &highlight.anchor;
+        if exact.is_empty() && stored_picture(start).is_some() {
+            let found = find_position(&*entry.source, &mut finder, start, prefix, suffix)?;
+            return Some(Location {
+                chapter_index: found.0 as usize,
+                start_char: found.1 as usize,
+                end_char: found.1 as usize,
+                tier: ResolutionTier::TextQuote,
+                confidence: 1.0,
+            });
+        }
         finder.locate_highlight(
             entry.source.as_ref(),
             &highlight.id,
@@ -434,15 +442,9 @@ impl KruthiEngine {
         )
     }
 
-    /// Forget what was made from the file of a book, which is closed or replaced.
-    fn forget_pages(&mut self, book_id: &str) {
-        self.layout_cache.invalidate_book(book_id);
-        *self.last_text.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
-    }
-
     /// Close an open book and evict its entries from the chapter layout cache.
     pub fn close_book(&mut self, book_id: &str) -> bool {
-        self.forget_pages(book_id);
+        self.layout_cache.invalidate_book(book_id);
         self.open_books.remove(book_id).is_some()
     }
 
@@ -488,7 +490,7 @@ impl KruthiEngine {
     /// Soft-delete a book from the library, clear its FTS5 chunks, close it,
     /// and evict its layout cache entries.
     pub fn delete_book(&mut self, book_id: &str) -> Result<bool, KruthiError> {
-        self.forget_pages(book_id);
+        self.layout_cache.invalidate_book(book_id);
         self.open_books.remove(book_id);
         Ok(self.store.delete_book(book_id)?)
     }
@@ -592,7 +594,10 @@ impl KruthiEngine {
                 page_index,
                 page_count,
             })?;
-        Ok(page_to_dto(page))
+        let mut dto = page_to_dto(page);
+        let picture = cached.layout.image_at_top(page_index as usize);
+        dto.picture = picture.map(|(offset, n)| (usize_to_u32(offset), usize_to_u32(n)));
+        Ok(dto)
     }
 
     /// Glyphs to draw for the text of a page. Each run names the item of
@@ -679,48 +684,38 @@ impl KruthiEngine {
     }
 
     /// The text of a chapter, which character offsets count along.
-    pub fn chapter_text(&self, book_id: &str, chapter_index: u32) -> Result<String, KruthiError> {
-        let source = &self.open_entry(book_id)?.source;
-        let mut last = self.last_text.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, _, text)) = last.as_ref().filter(|(id, chapter, _)| id == book_id && *chapter == chapter_index) {
-            return Ok(text.to_string());
+    pub fn chapter_text(&self, book_id: &str, chapter_index: u32) -> Result<Arc<str>, KruthiError> {
+        let entry = self.open_entry(book_id)?;
+        let mut last = entry.text.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, text)) = last.as_ref().filter(|(known, _)| *known == chapter_index) {
+            return Ok(Arc::clone(text));
         }
-        let text = source.load_chapter(chapter_index as usize, &ReaderStyle::default())?.plain_text;
-        *last = Some((book_id.to_string(), chapter_index, text.as_str().into()));
+        let doc = entry.source.load_chapter(chapter_index as usize, &ReaderStyle::default())?;
+        let text: Arc<str> = doc.plain_text.into();
+        *last = Some((chapter_index, Arc::clone(&text)));
         Ok(text)
     }
 
-    /// The place where a page begins, which leads back to it at any size: its first character,
-    /// or its picture if it has no words.
-    pub fn page_start(
-        &mut self,
-        book_id: &str,
-        chapter_index: u32,
-        page_index: u32,
-        viewport: Viewport,
-    ) -> Result<CoreLocator, KruthiError> {
-        let cached = self.get_or_layout_chapter(book_id, chapter_index, &viewport)?;
-        let pages = &cached.layout.pages;
-        let page = pages.get(page_index as usize).ok_or(KruthiError::PageOutOfBounds {
-            page_index,
-            page_count: usize_to_u32(pages.len()),
-        })?;
-        let pictures = |page: &kruthi_layout::PageDisplayList| -> Vec<usize> {
-            let offset = |item: &DisplayItem| match item {
-                DisplayItem::Image { char_offset_start, .. } => Some(*char_offset_start),
-                _ => None,
-            };
-            page.items.iter().filter_map(offset).collect()
-        };
-        if page.char_offset_start == page.char_offset_end {
-            if let Some(&offset) = pictures(page).first() {
-                let before = pages[..page_index as usize].iter().flat_map(pictures);
-                let nth = before.filter(|&at| at == offset).count();
-                let place = CoreLocator::new(chapter_index, usize_to_u32(offset));
-                return Ok(place.at_picture(usize_to_u32(nth)));
+    /// The text of every chapter, to look for words in. One that is empty here may be a chapter
+    /// that cannot be read, that is in the book a second time, or that comes after more text
+    /// than any real book has.
+    pub fn book_text(&self, book_id: &str) -> Result<Vec<String>, KruthiError> {
+        let source = &*self.open_entry(book_id)?.source;
+        let mut cost_left = MAX_READING_COST;
+        let read = |chapter: usize| {
+            if cost_left == 0 || source.is_repeated_chapter(chapter) {
+                return String::new();
             }
-        }
-        Ok(CoreLocator::new(chapter_index, usize_to_u32(page.char_offset_start)))
+            let text = source.search_document(chapter).map(|doc| doc.plain_text).unwrap_or_default();
+            cost_left = cost_left.saturating_sub(reading_cost(source, chapter, text.len()));
+            text
+        };
+        Ok((0..source.chapter_count()).map(read).collect())
+    }
+
+    /// The file of a chapter inside the book. A book can list one more than once.
+    pub fn chapter_file(&self, book_id: &str, chapter_index: u32) -> Option<&str> {
+        self.open_books.get(book_id)?.source.chapter_href(chapter_index as usize)
     }
 
     /// Resolve a [`CoreLocator`] (supporting CFI or character offset) to a
@@ -739,19 +734,7 @@ impl KruthiEngine {
             });
         }
 
-        if let Some(nth) = locator.picture() {
-            let cached = self.get_or_layout_chapter(book_id, locator.chapter_index, &viewport)?;
-            let page = cached.layout.page_for_image(locator.char_offset as usize, nth as usize);
-            return Ok(ResolvedLocatorDto {
-                chapter_index: locator.chapter_index,
-                char_offset: locator.char_offset,
-                page_index: page.map_or(0, usize_to_u32),
-                cfi: locator.cfi,
-                href: locator.href,
-            });
-        }
-
-        let resolved_offset = if let Some(ref cfi) = locator.cfi {
+        let resolved_offset = if let Some(cfi) = locator.cfi.as_ref().filter(|_| locator.picture.is_none()) {
             let entry = self.open_entry(book_id)?;
             let doc = entry
                 .source
@@ -765,11 +748,11 @@ impl KruthiEngine {
         };
 
         let cached = self.get_or_layout_chapter(book_id, locator.chapter_index, &viewport)?;
-        let page_index = cached
-            .layout
-            .page_for_char_offset(resolved_offset as usize)
-            .map(usize_to_u32)
-            .unwrap_or(0);
+        let page_index = match locator.picture {
+            Some(n) => cached.layout.page_for_image(resolved_offset as usize, n as usize),
+            None => cached.layout.page_for_char_offset(resolved_offset as usize),
+        };
+        let page_index = page_index.map_or(0, usize_to_u32);
 
         let href = locator.href.or_else(|| {
             self.open_books
@@ -859,6 +842,12 @@ impl KruthiEngine {
             chapter_index,
             char_offset: usize_to_u32(place.char_offset),
             page_index: page_index.map_or(0, usize_to_u32),
+            picture: match place.content {
+                // Before any picture that opens the chapter.
+                PlaceContent::ChapterStart => Some(0),
+                PlaceContent::Image(skip) => Some(usize_to_u32(skip)),
+                PlaceContent::Text => None,
+            },
             is_exact: place.is_exact,
         })
     }
@@ -1024,7 +1013,20 @@ impl KruthiEngine {
         locator: CoreLocator,
         percentage: f64,
     ) -> Result<ReadingProgress, KruthiError> {
+        let near = self.chapter_text(book_id, locator.chapter_index);
+        let (before, after) = match near {
+            Ok(text) => text_around(&text, locator.char_offset),
+            // The book is not open, for example when it is marked as finished.
+            Err(_) => match self.store.get_reading_progress(book_id)? {
+                Some(known) if known.locator.position_key() == (locator.chapter_index, locator.char_offset) => {
+                    (known.before, known.after)
+                }
+                _ => Default::default(),
+            },
+        };
         let progress = ReadingProgress {
+            before,
+            after,
             book_id: book_id.to_string(),
             locator: (&locator).into(),
             percentage,
@@ -1141,6 +1143,36 @@ impl KruthiEngine {
         self.create_highlight_from_range(book_id, chapter_index, start_char, end_char, BOOKMARK)
     }
 
+    /// Put a bookmark on the page that begins with a picture and has no words. `picture` is
+    /// [`CoreLocator::picture`].
+    pub fn create_picture_bookmark(
+        &mut self,
+        book_id: &str,
+        chapter_index: u32,
+        char_offset: u32,
+        picture: u32,
+    ) -> Result<HighlightRecord, KruthiError> {
+        let (prefix, suffix) = text_around(&self.chapter_text(book_id, chapter_index)?, char_offset);
+        let place = CoreLocator::new(chapter_index, char_offset).with_picture(Some(picture));
+        let now = now_epoch_ms();
+        let record = HighlightRecord {
+            id: String::new(),
+            book_id: book_id.to_string(),
+            anchor: HighlightAnchor {
+                start: (&place).into(),
+                end: (&place).into(),
+                prefix,
+                exact: String::new(),
+                suffix,
+            },
+            color: BOOKMARK.to_string(),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        Ok(self.store.create_highlight(&record)?)
+    }
+
     /// Bookmarks of a book, in reading order.
     pub fn list_bookmarks(&self, book_id: &str) -> Result<Vec<HighlightRecord>, KruthiError> {
         let mut all = self.store.list_highlights(book_id)?;
@@ -1151,6 +1183,33 @@ impl KruthiEngine {
     /// Where the bookmarks of an open book are, as in [`Self::resolve_highlights`].
     pub fn resolve_bookmarks(&self, book_id: &str) -> Result<Vec<ResolvedHighlightDto>, KruthiError> {
         self.resolve_all(book_id, self.list_bookmarks(book_id)?)
+    }
+
+    /// Change the note on a highlight from the text it had when the change was begun, and return
+    /// what is kept. If it was changed elsewhere since, such as in a second window, both are.
+    pub fn change_highlight_note(
+        &mut self,
+        highlight_id: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<String, KruthiError> {
+        let book_id = self.store.get_highlight(highlight_id)?.map(|h| h.book_id).unwrap_or_default();
+        let notes = self.store.list_notes(&book_id)?;
+        let now = notes.into_iter().find(|n| n.highlight_id.as_deref() == Some(highlight_id)).map(|n| n.body);
+        let now = now.unwrap_or_default();
+        let text = if now == before || now == after || now.is_empty() {
+            after.to_string()
+        } else if after.is_empty() {
+            return Ok(now);
+        } else {
+            format!("{now} / {after}")
+        };
+        if text.is_empty() {
+            self.delete_highlight_note(highlight_id)?;
+        } else {
+            self.update_highlight_note(highlight_id, &text)?;
+        }
+        Ok(text)
     }
 
     /// Create or update the note attached to `highlight_id`.
@@ -1277,6 +1336,7 @@ impl KruthiEngine {
                     resolved: true,
                     start_char: Some(usize_to_u32(start_char)),
                     end_char: Some(usize_to_u32(end_char)),
+                    picture: stored_picture(&hl.anchor.start),
                     tier: Some(tier),
                     confidence: Some(confidence),
                     page_index,
@@ -1289,6 +1349,7 @@ impl KruthiEngine {
                 resolved: false,
                 start_char: None,
                 end_char: None,
+                picture: None,
                 tier: None,
                 confidence: None,
                 page_index: None,
@@ -1323,8 +1384,7 @@ impl KruthiEngine {
             let (from, to) = (start.char_offset, end.char_offset);
             let is_there = end.chapter_index == index
                 && chapter.as_ref().and_then(|(_, doc)| doc.as_ref()).is_some_and(|doc| {
-                    LayoutAnchor::from_char_range(doc, from as usize, to as usize)
-                        .is_some_and(|anchor| anchor.quote.exact == highlight.anchor.exact)
+                    store_anchor_to_layout(&highlight.anchor).is_at(doc, from as usize, to as usize)
                 });
             let location = if is_there {
                 Some(Location {
@@ -1343,6 +1403,7 @@ impl KruthiEngine {
                 resolved: location.is_some(),
                 start_char: location.as_ref().map(|l| usize_to_u32(l.start_char)),
                 end_char: location.as_ref().map(|l| usize_to_u32(l.end_char)),
+                picture: stored_picture(&highlight.anchor.start),
                 tier: location.as_ref().map(|l| l.tier),
                 confidence: location.as_ref().map(|l| l.confidence),
                 page_index: None,

@@ -83,9 +83,11 @@ pub struct CoreLocator {
     pub char_offset: u32,
     pub cfi: Option<String>,
     pub href: Option<String>,
+    /// For a picture at `char_offset`: the number of others before it at the same offset.
+    /// The text there can be on a later page.
+    #[serde(default)]
+    pub picture: Option<u32>,
 }
-
-const PICTURE: &str = "kruthi:picture:";
 
 impl CoreLocator {
     pub fn new(chapter_index: u32, char_offset: u32) -> Self {
@@ -94,6 +96,7 @@ impl CoreLocator {
             char_offset,
             cfi: None,
             href: None,
+            picture: None,
         }
     }
 
@@ -102,15 +105,9 @@ impl CoreLocator {
         self
     }
 
-    /// At the picture with this number, from 0, among those with the same character offset.
-    /// It is kept as a CFI that older versions do not know, so that they use the offset.
-    pub fn at_picture(self, nth: u32) -> Self {
-        self.with_cfi(format!("{PICTURE}{nth}"))
-    }
-
-    /// See [`Self::at_picture`].
-    pub fn picture(&self) -> Option<u32> {
-        self.cfi.as_deref()?.strip_prefix(PICTURE)?.parse().ok()
+    pub fn with_picture(mut self, picture: Option<u32>) -> Self {
+        self.picture = picture;
+        self
     }
 
     pub fn with_href(mut self, href: impl Into<String>) -> Self {
@@ -232,6 +229,8 @@ pub struct PageDto {
     pub char_offset_start: u32,
     pub char_offset_end: u32,
     pub items: Vec<DisplayItemDto>,
+    /// If the page begins with a picture: its offset and [`CoreLocator::picture`].
+    pub picture: Option<(u32, u32)>,
 }
 
 /// Owned, FFI-ready result of hit-testing `(x, y)` on a page.
@@ -277,6 +276,8 @@ pub struct PlaceDto {
     pub chapter_index: u32,
     pub char_offset: u32,
     pub page_index: u32,
+    /// As in [`CoreLocator::picture`].
+    pub picture: Option<u32>,
     /// False if the chapter does not have the exact place, so this is its start.
     pub is_exact: bool,
 }
@@ -300,6 +301,8 @@ pub struct ResolvedHighlightDto {
     pub resolved: bool,
     pub start_char: Option<u32>,
     pub end_char: Option<u32>,
+    /// As in [`CoreLocator::picture`], for a bookmark on a page without words.
+    pub picture: Option<u32>,
     pub tier: Option<ResolutionTier>,
     pub confidence: Option<f32>,
     pub page_index: Option<u32>,

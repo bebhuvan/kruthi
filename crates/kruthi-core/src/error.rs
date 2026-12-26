@@ -43,6 +43,10 @@ pub enum KruthiError {
     #[error("{0}")]
     TooLarge(String),
 
+    /// The library was changed by a later version, which keeps more in it.
+    #[error("this library was made by a newer Kruthi")]
+    NewerLibrary,
+
     #[error("storage error: {0}")]
     Store(String),
 
@@ -66,6 +70,7 @@ impl KruthiError {
             Self::DrmProtected => "DRM_PROTECTED",
             Self::TooLarge(_) => "TOO_LARGE",
             Self::Cfi(_) => "CFI_ERROR",
+            Self::NewerLibrary => "NEWER_LIBRARY",
             Self::Store(_) => "STORE_ERROR",
             Self::Ai(_) => "AI_ERROR",
             Self::Io(_) => "IO_ERROR",
@@ -106,6 +111,7 @@ impl From<StoreError> for KruthiError {
             StoreError::InvalidInput(msg)
             | StoreError::InvalidSearchQuery(msg)
             | StoreError::InvalidSyncOp(msg) => Self::InvalidArgument(msg),
+            StoreError::UnsupportedSchemaVersion { .. } => Self::NewerLibrary,
             other => Self::Store(other.to_string()),
         }
     }

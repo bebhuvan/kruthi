@@ -15,4 +15,5 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+kruthi-ai = { workspace = true, features = ["http-ureq"] }
 zip.workspace = true

@@ -156,6 +156,7 @@ pub fn page_to_dto(page: &PageDisplayList) -> PageDto {
         char_offset_start: usize_to_u32(page.char_offset_start),
         char_offset_end: usize_to_u32(page.char_offset_end),
         items: page.items.iter().map(display_item_to_dto).collect(),
+        picture: None,
     }
 }
 
@@ -226,6 +227,7 @@ impl From<&LayoutLocator> for CoreLocator {
             char_offset: usize_to_u32(loc.char_offset),
             cfi: loc.cfi.clone(),
             href: loc.href.clone(),
+            picture: None,
         }
     }
 }
@@ -241,9 +243,19 @@ impl From<&CoreLocator> for LayoutLocator {
     }
 }
 
+/// Before the number of a picture where the library keeps the CFI of a place. Versions of
+/// Kruthi that do not know it use the offset instead, as for any CFI they cannot follow.
+const PICTURE: &str = "picture:";
+
+/// [`CoreLocator::picture`] of a stored place.
+pub fn stored_picture(loc: &StoreLocator) -> Option<u32> {
+    loc.cfi.as_deref()?.strip_prefix(PICTURE)?.parse().ok()
+}
+
 impl From<&CoreLocator> for StoreLocator {
     fn from(loc: &CoreLocator) -> Self {
-        StoreLocator::new(loc.chapter_index, loc.char_offset, loc.cfi.clone())
+        let picture = loc.picture.map(|n| format!("{PICTURE}{n}"));
+        StoreLocator::new(loc.chapter_index, loc.char_offset, picture.or_else(|| loc.cfi.clone()))
     }
 }
 
@@ -252,8 +264,9 @@ impl From<&StoreLocator> for CoreLocator {
         Self {
             chapter_index: loc.chapter_index,
             char_offset: loc.char_offset,
-            cfi: loc.cfi.clone(),
+            cfi: loc.cfi.clone().filter(|cfi| !cfi.starts_with(PICTURE)),
             href: None,
+            picture: stored_picture(loc),
         }
     }
 }

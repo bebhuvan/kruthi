@@ -557,3 +557,65 @@ fn dropping_a_page_from_the_reading_order_changes_the_edition() {
             .edition_changed
     );
 }
+
+#[test]
+fn position_follows_the_text_without_an_index() {
+    let folder = Folder::new("edition-plain");
+    let mut engine = KruthiEngine::open_in_memory().unwrap();
+    let old = engine.open_book(&folder.add("1.epub", &novel())).unwrap();
+    let position = THREE.find("the house").unwrap() as u32;
+    engine.set_reading_progress(&old.book_id, CoreLocator::new(2, position), 0.9).unwrap();
+    engine.close_book(&old.book_id);
+    // The book is closed, so its words cannot be read again.
+    engine.set_reading_progress(&old.book_id, CoreLocator::new(2, position), 1.0).unwrap();
+
+    let mut second = novel();
+    second.chapters.insert(0, FOREWORD.to_string());
+    second.chapters[3] = format!("New opening. {THREE}");
+    let new = engine.open_book(&folder.add("2.epub", &second)).unwrap();
+    assert_eq!(new.book_id, old.book_id);
+    let place = engine.get_reading_progress(&new.book_id).unwrap().unwrap().locator;
+    assert_eq!((place.chapter_index, place.char_offset), (3, position + "New opening. ".len() as u32));
+}
+
+#[test]
+fn marks_on_common_words_do_not_move_to_other_ones() {
+    let folder = Folder::new("refrain");
+    let refrain = "Glory be to the sea, and to the wind upon it, for ever and ever";
+    let verse = |n: &str, line: &str| format!("{n} {line} is where we begin to sing. {refrain}. So ends {line}.");
+    let verses = [verse("One", "the harbour"), verse("Two", "the island"), verse("Six", "the return")];
+    let text = verses.join(" ");
+    let mut engine = KruthiEngine::open_in_memory().unwrap();
+    let old = engine.open_book(&folder.add("1.epub", &Book::new("Hymns", Some("hymns"), &[&text]))).unwrap();
+    let second = text.find(&verses[1]).unwrap() + verses[1].find(refrain).unwrap();
+    let the = text.find("the island is").unwrap();
+    let mut ids = Vec::new();
+    for (start, len) in [(second, refrain.len()), (the, 3)] {
+        let (start, end) = (start as u32, (start + len) as u32);
+        ids.push(engine.create_highlight_from_range(&old.book_id, 0, start, end, "yellow").unwrap().id);
+    }
+
+    // A verse in front that is exactly as long puts another refrain where the marked one was.
+    let new_text = format!("{} {text}", verse("No", "the lantern"));
+    assert_eq!(new_text.match_indices(refrain).nth(1).unwrap().0, second);
+    let new = engine.open_book(&folder.add("2.epub", &Book::new("Hymns", Some("hymns"), &[&new_text]))).unwrap();
+    assert!(new.edition_changed);
+    let shift = new_text.len() - text.len();
+    let all = engine.resolve_highlights(&new.book_id).unwrap();
+    for (id, start) in ids.iter().zip([second, the]) {
+        let one = engine.resolve_highlight(&new.book_id, id, None).unwrap();
+        assert_eq!(one.start_char, Some((start + shift) as u32));
+        let same = all.iter().find(|h| h.highlight_id == *id).unwrap();
+        assert_eq!((same.start_char, same.end_char), (one.start_char, one.end_char));
+    }
+}
+
+#[test]
+fn text_of_a_chapter_is_read_once() {
+    let folder = Folder::new("text-once");
+    let mut engine = KruthiEngine::open_in_memory().unwrap();
+    let book = engine.open_book(&folder.add("1.epub", &novel())).unwrap();
+    let first = engine.chapter_text(&book.book_id, 1).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &engine.chapter_text(&book.book_id, 1).unwrap()));
+    assert_ne!(first, engine.chapter_text(&book.book_id, 0).unwrap());
+}

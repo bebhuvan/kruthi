@@ -3,16 +3,13 @@
 use std::collections::HashMap;
 
 use kruthi_epub::limits::MAX_TEXT_BYTES;
-use kruthi_epub::{BookSource, ChapterDocument, ReaderStyle};
+use kruthi_epub::{BookSource, ReaderStyle};
 use kruthi_layout::{
-    resolve_anchor, AnchorResolution, HighlightAnchor, ResolutionTier, TextQuoteSelector,
+    resolve_anchor, AnchorResolution, HighlightAnchor, ResolutionTier, TextQuoteSelector, CONTEXT_CHARS,
 };
 
 /// Quotes at least this long are distinctive even when the text around them changed.
 const DISTINCTIVE_CHARS: usize = 40;
-
-/// How much of the text next to a quote must match for a short quote to be trusted.
-const CONTEXT_CHARS: usize = 16;
 
 /// How much of a book is searched, measured with [`reading_cost`] (64 MiB, many long
 /// novels). The nearest chapters come first.
@@ -225,10 +222,10 @@ enum Needles {
 }
 
 impl Needles {
-    /// What [`context_matches`] needs.
+    /// What [`HighlightAnchor::context_matches`] needs.
     fn with_context(anchor: &HighlightAnchor) -> Self {
         let quote = &anchor.quote;
-        if !has_context(anchor) {
+        if !anchor.has_context() {
             return Self::None;
         }
         let mut needles = Vec::new();
@@ -294,10 +291,10 @@ fn resolve_in(
 
     let own_chapter = chapter == anchor.start.chapter_index;
     let distinctive = is_distinctive(anchor);
-    let supported = context_matches(anchor, &doc, start_char, end_char);
+    let supported = anchor.context_matches(&doc, start_char, end_char);
     let trust = if tier != ResolutionTier::Fuzzy && (supported || (own_chapter && distinctive)) {
         Trust::Certain
-    } else if supported || distinctive || (own_chapter && !has_context(anchor)) {
+    } else if supported || distinctive || (own_chapter && !anchor.has_context()) {
         Trust::Plausible
     } else {
         return None;
@@ -323,66 +320,6 @@ fn is_distinctive(anchor: &HighlightAnchor) -> bool {
         .is_some()
 }
 
-fn has_context(anchor: &HighlightAnchor) -> bool {
-    !anchor.quote.prefix.is_empty() || !anchor.quote.suffix.is_empty()
-}
-
-/// Whether the text around the range is what the anchor remembers.
-///
-/// A full-length match on one side is enough. Less text was recorded only if the quote
-/// is near the edge of its chapter, and a character or two proves nothing. Then both
-/// sides must match, and a short side must be at the edge of the chapter again.
-fn context_matches(
-    anchor: &HighlightAnchor,
-    doc: &ChapterDocument,
-    start_char: usize,
-    end_char: usize,
-) -> bool {
-    let text = &doc.plain_text;
-    let byte_at = |chars: usize| {
-        text.char_indices()
-            .nth(chars)
-            .map_or(text.len(), |(b, _)| b)
-    };
-    let before = text[..byte_at(start_char)].chars().rev();
-    let after = text[byte_at(end_char)..].chars();
-    let prefix = side_matches(anchor.quote.prefix.chars().rev(), before);
-    let suffix = side_matches(anchor.quote.suffix.chars(), after);
-    prefix == SideMatch::Full
-        || suffix == SideMatch::Full
-        || (has_context(anchor) && prefix == SideMatch::ToEdge && suffix == SideMatch::ToEdge)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum SideMatch {
-    /// At least [`CONTEXT_CHARS`] agree.
-    Full,
-    /// Everything up to the edge of the chapter agrees, but that is not much.
-    ToEdge,
-    No,
-}
-
-/// Compare remembered text with the text that is there, reading away from the quote.
-fn side_matches(
-    remembered: impl Iterator<Item = char>,
-    mut actual: impl Iterator<Item = char>,
-) -> SideMatch {
-    let mut matched = 0;
-    for expected in remembered.take(CONTEXT_CHARS) {
-        if actual.next() != Some(expected) {
-            return SideMatch::No;
-        }
-        matched += 1;
-    }
-    if matched == CONTEXT_CHARS {
-        SideMatch::Full
-    } else if actual.next().is_none() {
-        SideMatch::ToEdge
-    } else {
-        SideMatch::No
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,7 +341,7 @@ mod tests {
         let html = "<html><body><p>Interlude</p></body></html>";
         let style = ReaderStyle::default();
         let doc = kruthi_epub::html::html_to_chapter_document(0, "c", html, &style, |_| None).unwrap();
-        assert!(!context_matches(&anchor("", "Interlude", ""), &doc, 0, 9));
+        assert!(!anchor("", "Interlude", "").context_matches(&doc, 0, 9));
         assert_eq!(Needles::with_context(&anchor("", "Interlude", "")), Needles::None);
     }
 
