@@ -9,8 +9,10 @@ Places are in the app's own units (dp), as in crates/kruthi-app/src/library_scre
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 PACKAGE = "io.github.bebhuvan.kruthi.beta"
@@ -68,14 +70,20 @@ class Phone:
         """The middle of something in another app, in pixels."""
         end = time.time() + seconds
         while time.time() < end:
+            # Without the one before, which would be read again if this fails.
+            adb("shell", "rm", "-f", "/sdcard/screen.xml")
             adb("shell", "uiautomator", "dump", "/sdcard/screen.xml", check=False)
             screen = adb("shell", "cat", "/sdcard/screen.xml", check=False)
             try:
-                nodes = ET.fromstring(screen).iter("node")
+                nodes = list(ET.fromstring(screen).iter("node"))
             except ET.ParseError:
                 continue
+            # The file picker has a button for a preview, whose name holds that of the file.
+            nodes.sort(key=lambda node: (node.get("text") or "").lower() != text.lower())
             for node in nodes:
-                if text in (node.get("text") or "") or text in (node.get("content-desc") or ""):
+                # Some versions of Android write their buttons in capitals.
+                words = f"{node.get('text')}\n{node.get('content-desc')}".lower()
+                if text.lower() in words:
                     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
                     return (x1 + x2) // 2, (y1 + y2) // 2
             time.sleep(1)
@@ -119,6 +127,46 @@ def read_aloud(phone):
     phone.picture("reading-aloud")
     phone.tap(phone.width / 2, 450)
     phone.picture("reading-aloud-with-buttons")
+
+
+def look_up(phone, book):
+    """Add a dictionary of the words of this book with the file picker, and find one in it."""
+    with zipfile.ZipFile(book) as parts:
+        text = " ".join(parts.read(name).decode() for name in parts.namelist() if name.endswith("html"))
+    words = sorted(set(re.findall("[a-z]+", text.lower())))
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "small.dictionary"
+        with zipfile.ZipFile(file, "w") as parts:
+            parts.writestr("dictionary.json", '{"format":1,"language":"en","name":"Small","credit":"Nobody"}')
+            parts.writestr("words.tsv", "".join(f"{word}\t\tword\tit is in the book\n" for word in words))
+            parts.writestr("forms.tsv", "")
+        adb("push", str(file), "/sdcard/Download/")
+    middle = phone.width / 2
+    phone.swipe(middle, 300, middle, 300, 900)
+    phone.press("Meaning")
+    phone.press("Choose the file")
+    phone.press("small.dictionary")
+    phone.picture("a-dictionary-added")
+    if phone.find("it is in the book", 5) is None:
+        phone.swipe(middle, 300, middle, 300, 900)
+        phone.press("Meaning")
+    if phone.find("it is in the book") is None:
+        phone.picture("not-found")
+        raise SystemExit("the meaning is not shown")
+    phone.picture("a-meaning")
+    phone.back()
+
+
+def check_descriptions(phone):
+    """What TalkBack reads. The dump of the screen asks for the same. How its presses turn the page
+    is tested in crates/kruthi-app/src/tests/phone.rs, as a tap here is not one of its presses."""
+    for words in ["Page 1 of", "Next page", "Previous page"]:
+        if phone.find(words) is None:
+            phone.picture("not-found")
+            raise SystemExit(f"a screen reader does not hear “{words}”")
+    phone.tap(phone.width - 30, 500)
+    if phone.find("Page 2 of") is None:
+        raise SystemExit("a screen reader is not told of the new page")
 
 
 def main():
@@ -165,12 +213,14 @@ def main():
     phone.picture("reading")
     phone.swipe(330, 500, 60, 500)
     phone.picture("second-page")
-    phone.tap(phone.width - 30, 500)
+    phone.swipe(60, 500, 330, 500)
+    check_descriptions(phone)
+    look_up(phone, books / "moby-dick.epub")
 
     # Mark a word by resting on it, and write a note.
     phone.swipe(phone.width / 2, 300, phone.width / 2, 300, 900)
     phone.picture("a-marked-word")
-    phone.tap(45, -55)
+    phone.tap(128, -55)
     adb("shell", "input", "text", "Read%sthis%sagain")
     time.sleep(1)
     phone.picture("writing-a-note")
