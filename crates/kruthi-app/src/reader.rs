@@ -86,7 +86,7 @@ pub(crate) struct Reader {
     starts_with_cover: bool,
     /// Entries of the table of contents, with their depth.
     contents: Vec<(usize, TocEntryDto)>,
-    panel: Option<Panel>,
+    pub panel: Option<Panel>,
     note: Option<MarginNote>,
     pub marks: Marks,
     pub find: Find,
@@ -664,6 +664,41 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    // ── For screen readers ───────────────────────────────────────────────────
+
+    pub(crate) fn shown_leaves(&mut self) -> Vec<Leaf> {
+        let sheet = self.sheet();
+        let Some(at) = self.reader.as_ref().map(|r| r.at) else { return Vec::new() };
+        let right = if sheet.is_double { self.after(at, &sheet) } else { None };
+        std::iter::once(at).chain(right).collect()
+    }
+
+    pub(crate) fn leaf_text(&mut self, leaf: Leaf) -> String {
+        let Leaf::Page { chapter, page } = leaf else { return String::new() };
+        let sheet = self.sheet();
+        let Some(id) = self.reader.as_ref().map(|r| r.book_id.clone()) else { return String::new() };
+        let Ok(content) = self.engine.get_page(&id, chapter, page, sheet.viewport) else {
+            return String::new();
+        };
+        let (start, end) = (content.char_offset_start as usize, content.char_offset_end as usize);
+        let text = self.engine.chapter_text(&id, chapter).unwrap_or_default();
+        let text: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+        text.trim().replace('\u{AD}', "")
+    }
+
+    /// Where the text of the open book is.
+    pub(crate) fn page_area(&self) -> Rect {
+        let sheet = self.sheet();
+        let last = sheet.x[usize::from(sheet.is_double)];
+        let bottom = self.cv.height - 88.0;
+        Rect::new(sheet.x[0], sheet.top, last + sheet.width - sheet.x[0], bottom - sheet.top)
+    }
+
+    pub(crate) fn is_page_marked(&mut self) -> bool {
+        let sheet = self.sheet();
+        !self.bookmarks_here(&sheet).is_empty()
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────────

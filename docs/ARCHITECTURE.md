@@ -77,6 +77,7 @@ kruthi-android ─▶ kruthi-app ──┐
 - **Serialization & IDs:** `serde`, `serde_json`, `thiserror`, `uuid` (v7 time-ordered IDs for HLC sync ops)
 - **HTTP / Streaming (AI):** `ureq` (`rustls` + `gzip`, behind optional `http-ureq` feature — no `tokio`, no `reqwest`)
 - **Desktop app:** `winit` (windows and input), `softbuffer` (putting a picture in a window), `vello_cpu` (drawing glyphs, pictures and shapes on the processor), `image` (reading covers and pictures) and `rfd` (the system's file dialogs)
+- **Screen readers on a computer:** `accesskit` and `accesskit_winit`. Every system has its own way to tell a screen reader what is in a window, and an app that draws everything itself has to speak all three. AccessKit does this for most Rust apps, is maintained, and is used by egui and Bevy among others. On Linux it brings `zbus`, which is most of what it adds
 - **Android app:** `jni` and `ndk` (calls from Java, and drawing into the screen's surface). The Java side uses only what Android comes with
 - **CLI:** Hand-rolled `std::env::args()` parser + `serde_json` (no `clap`, no `anyhow`, no `tempfile`)
 
@@ -108,12 +109,15 @@ kruthi-android ─▶ kruthi-app ──┐
    - Three things are Kruthi's own. The line under a book, and at the foot of its pages, is thicker as far as the book has been read, in the main colour of its cover. Finished books stand with their spines out, as thick as they are long. Books in Kannada are counted in Kannada numerals.
    - Adding books, counting pages, reading pictures, and finding a cover's main colour and a book's length happen on two other threads (`worker.rs`), which have engines of their own and never write to the library.
    - The library is a folder: `library.sqlite`, `books/`, `covers/`, `settings.json` and `looks.json`. The last holds the colours and lengths that were found (`looks.rs`), and is made again if it is lost.
+   - What a screen reader says is put together from what was drawn (`app/described.rs`): words with their places, and the areas that can be pressed. So a new button is described without further work, unless it is only a sign, which needs a name in `name_of`. Nothing is kept while nobody listens.
+   - Dictionaries are files that the person adds, kept in `dictionaries.sqlite` beside the library. The app never fetches them, and only opens their address in the browser. `tools/dictionaries` makes them.
    - The controls for type and page are drawn by `reader/controls.rs` wherever they appear: in the panel of a phone, in the one of a computer, and in the settings.
    - Comes with its own fonts, under the SIL Open Font License: EB Garamond, Source Serif 4, Literata, Hanken Grotesk, Atkinson Hyperlegible Next, OpenDyslexic, Tiro Kannada, Benne and Anek Kannada. Literata is there because it was made for reading on screens, Atkinson for weak eyesight, and OpenDyslexic because some people with dyslexia ask for it. They are the files of the projects' own repositories: Literata 3.103, Atkinson Hyperlegible Next 2.001, and OpenDyslexic from its tag v0.91.12, as the files after it were never released. OpenDyslexic is set with ragged lines until even ones are chosen, as it is so wide that even lines have large gaps. A long list of typefaces, or any font from a file, was left out to keep the choice easy.
 7. **The Android Reader (`kruthi-android`, `android/`):**
    - In windows narrower than 600 the app draws its phone screens, in the `phone.rs` files of `kruthi-app`. They share the library, the reader and the look of the desktop.
    - The app lives on one thread of its own, which draws into the screen's surface. Nothing is drawn while nothing changes.
    - Text is typed into a hidden field of the system, so every keyboard works, for every script.
+   - Android has its own words for screen readers, which `Described.java` uses without a library.
    - Books come from the system's file picker or from other apps, so no permission is asked for. The app cannot use the internet.
    - `packaging/android/` builds the Rust part and tries the app on an emulator, as GitHub does for every push that changes it.
 

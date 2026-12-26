@@ -57,6 +57,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private Engine engine;
     private SurfaceView screen;
     private Typing typing;
+    private Described described;
     private Object back;
     private String pictureFor;
 
@@ -101,6 +102,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         setContentView(frame);
 
         engine.setListener(this);
+        described = new Described(screen, engine);
         if (state != null || !take(getIntent())) {
             engine.run(Native::resume);
         }
@@ -127,6 +129,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     @Override
     protected void onDestroy() {
         engine.setListener(null);
+        described.close();
         super.onDestroy();
     }
 
@@ -212,6 +215,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
     public void onFailure(Throwable failure) {
         Toast.makeText(this, getString(R.string.failed, failure.getMessage()), Toast.LENGTH_LONG)
                 .show();
+    }
+
+    @Override
+    public void onDescription(String description) {
+        described.show(description);
     }
 
     @Override

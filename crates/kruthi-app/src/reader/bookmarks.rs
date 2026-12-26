@@ -52,7 +52,7 @@ impl App {
     }
 
     /// Bookmarks on the pages that are shown.
-    fn bookmarks_here(&mut self, sheet: &Sheet) -> Vec<String> {
+    pub(super) fn bookmarks_here(&mut self, sheet: &Sheet) -> Vec<String> {
         let Some(at) = self.reader.as_ref().map(|r| r.at) else { return Vec::new() };
         let mut here = vec![at];
         if sheet.is_double {

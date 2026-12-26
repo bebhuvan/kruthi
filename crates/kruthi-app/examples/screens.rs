@@ -2,7 +2,8 @@
 //!
 //! `cargo run --release --example screens -- LIBRARY OUT.png [WxH@SCALE] STEP...`
 //!
-//! Steps: `add=PATH`, `resume` the last book, `click=X,Y`, `drag=X,Y:X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
+//! Steps: `add=PATH`, `resume` the last book, `describe` it as for a
+//! screen reader, `click=X,Y`, `drag=X,Y:X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
 //! the background, `sleep=MILLISECONDS`, `wheel=DX,DY`, and `shot=NAME.png`. For a phone:
 //! `insets=TOP,BOTTOM`, `tap=X,Y`, `pull=X,Y>X,Y`, `lift=X,Y`, `hold=X,Y` and `keyboard=HEIGHT`.
 
@@ -56,6 +57,18 @@ fn main() {
             }
             "add" => app.add(vec![value.into()]),
             "resume" => app.resume(),
+            "describe" => {
+                app.set_described(true);
+                frame(&mut app, size);
+                let said = app.describe();
+                for node in said.nodes {
+                    let mark = if said.focus == Some(node.id) { ">" } else { " " };
+                    let (r, on) = (node.area, node.is_on.map_or("", |on| if on { " [on]" } else { " [off]" }));
+                    let words: String = node.name.chars().take(110).collect();
+                    let value = if node.value.is_empty() { String::new() } else { format!(" = {}", node.value) };
+                    println!("{mark}{:?} {words:?}{value}{on} at {:.0},{:.0}", node.kind, r.x, r.y);
+                }
+            }
             "move" => app.input(Input::Move(at(value).0, at(value).1)),
             "click" => {
                 app.input(Input::Move(at(value).0, at(value).1));

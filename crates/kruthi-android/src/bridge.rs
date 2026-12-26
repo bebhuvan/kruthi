@@ -23,6 +23,8 @@ struct Phone {
     incoming: Vec<PathBuf>,
     /// What was last told to the Java side.
     told: String,
+    /// What screen readers were last told.
+    described: String,
     /// It has opened with a book, or with files that were sent to it.
     has_started: bool,
 }
@@ -87,6 +89,7 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_open<'a>(
             frame: Pixmap::new(1, 1),
             incoming: Vec::new(),
             told: String::new(),
+            described: String::new(),
             has_started: false,
         };
         Ok(Box::into_raw(Box::new(phone)) as jlong)
@@ -161,6 +164,70 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_touch<'a>(
             _ => Touch::Cancel,
         };
         phone.app.touch(touch, x, y, seconds);
+        Ok(())
+    });
+}
+
+/// A screen reader listens, or has stopped.
+#[no_mangle]
+extern "system" fn Java_io_github_bebhuvan_kruthi_Native_setDescribed<'a>(
+    env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    handle: jlong,
+    is_described: jboolean,
+) {
+    with(env, handle, |_, phone| {
+        phone.app.set_described(is_described);
+        phone.described.clear();
+        Ok(())
+    });
+}
+
+/// What is on the screen, in pixels, or null if nothing has changed.
+#[no_mangle]
+extern "system" fn Java_io_github_bebhuvan_kruthi_Native_describe<'a>(
+    env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    handle: jlong,
+    scale: jfloat,
+) -> JString<'a> {
+    with(env, handle, |env, phone| {
+        if !phone.app.is_described() {
+            return Ok(JString::null());
+        }
+        let nodes = phone.app.describe().nodes.into_iter().map(|node| {
+            let r = node.area;
+            let area = [r.x, r.y, r.x + r.w, r.y + r.h].map(|v| (v * scale).round() as i32);
+            json!({
+                "id": node.id.to_string(),
+                "kind": format!("{:?}", node.kind),
+                "name": node.name,
+                "value": node.value,
+                "area": area,
+                "isOn": node.is_on,
+                "isNews": node.is_news,
+            })
+        });
+        let all = serde_json::Value::Array(nodes.collect()).to_string();
+        if all == phone.described {
+            return Ok(JString::null());
+        }
+        phone.described.clone_from(&all);
+        JString::from_str(env, all)
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_io_github_bebhuvan_kruthi_Native_pressNode<'a>(
+    env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    handle: jlong,
+    id: JString<'a>,
+) {
+    with(env, handle, |_, phone| {
+        if let Ok(id) = id.to_string().parse() {
+            phone.app.press_node(id);
+        }
         Ok(())
     });
 }

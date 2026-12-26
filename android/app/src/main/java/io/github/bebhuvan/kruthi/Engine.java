@@ -21,6 +21,9 @@ final class Engine {
     interface Listener {
         void onNews(String news);
 
+        /** What is on the screen, for screen readers. */
+        void onDescription(String description);
+
         void onFailure(Throwable failure);
     }
 
@@ -135,6 +138,11 @@ final class Engine {
         }
     }
 
+    /** Whether somebody listens to what is on the screen. */
+    void setDescribed(boolean isDescribed) {
+        run(it -> Native.setDescribed(it, isDescribed));
+    }
+
     void setInsets(float[] insets) {
         handler.post(
                 () -> {
@@ -165,6 +173,7 @@ final class Engine {
             changed();
         } else {
             tellNews();
+            describe();
             planTick();
         }
     }
@@ -184,6 +193,18 @@ final class Engine {
         handler.removeCallbacks(tick);
         if (wait >= 0) {
             handler.postDelayed(tick, wait);
+        }
+    }
+
+    private void describe() {
+        String description = Native.describe(app, scale);
+        if (description != null) {
+            main.post(
+                    () -> {
+                        if (listener != null) {
+                            listener.onDescription(description);
+                        }
+                    });
         }
     }
 

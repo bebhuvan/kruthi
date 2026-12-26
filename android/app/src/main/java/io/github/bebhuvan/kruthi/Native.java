@@ -52,6 +52,15 @@ final class Native {
     /** What has changed about the screen and what the app asks for, as JSON, or null. */
     static native String news(long app);
 
+    /** Whether to describe what is on the screen, which takes a little longer to draw. */
+    static native void setDescribed(long app, boolean isDescribed);
+
+    /** What was last drawn, as JSON, or null if it is the same as before or nobody listens. */
+    static native String describe(long app, float scale);
+
+    /** Press what was described with this id. */
+    static native void pressNode(long app, String id);
+
     /** Called from other threads when some work has finished. */
     @SuppressWarnings("unused")
     private static void wake() {

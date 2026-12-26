@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use accesskit_winit::WindowEvent as ReaderEvent;
 use softbuffer::{Context, Surface};
 use vello_cpu::Pixmap;
 use winit::application::ApplicationHandler;
@@ -19,6 +20,8 @@ use crate::app::{App, Input, Key, Request};
 use crate::canvas::Rect;
 use crate::library::Folders;
 
+mod spoken;
+
 type Error = Box<dyn std::error::Error>;
 
 /// Sent to the window from other threads.
@@ -28,13 +31,23 @@ enum Message {
     Work,
     Add(Vec<PathBuf>),
     Cover(String, PathBuf),
+    /// From a screen reader.
+    Reader(accesskit_winit::WindowEvent),
     /// Something went wrong, in words for the person.
     Notice(String),
     /// A dialog was closed.
     Answered,
 }
 
+impl From<accesskit_winit::Event> for Message {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Reader(event.window_event)
+    }
+}
+
 struct Shown {
+    /// Tells screen readers what is in the window.
+    readers: accesskit_winit::Adapter,
     window: Rc<Window>,
     surface: Surface<OwnedDisplayHandle, Rc<Window>>,
 }
@@ -127,6 +140,8 @@ impl Desk {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, Error> {
         let attributes = Window::default_attributes()
             .with_title("Kruthi")
+            // Shown once screen readers can be told about it.
+            .with_visible(false)
             .with_window_icon(icon(include_bytes!("../assets/icon-256.png")))
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(720.0, 560.0));
@@ -139,9 +154,12 @@ impl Desk {
         let window = Rc::new(events.create_window(attributes)?);
         #[cfg(windows)]
         set_icons(&window);
+        let readers =
+            accesskit_winit::Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
+        window.set_visible(true);
         window.set_ime_allowed(true);
         let surface = Surface::new(&self.context, Rc::clone(&window))?;
-        Ok(Shown { window, surface })
+        Ok(Shown { readers, window, surface })
     }
 
     fn draw(&mut self) -> Result<(), Error> {
@@ -172,6 +190,9 @@ impl Desk {
         }
         if again {
             shown.window.request_redraw();
+        } else if self.app.is_described() {
+            let (app, scale) = (&mut self.app, shown.window.scale_factor());
+            shown.readers.update_if_active(|| spoken::tree(app.describe(), scale));
         }
         Ok(())
     }
@@ -367,13 +388,27 @@ impl ApplicationHandler<Message> for Desk {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, message: Message) {
+    fn user_event(&mut self, events: &ActiveEventLoop, message: Message) {
         match message {
             Message::Work => {
                 self.app.tick();
             }
             Message::Add(files) => self.app.add(files),
             Message::Cover(id, file) => self.app.choose_cover(&id, &file),
+            Message::Reader(event) => match event {
+                ReaderEvent::InitialTreeRequested => self.app.set_described(true),
+                ReaderEvent::AccessibilityDeactivated => self.app.set_described(false),
+                ReaderEvent::ActionRequested(request) => {
+                    match request.action {
+                        accesskit::Action::Click => self.app.press_node(request.target_node.0),
+                        accesskit::Action::Focus => self.app.focus_node(request.target_node.0),
+                        _ => {}
+                    }
+                    for request in std::mem::take(&mut self.app.requests) {
+                        self.answer(request, events);
+                    }
+                }
+            },
             Message::Notice(words) => self.app.notice(words),
             Message::Answered => self.is_asking = false,
         }
@@ -381,6 +416,9 @@ impl ApplicationHandler<Message> for Desk {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(shown) = &mut self.shown {
+            shown.readers.process_event(&shown.window, &event);
+        }
         let scale = self.shown.as_ref().map_or(1.0, |s| s.window.scale_factor());
         match event {
             WindowEvent::CloseRequested => events.exit(),

@@ -170,7 +170,7 @@ impl App {
         self.cv.text_in(r.x, y, 20.0, &words, TINY, palette.quiet);
         let area = self.cv.clip().meet(&Rect::new(r.x, r.y, r.w, y + 20.0 - r.y));
         let action = action.unwrap_or(Action::OpenBook(book.id));
-        self.zones.push(Zone { area, action, cover: Some(r) });
+        self.zones.push(Zone { said: self.cv.said_so_far(), area, action, cover: Some(r) });
         y + 20.0
     }
 
@@ -319,7 +319,7 @@ impl App {
             self.cv.text_in(x, top + 25.0, 23.0, &author, SMALL, palette.quiet);
             let zone = self.cv.clip().meet(&r);
             let action = Action::OpenBook(book.id);
-            self.zones.push(Zone { area: zone, action, cover: Some(cover) });
+            self.zones.push(Zone { said: self.cv.said_so_far(), area: zone, action, cover: Some(cover) });
         }
         if found.is_empty() {
             let words = "No book or author by that name.";

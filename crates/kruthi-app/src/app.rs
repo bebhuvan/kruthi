@@ -10,6 +10,7 @@ use chrono::Timelike;
 use kruthi_core::{letters, BookCard, CoreLocator, Dictionaries, KruthiEngine, KruthiError};
 use vello_cpu::Pixmap;
 
+use self::described::Press;
 use crate::canvas::{font_set, Canvas, Ink, Rect, Type};
 use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
 use crate::library::{Folders, Library, ShelfKind};
@@ -20,6 +21,7 @@ use crate::settings::{Choice, Colour, Covers, Night, Palette, Paper, Settings, S
 use crate::settings_screen::{NightEnd, SettingsPage};
 use crate::worker::{CountJob, Counts, Done, Refusal, Wake, Workers};
 
+pub mod described;
 pub mod phone;
 
 /// Space at both sides of the library.
@@ -176,6 +178,8 @@ pub(crate) enum Action {
 pub(crate) struct Zone {
     pub area: Rect,
     pub action: Action,
+    /// How many words were drawn before it.
+    pub said: usize,
     /// The cover to grow from, if this opens a book.
     pub cover: Option<Rect>,
 }
@@ -366,6 +370,8 @@ pub struct App {
     pub requests: Vec<Request>,
 
     pub(crate) zones: Vec<Zone>,
+    /// What the things on the screen do that a screen reader was told about.
+    presses: HashMap<u64, Press>,
     pub(crate) mouse: Option<(f32, f32)>,
     pressed: Option<Action>,
     /// The button chosen with the Tab key, and which one it is of those that do the same.
@@ -432,6 +438,7 @@ impl App {
             can_drop: true,
             requests: Vec::new(),
             zones: Vec::new(),
+            presses: HashMap::new(),
             mouse: None,
             pressed: None,
             chosen: None,
@@ -735,7 +742,7 @@ impl App {
     // ── Parts of screens ─────────────────────────────────────────────────────
 
     pub(crate) fn zone(&mut self, area: Rect, action: Action) {
-        self.zones.push(Zone { area: self.cv.clip().meet(&area), action, cover: None });
+        self.zones.push(Zone { said: self.cv.said_so_far(), area: self.cv.clip().meet(&area), action, cover: None });
     }
 
     pub(crate) fn is_under_mouse(&self, area: &Rect) -> bool {

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use kruthi_epub::{generate_sample_epub, generate_stress_epub, EpubVersion, StressConfig};
 use vello_cpu::Pixmap;
 
+use crate::app::described::Kind;
 use crate::app::{Action, App, Field, FieldId, Input, Key, Request, Screen};
 use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
@@ -1060,4 +1061,53 @@ fn letters_and_words_can_stand_further_apart() {
     let letters = count(&mut app);
     app.choose(Choice::Words(Apart::Wider));
     assert!(usual < letters && letters < count(&mut app));
+}
+
+#[test]
+fn a_screen_reader_is_told_what_is_on_the_screen() {
+    let home = Home::new("described");
+    let mut app = read(&home, &home.long_book());
+    draw(&mut app);
+    assert!(!app.is_described(), "nobody listens yet");
+    app.set_described(true);
+    draw(&mut app);
+
+    let all = app.describe();
+    let page = all.nodes.iter().find(|n| n.kind == Kind::Page).unwrap().clone();
+    assert!(page.name.split_whitespace().count() > 100, "{}", page.name);
+    assert_eq!(all.focus, Some(page.id));
+    assert!(all.nodes.iter().all(|n| !n.name.is_empty() && n.name != "Button"), "{all:?}");
+    let mut ids: Vec<u64> = all.nodes.iter().map(|n| n.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all.nodes.len());
+
+    // Pages can be turned without the keyboard, and the next one is read at once.
+    let press_named = |app: &mut App, name: &str| {
+        let all = app.describe();
+        let node = all.nodes.iter().find(|n| n.name == name);
+        let id = node.unwrap_or_else(|| panic!("no {name} in {all:?}")).id;
+        app.press_node(id);
+        draw(app);
+    };
+    press_named(&mut app, "Next page");
+    let next = app.describe();
+    let turned = next.nodes.iter().find(|n| n.kind == Kind::Page).unwrap();
+    assert!(turned.id != page.id && turned.name != page.name);
+    assert_eq!(next.focus, Some(turned.id));
+
+    // What can be switched on says whether it is.
+    press_named(&mut app, "Text and page");
+    let is_on = |app: &mut App, name: &str| app.describe().nodes.iter().find(|n| n.name == name).unwrap().is_on;
+    assert_eq!(is_on(&mut app, "Paper: Night"), Some(false));
+    press_named(&mut app, "Paper: Night");
+    assert_eq!((is_on(&mut app, "Paper: Night"), app.settings.paper), (Some(true), Paper::Night));
+    // The page is covered while the panel is open.
+    assert!(app.describe().nodes.iter().all(|n| n.kind != Kind::Page));
+    press_named(&mut app, "Close");
+    press_named(&mut app, "Close the book");
+
+    let shelf = app.describe();
+    let title = app.lib.books[0].title.clone();
+    assert!(shelf.nodes.iter().any(|n| n.name.contains(&title)), "{shelf:?}");
 }

@@ -188,7 +188,7 @@ impl App {
                     self.cv.text_in(cover.x, top, 21.0, &words, SMALL, ink);
                 }
                 let area = self.cv.clip().meet(&cover);
-                self.zones.push(Zone { area, action: Action::OpenBook(book.id), cover: Some(cover) });
+                self.zones.push(Zone { said: self.cv.said_so_far(), area, action: Action::OpenBook(book.id), cover: Some(cover) });
             } else if self.cv.shows(&r) {
                 self.look_into(index);
                 self.draw_spine(index, r, spines);
@@ -253,7 +253,7 @@ impl App {
             y += leading;
         }
         let area = self.cv.clip().meet(&Rect::new(r.x, r.y, r.w, (y - r.y).max(r.h)));
-        self.zones.push(Zone { area, action: Action::OpenBook(book.id), cover: Some(r) });
+        self.zones.push(Zone { said: self.cv.said_so_far(), area, action: Action::OpenBook(book.id), cover: Some(r) });
         y
     }
 
@@ -467,7 +467,7 @@ impl App {
             self.cv.text(x + r.w - author_width, baseline, &author, small, ink);
             let cover = has_cover.then(|| self.look_at(index));
             let area = self.cv.clip().meet(&r);
-            self.zones.push(Zone { area, action: Action::OpenBook(book.id), cover });
+            self.zones.push(Zone { said: self.cv.said_so_far(), area, action: Action::OpenBook(book.id), cover });
         }
         if found.is_empty() {
             let words = "No book or author by that name.";
@@ -484,7 +484,7 @@ impl App {
                 self.draw_cover(index, self.lib.books[index].cover, r, r);
                 self.draw_part_read(index, r);
                 let id = self.lib.books[index].id.clone();
-                self.zones.push(Zone { area: r, action: Action::OpenBook(id), cover: Some(r) });
+                self.zones.push(Zone { said: self.cv.said_so_far(), area: r, action: Action::OpenBook(id), cover: Some(r) });
                 if let Some((page, pages)) = self.place_of(index) {
                     let words = place_words(page, pages, &self.lib.books[index].title);
                     self.cv.text_in(EDGE, line + 14.0, 25.0, &words, SMALL, palette.quiet);

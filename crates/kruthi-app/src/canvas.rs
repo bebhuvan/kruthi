@@ -374,6 +374,14 @@ fn rounded(r: Rect, radius: f32, inside: f32) -> BezPath {
 }
 
 /// One frame being drawn.
+/// Words that were drawn, for screen readers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub area: Rect,
+    pub text: String,
+    pub size: f32,
+}
+
 pub struct Canvas {
     ctx: RenderContext,
     resources: Resources,
@@ -382,6 +390,8 @@ pub struct Canvas {
     pub width: f32,
     pub height: f32,
     clips: Vec<Rect>,
+    /// Kept only while somebody listens.
+    pub said: Option<Vec<Said>>,
 }
 
 impl Default for Canvas {
@@ -394,6 +404,7 @@ impl Default for Canvas {
             width: 1.0,
             height: 1.0,
             clips: Vec::new(),
+            said: None,
         }
     }
 }
@@ -410,7 +421,13 @@ impl Canvas {
         self.width = f32::from(width) / scale;
         self.height = f32::from(height) / scale;
         self.clips.clear();
+        self.said.iter_mut().for_each(Vec::clear);
         self.clips.push(Rect::new(0.0, 0.0, self.width, self.height));
+    }
+
+    /// How many words were drawn before now.
+    pub fn said_so_far(&self) -> usize {
+        self.said.as_ref().map_or(0, Vec::len)
     }
 
     pub fn finish(&mut self, target: &mut Pixmap) {
@@ -484,6 +501,10 @@ impl Canvas {
         if self.shows(&around) {
             for run in &line.runs {
                 self.glyph_run(run, (x, y), t.bolder, ink);
+            }
+            let area = self.clip().meet(&Rect::new(x, y - t.size * 0.8, line.width, t.size));
+            if let Some(said) = self.said.as_mut().filter(|_| area.w > 0.0 && area.h > 0.0 && ink.1 > 0.0) {
+                said.push(Said { area, text: text.trim().to_string(), size: t.size });
             }
         }
         line.width

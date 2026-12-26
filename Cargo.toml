@@ -51,6 +51,9 @@ ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"
 
 # The desktop app: kruthi-app
 winit = "0.30"
+# What screen readers are told, and the way to them on every system. Reasons in docs/ARCHITECTURE.md.
+accesskit = "=0.25.2"
+accesskit_winit = "=0.34.3"
 softbuffer = "0.4"
 vello_cpu = "0.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

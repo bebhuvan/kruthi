@@ -440,7 +440,7 @@ impl App {
         }
     }
 
-    fn tap(&mut self, x: f32, y: f32) {
+    pub(super) fn tap(&mut self, x: f32, y: f32) {
         if let Some((area, Track::Book)) = self.track_at(x, y) {
             return self.go_to_part(((x - area.x) / area.w.max(1.0)).clamp(0.0, 1.0));
         }
