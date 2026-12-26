@@ -55,6 +55,9 @@ const POSITION_CONTEXT_CHARS: usize = 200;
 /// [`reading_cost`] (256 MiB, more than a large encyclopedia).
 const MAX_READING_COST: usize = 256 * 1024 * 1024;
 
+/// The colour of the highlights that are bookmarks.
+const BOOKMARK: &str = "bookmark";
+
 /// Unified, `Send`, FFI-ready e-book engine facade.
 ///
 /// Combines lazy EPUB opening, Knuth-Plass pagination with a bounded chapter
@@ -1039,7 +1042,35 @@ impl KruthiEngine {
 
     /// List all non-deleted highlights for `book_id`.
     pub fn list_highlights(&self, book_id: &str) -> Result<Vec<HighlightRecord>, KruthiError> {
-        Ok(self.store.list_highlights(book_id)?)
+        let mut all = self.store.list_highlights(book_id)?;
+        all.retain(|h| h.color != BOOKMARK);
+        Ok(all)
+    }
+
+    /// Put a bookmark on the page that begins with these characters.
+    ///
+    /// It is kept as a highlight of its own kind, so it is found again by its words in another
+    /// edition. Take it away with [`Self::delete_highlight`].
+    pub fn create_bookmark(
+        &mut self,
+        book_id: &str,
+        chapter_index: u32,
+        start_char: u32,
+        end_char: u32,
+    ) -> Result<HighlightRecord, KruthiError> {
+        self.create_highlight_from_range(book_id, chapter_index, start_char, end_char, BOOKMARK)
+    }
+
+    /// Bookmarks of a book, in reading order.
+    pub fn list_bookmarks(&self, book_id: &str) -> Result<Vec<HighlightRecord>, KruthiError> {
+        let mut all = self.store.list_highlights(book_id)?;
+        all.retain(|h| h.color == BOOKMARK);
+        Ok(all)
+    }
+
+    /// Where the bookmarks of an open book are, as in [`Self::resolve_highlights`].
+    pub fn resolve_bookmarks(&self, book_id: &str) -> Result<Vec<ResolvedHighlightDto>, KruthiError> {
+        self.resolve_all(book_id, self.list_bookmarks(book_id)?)
     }
 
     /// Create or update the note attached to `highlight_id`.
@@ -1191,10 +1222,18 @@ impl KruthiEngine {
     /// Reads each chapter once, however many highlights it has. Only highlights whose words
     /// are not where they were are looked for as [`Self::resolve_highlight`] does.
     pub fn resolve_highlights(&self, book_id: &str) -> Result<Vec<ResolvedHighlightDto>, KruthiError> {
+        self.resolve_all(book_id, self.list_highlights(book_id)?)
+    }
+
+    fn resolve_all(
+        &self,
+        book_id: &str,
+        highlights: Vec<HighlightRecord>,
+    ) -> Result<Vec<ResolvedHighlightDto>, KruthiError> {
         let entry = self.open_entry(book_id)?;
         let mut chapter: Option<(u32, Option<kruthi_epub::ChapterDocument>)> = None;
         let mut found = Vec::new();
-        for highlight in self.store.list_highlights(book_id)? {
+        for highlight in highlights {
             let (start, end) = (&highlight.anchor.start, &highlight.anchor.end);
             let index = start.chapter_index;
             if chapter.as_ref().is_none_or(|(known, _)| *known != index) {
@@ -1440,7 +1479,7 @@ impl KruthiEngine {
         }
 
         // Retrieve highlights and attach any associated notes.
-        let highlights = self.store.list_highlights(book_id)?;
+        let highlights = self.list_highlights(book_id)?;
         let notes = self.store.list_notes(book_id)?;
         let mut notes_by_hl: HashMap<String, Vec<String>> = HashMap::new();
         for note in notes {

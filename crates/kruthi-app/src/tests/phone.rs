@@ -428,3 +428,26 @@ fn words_are_found_with_a_finger() {
     assert!(app.back());
     assert_ne!(app.screen(), &Screen::Reading);
 }
+
+#[test]
+fn a_ribbon_marks_a_page() {
+    use crate::app::Action;
+    let home = Home::new("phone-ribbon");
+    let mut app = read(&home);
+    tap(&mut app, 400.0, 500.0);
+    let id = app.lib.books[0].id.clone();
+    tap(&mut app, 200.0, 450.0);
+    let ribbon = place_of(&app, |a| *a == Action::ToggleBookmark);
+    tap(&mut app, ribbon.0, ribbon.1);
+    assert_eq!(app.engine.list_bookmarks(&id).unwrap().len(), 1);
+    let place = app.reader.as_ref().unwrap().place;
+    tap(&mut app, 200.0, 450.0);
+    tap(&mut app, 400.0, 500.0);
+    tap(&mut app, 200.0, 450.0);
+    let (x, y) = place_of(&app, |a| *a == Action::Panel(crate::reader::Panel::Contents));
+    tap(&mut app, x, y);
+    let (x, y) = place_of(&app, |a| *a == Action::GoToBookmark(0));
+    tap(&mut app, x, y);
+    assert_eq!(app.reader.as_ref().unwrap().place, place);
+    assert!(!app.has_panel());
+}

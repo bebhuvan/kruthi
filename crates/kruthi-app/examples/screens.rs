@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release --example screens -- LIBRARY OUT.png [WxH@SCALE] STEP...`
 //!
-//! Steps: `add=PATH`, `click=X,Y`, `drag=X,Y:X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
+//! Steps: `add=PATH`, `resume` the last book, `click=X,Y`, `drag=X,Y:X,Y`, `move=X,Y`, `key=right`, `type=TEXT`, `wait` for work in
 //! the background, `sleep=MILLISECONDS`, `wheel=DX,DY`, and `shot=NAME.png`. For a phone:
 //! `insets=TOP,BOTTOM`, `tap=X,Y`, `pull=X,Y>X,Y`, `lift=X,Y`, `hold=X,Y` and `keyboard=HEIGHT`.
 
@@ -55,6 +55,7 @@ fn main() {
                 size = (w.parse().unwrap(), h.parse().unwrap(), scale.parse().unwrap());
             }
             "add" => app.add(vec![value.into()]),
+            "resume" => app.resume(),
             "move" => app.input(Input::Move(at(value).0, at(value).1)),
             "click" => {
                 app.input(Input::Move(at(value).0, at(value).1));

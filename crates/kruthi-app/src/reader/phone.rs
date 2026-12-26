@@ -15,6 +15,8 @@ const BODY: Type = Type::size(15.0);
 const SMALL: Type = Type::size(12.5);
 /// Height of the row of buttons above the page.
 const BUTTONS: f32 = 48.0;
+/// From one of its signs to the next.
+const STEP: f32 = 44.0;
 /// Height of the panel for type and paper.
 const PANEL: f32 = 368.0;
 /// How far the shadow of the panel reaches above it.
@@ -320,6 +322,7 @@ impl App {
         let moved = Sheet { x: sheet.x.map(|x| x + shift), ..sheet.clone() };
         self.draw_leaf(leaf, 0, &moved, None);
         self.draw_stars((chapter, page), &moved);
+        self.draw_phone_ribbon(leaf, shift, sheet);
         // While a finger is on the line, the words follow it and not the page.
         if self.phone.seek.is_none() {
             self.draw_foot((chapter, page), shift, pages);
@@ -381,25 +384,30 @@ impl App {
         let width = self.text_width("Aa", aa);
         self.cv.text(x + 11.0 - width, y + 6.5, "Aa", aa, palette.ink);
         self.zone(around(x, y), Action::Panel(Panel::Type));
-        x -= 48.0;
+        x -= STEP;
         self.draw_note_sign(x, y);
         self.zone(around(x, y), Action::ToggleNotes);
-        x -= 48.0;
+        x -= STEP;
         for dy in [-5.5, 0.0, 5.5] {
             self.cv.fill(Rect::new(x - 9.0, y + dy - 0.75, 2.0, 1.5), palette.ink);
             self.cv.fill(Rect::new(x - 4.0, y + dy - 0.75, 13.0, 1.5), palette.ink);
         }
         self.zone(around(x, y), Action::Panel(Panel::Contents));
-        x -= 48.0;
+        x -= STEP;
         self.cv.magnifier((x, y), palette.ink);
         self.zone(around(x, y), Action::Panel(Panel::Find));
+        if self.reader.as_ref().is_some_and(|r| r.at != Leaf::Cover) {
+            x -= STEP;
+            self.draw_ribbon_sign((x, y));
+            self.zone(around(x, y), Action::ToggleBookmark);
+        }
 
         let room = x - 28.0 - left;
         if self.reader.as_ref().is_some_and(|r| !r.history.is_empty()) {
             let words = if room > 150.0 { "Back to your page" } else { "Back" };
             let place = (left, y - 22.0, 44.0);
             self.button(place, words, SMALL, palette.ink, Action::GoBack);
-        } else if let Some(index) = self.current_index() {
+        } else if let Some(index) = self.current_index().filter(|_| room > 130.0) {
             let title = self.cv.setter.shorten(self.lib.books[index].short_title(), SMALL, room);
             self.cv.text_in(left, y - 22.0, 44.0, &title, SMALL, palette.quiet);
         }
@@ -475,11 +483,11 @@ impl App {
         let (t, small) = (Type::size(16.0), SMALL);
         let height = |title: &str| if is_kannada(title) { 52.0 } else { 46.0 };
         let total: f32 =
-            contents.iter().map(|(_, e)| height(&e.title)).sum::<f32>() + insets.bottom + 24.0;
+            contents.iter().map(|(_, e)| height(&e.title)).sum::<f32>() + insets.bottom + 24.0 + self.bookmarks_height(46.0);
         let at = self.scrolled(ScrollId::Contents, list, false, total - list.h);
         let current = entry_at(&contents, here);
         self.cv.push_clip(list);
-        let mut y = list.y - at;
+        let mut y = self.draw_bookmarks(SIDE, w - SIDE, list.y - at, 46.0, SMALL);
         for (i, (depth, entry)) in contents.iter().enumerate() {
             let r = Rect::new(0.0, y, w, height(&entry.title));
             y += r.h;
@@ -505,7 +513,7 @@ impl App {
         }
         if contents.is_empty() {
             let words = "This book has no table of contents.";
-            self.cv.text_in(SIDE, list.y, 36.0, words, BODY, palette.quiet);
+            self.cv.text_in(SIDE, y, 36.0, words, BODY, palette.quiet);
         }
         self.cv.pop_clip();
         let y = insets.top + BUTTONS * 0.5 - 1.0;
@@ -516,5 +524,5 @@ impl App {
 
 /// Where a finger hits a sign.
 fn around(x: f32, y: f32) -> Rect {
-    Rect::new(x - 23.0, y - 23.0, 46.0, 46.0)
+    Rect::new(x - 22.0, y - 23.0, 44.0, 46.0)
 }

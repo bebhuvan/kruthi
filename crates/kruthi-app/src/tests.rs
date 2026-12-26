@@ -956,3 +956,37 @@ fn words_are_found_in_the_open_book() {
     app.open_reader(&id, false);
     assert!(app.field_text(FieldId::FindInBook).is_empty());
 }
+
+#[test]
+fn bookmarks_are_not_marks() {
+    let home = Home::new("bookmarks");
+    let mut app = read(&home, &home.long_book());
+    let id = app.lib.books[0].id.clone();
+    for _ in 0..3 {
+        key(&mut app, Key::Right);
+    }
+    let place = app.reader.as_ref().unwrap().place;
+    press(&mut app, &Action::ToggleBookmark);
+    assert!(app.engine.list_highlights(&id).unwrap().is_empty());
+    assert_eq!(app.engine.list_bookmarks(&id).unwrap().len(), 1);
+    app.go(Screen::Notes);
+    assert!(app.notebook.is_empty(), "only what was marked is among the notes");
+    app.go(Screen::Reading);
+
+    // It stays when the pages change their size, and leads back from elsewhere.
+    app.choose(Choice::Size(Size::Huge));
+    draw(&mut app);
+    app.do_action(Action::GoTo(2, 0), None);
+    app.close_reader();
+    app.open_reader(&id, false);
+    app.do_action(Action::Panel(crate::reader::Panel::Contents), None);
+    press(&mut app, &Action::GoToBookmark(0));
+    assert_eq!(app.reader.as_ref().unwrap().place, place);
+    draw(&mut app);
+
+    // Pressing it again takes it away, and B does the same as pressing.
+    press(&mut app, &Action::ToggleBookmark);
+    assert!(app.engine.list_bookmarks(&id).unwrap().is_empty());
+    app.input(Input::Text("b".into()));
+    assert_eq!(app.engine.list_bookmarks(&id).unwrap().len(), 1);
+}

@@ -1,5 +1,6 @@
 //! Reading: pages side by side, turning them, notes in the margin, and type and paper.
 
+mod bookmarks;
 mod controls;
 mod find;
 mod marks;
@@ -15,6 +16,7 @@ use kruthi_core::{
 pub(crate) use self::controls::{Track, PICTURE, ROW as CONTROL_ROW};
 pub use self::find::ChapterText;
 pub(crate) use self::marks::{in_one_line, notes_by_mark};
+use self::bookmarks::Bookmark;
 use self::find::Find;
 use self::marks::Marks;
 use crate::app::{Action, App, FieldId, Key, Request, Screen, ScrollId, EDGE};
@@ -86,6 +88,8 @@ pub(crate) struct Reader {
     note: Option<MarginNote>,
     pub marks: Marks,
     pub find: Find,
+    /// In reading order.
+    pub bookmarks: Vec<Bookmark>,
     /// Words that were found and gone to, until the page is turned: chapter, start and end.
     pub hit: Option<(u32, u32, u32)>,
     /// Where closing the book leads, if not to its own screen.
@@ -268,6 +272,7 @@ impl App {
             note: None,
             marks: Marks::default(),
             find: Find::default(),
+            bookmarks: Vec::new(),
             hit: None,
             back_to: None,
             history: VecDeque::new(),
@@ -298,6 +303,7 @@ impl App {
             reader.moved_at = Some(Instant::now());
         }
         self.load_marks();
+        self.load_bookmarks();
         Ok(())
     }
 
@@ -688,6 +694,9 @@ impl App {
                 }
             }
             self.draw_read_line(h - READ_LINE, &sheet);
+            if !has_list {
+                self.draw_page_ribbon(&sheet);
+            }
             if panel.is_none() {
                 let margin = (sheet.x[0] - 2.0).max(EDGE);
                 self.zone(Rect::new(0.0, 90.0, margin, h - 180.0), Action::TurnBack);
@@ -962,11 +971,11 @@ impl App {
         let list = Rect::new(area.x, TOP, area.w, area.h - TOP);
         let t = Type::size(16.0);
         let height = |entry: &TocEntryDto| if is_kannada(&entry.title) { 42.0 } else { 36.0 };
-        let total: f32 = contents.iter().map(|(_, e)| height(e)).sum::<f32>() + 48.0;
+        let total: f32 = contents.iter().map(|(_, e)| height(e)).sum::<f32>() + 48.0 + self.bookmarks_height(38.0);
         let at = self.scrolled(ScrollId::Contents, list, false, total - list.h);
         let current = entry_at(&contents, here);
         self.cv.push_clip(list);
-        let mut y = list.y - at;
+        let mut y = self.draw_bookmarks(x, right, list.y - at, 38.0, SMALL);
         for (i, (depth, entry)) in contents.iter().enumerate() {
             let r = Rect::new(x, y, right - x, height(entry));
             y += r.h;
@@ -992,7 +1001,7 @@ impl App {
         }
         if contents.is_empty() {
             let words = "This book has no table of contents.";
-            self.cv.text_in(x, list.y, 36.0, words, t, palette.quiet);
+            self.cv.text_in(x, y, 36.0, words, t, palette.quiet);
         }
         self.cv.pop_clip();
     }

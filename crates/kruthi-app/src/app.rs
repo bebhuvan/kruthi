@@ -150,6 +150,8 @@ pub(crate) enum Action {
     Contents(usize),
     /// One of the places where words were found.
     GoToFound(usize),
+    ToggleBookmark,
+    GoToBookmark(usize),
     GoTo(u32, u32),
     /// Mark the open passage.
     Mark(Colour),
@@ -1173,6 +1175,7 @@ impl App {
             (Screen::Reading, "t" | "T") => self.do_action(Action::Panel(Panel::Type), None),
             (Screen::Reading, "n" | "N") => self.do_action(Action::ToggleNotes, None),
             (Screen::Reading, "f" | "F" | "/") => self.do_action(Action::Panel(Panel::Find), None),
+            (Screen::Reading, "b" | "B") => self.do_action(Action::ToggleBookmark, None),
             (Screen::Reading, "c" | "C") => self.do_action(Action::Panel(Panel::Contents), None),
             // Typing anywhere in the library looks for a book.
             (_, text)
@@ -1590,6 +1593,8 @@ impl App {
             Action::ResetSettings => self.reset_settings(),
             Action::UndoReset => self.undo_reset(),
             Action::Contents(index) => self.go_to_entry(index),
+            Action::ToggleBookmark => self.toggle_bookmark(),
+            Action::GoToBookmark(nth) => self.go_to_bookmark(nth),
             Action::GoToFound(nth) => self.go_to_found(nth),
             Action::GoTo(chapter, offset) => self.go_to(chapter, offset, true),
             Action::Mark(colour) => {

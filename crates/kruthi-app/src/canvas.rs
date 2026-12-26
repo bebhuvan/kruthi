@@ -589,6 +589,20 @@ impl Canvas {
         }
     }
 
+    /// A filled shape with straight edges, around a middle.
+    pub fn shape(&mut self, (x, y): (f32, f32), points: &[(f32, f32)], ink: Ink) {
+        let mut path = BezPath::new();
+        for (i, p) in points.iter().enumerate() {
+            let at = (f64::from(x + p.0), f64::from(y + p.1));
+            if i == 0 { path.move_to(at) } else { path.line_to(at) }
+        }
+        path.close_path();
+        self.ctx.set_transform(Affine::scale(f64::from(self.scale)));
+        self.ctx.set_paint(ink.color());
+        self.ctx.fill_path(&path);
+        self.ctx.reset_transform();
+    }
+
     /// The signs for searching and adding, around a middle.
     pub fn magnifier(&mut self, (x, y): (f32, f32), ink: Ink) {
         self.ring((x - 1.5, y - 1.5), 5.5, 1.5, ink);
