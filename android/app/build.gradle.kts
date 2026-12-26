@@ -1,6 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
+
+// The release key stays out of git. Without this file a release still builds, unsigned.
+val keystoreFile = rootProject.file("keystore.properties")
+val keystore = Properties().apply {
+    if (keystoreFile.isFile) keystoreFile.inputStream().use { load(it) }
+}
+
+fun keystoreValue(name: String): String =
+    keystore.getProperty(name) ?: throw GradleException("keystore.properties has no $name")
 
 android {
     namespace = "io.github.bebhuvan.kruthi"
@@ -27,11 +38,20 @@ android {
             keyPassword = "kruthi-test"
             storeType = "PKCS12"
         }
+        if (keystoreFile.isFile) {
+            create("release") {
+                storeFile = rootProject.file(keystoreValue("storeFile"))
+                storePassword = keystoreValue("storePassword")
+                keyAlias = keystoreValue("keyAlias")
+                keyPassword = keystoreValue("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
         // What people try out: as fast as a release, and installed beside it.
         create("beta") {

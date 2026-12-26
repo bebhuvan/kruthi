@@ -15,3 +15,5 @@ __pycache__/
 /android/app/src/main/jniLibs
 /android/app/src/main/assets/licenses
 /android/local.properties
+/android/keystore.properties
+/google-play/
