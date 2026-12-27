@@ -2,9 +2,9 @@
 
 A free, open source ebook reader for Linux, Windows and Mac, in English and Kannada.
 
-![The shelves in Kruthi, with the books being read on the first shelf and the spines of finished ones below](site/img/library-w.webp)
+**[See it on its website](https://bebhuvan.github.io/kruthi/)**, with downloads for each system.
 
-![Moby-Dick open at two pages, with marked passages and a note in the margin](site/img/moby-w-white.webp)
+![Kruthi, one picture after another: the shelves, Moby-Dick open at two pages with marked passages on a white, a green and a dark background, poems in Kannada, and the Notes page](site/img/tour.webp)
 
 | Notes from every book, on one page | Typefaces, sizes, spacing and backgrounds |
 | :--- | :--- |
