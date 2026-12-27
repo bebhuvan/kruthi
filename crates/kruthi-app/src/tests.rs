@@ -697,7 +697,8 @@ fn all_notes_are_on_one_page() {
     press(&mut app, &Action::ShowColour(Colour::Blue));
     assert!(shows(&mut app));
 
-    while app.counts.is_empty() {
+    // Wait for the notebook's places count specifically (Reading may have already counted `[]`).
+    while !app.counts.keys().any(|k| !k.ends_with("|[]")) {
         draw(&mut app);
         std::thread::sleep(std::time::Duration::from_millis(100));
         app.tick();

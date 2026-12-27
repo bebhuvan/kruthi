@@ -130,14 +130,17 @@ impl BookQueue {
 
     fn push_count(&self, job: CountJob) {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        // Cancel any superseded count for the same book (different viewport/style) unless it has
-        // different explicit places (e.g. notebook export).
-        let gen = s.count_gen.entry(job.book_id.clone()).or_insert(0);
-        *gen += 1;
-        let current = *gen;
-        if job.places.is_empty() {
+        // Cancel any superseded whole-book count for the same book (different viewport/style)
+        // without disturbing explicit-places counts (e.g. notebook export).
+        let current = if job.places.is_empty() {
+            let gen = s.count_gen.entry(job.book_id.clone()).or_insert(0);
+            *gen += 1;
+            let current = *gen;
             s.counts.retain(|(_, queued)| queued.book_id != job.book_id || !queued.places.is_empty());
-        }
+            current
+        } else {
+            0
+        };
         s.counts.push_back((current, job));
         self.ready.notify_one();
     }
