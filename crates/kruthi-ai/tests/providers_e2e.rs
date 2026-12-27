@@ -562,8 +562,10 @@ fn connection_refused_and_config_validation() {
     let p = build_provider(
         ProviderConfig::new(ProviderKind::OpenAiCompatible)
             .with_base_url(format!("http://{dead_addr}/v1"))
-            .with_timeout_ms(Duration::from_secs(2).as_millis() as u64),
+            // Windows tries again for about two seconds before it says that nobody is there.
+            .with_timeout_ms(Duration::from_secs(20).as_millis() as u64),
     )
     .unwrap();
-    assert!(matches!(p.list_models().unwrap_err(), AiError::Transport(_)));
+    let err = p.list_models().unwrap_err();
+    assert!(matches!(err, AiError::Transport(_)), "{err:?}");
 }
