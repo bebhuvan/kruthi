@@ -63,7 +63,7 @@ class Phone:
         (self.pictures / f"{self.count:02}-{name}.png").write_bytes(data)
         print(f"{name}: {len(data) // 1024} KB", flush=True)
         if not adb("shell", "pidof", PACKAGE, check=False).strip():
-            print(adb("logcat", "-d", "-t", "300", "*:W"))
+            print(adb("logcat", "-d", "-t", "600", "ActivityManager:I", "lmkd:I", "Zygote:I", "*:W"))
             raise SystemExit(f"Kruthi is no longer running at: {name}")
 
     def find(self, text, seconds=30):
@@ -101,6 +101,42 @@ class Phone:
     def start(self):
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
         time.sleep(3)
+
+
+def open_downloads(phone):
+    """The picker starts with the recent files, where new ones can be missing for a while."""
+    phone.press("Show roots")
+    phone.press("Downloads")
+
+
+def choose_together(phone, names):
+    """Choose several files in Downloads, and say whether it worked. Android can read the list again
+    long after new files came, which forgets what was chosen. The next press then opens one file."""
+    open_downloads(phone)
+    phone.press(names[0], hold=True)
+    for count, name in enumerate(names, 1):
+        if count > 1:
+            phone.press(name)
+        if phone.find(f"{count} selected", 10) is None:
+            phone.picture("no-longer-chosen")
+            return False
+    phone.press("Select")
+    time.sleep(4)
+    # It is still there if they were forgotten just before.
+    return PACKAGE in "".join(re.findall("mCurrentFocus=.*", adb("shell", "dumpsys", "window")))
+
+
+def add_books(phone, names):
+    """Choose all the books in the system's own file picker, from the start if it forgets them."""
+    for _ in range(4):
+        adb("shell", "pm", "clear", PACKAGE)
+        phone.start()
+        phone.picture("first-time")
+        phone.tap(90, phone.down(583) + 41)
+        phone.picture("file-picker")
+        if choose_together(phone, names):
+            return
+    raise SystemExit("the books could not be chosen together")
 
 
 def save_notes(phone):
@@ -145,6 +181,7 @@ def look_up(phone, book):
     phone.swipe(middle, 300, middle, 300, 900)
     phone.press("Meaning")
     phone.press("Choose the file")
+    open_downloads(phone)
     phone.press("small.dictionary")
     phone.picture("a-dictionary-added")
     if phone.find("it is in the book", 5) is None:
@@ -173,6 +210,8 @@ def main():
     apk, books, pictures = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     pictures.mkdir(parents=True, exist_ok=True)
     adb("logcat", "-c")
+    # A new phone explains the full screen once, over the app, and hides the app from `find`.
+    adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
     adb("install", "-r", apk)
     names = sorted(books.glob("*.epub"))
     for book in names:
@@ -180,20 +219,7 @@ def main():
     phone = Phone(pictures)
     down = phone.down
 
-    phone.start()
-    phone.picture("first-time")
-
-    # Choose all the books in the system's own file picker.
-    phone.tap(90, down(583) + 41)
-    phone.picture("file-picker")
-    if phone.find(names[0].name, 8) is None:
-        phone.press("Show roots")
-        phone.press("Downloads")
-    phone.press(names[0].name, hold=True)
-    for book in names[1:]:
-        phone.press(book.name)
-    phone.press("Select")
-    time.sleep(4)
+    add_books(phone, [book.name for book in names])
     phone.picture("new-books")
 
     # A new shelf, named with the keyboard.
