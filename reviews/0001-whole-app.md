@@ -87,7 +87,7 @@ Kruthi's library is solid: moving up from older versions, killing the app during
 - Confirmed: `gh release view dictionaries` answers "release not found". Already known; it waits for the owner's permission.
 - Fix: publish that release before the app or the site.
 - Test: a manual or separate live check that both addresses answer.
-- Resolution: open. Publishing the release `dictionaries` waits for the owner. `docs/RELEASING.md` puts it first.
+- Resolution: fixed. The owner agreed, and the release `dictionaries` was published on 2026-12-27. Both files were made by `tools/dictionaries/build.py`, looked up in with the engine, and fetched back through the addresses in the app.
 
 ## Medium
 
@@ -237,7 +237,7 @@ Kruthi's library is solid: moving up from older versions, killing the app during
   - Beta files are replaced one by one and a run can be cancelled halfway, so downloads can be mixed. No checksums, and every build calls itself 0.1.0.
   - Dependabot alerts are off, and `main` is not protected.
 - Confirmed: read only; the settings were read from GitHub by a helper.
-- Resolution: fixed: `tools/verify.sh`, pinned actions and tools, checksums. Dependabot alerts and the protection of `main` are settings on GitHub and wait for the owner.
+- Resolution: fixed: `tools/verify.sh`, pinned actions and tools, checksums. With the owner's agreement, Dependabot alerts were turned on, and `main` can no longer be deleted or have its history overwritten.
 
 ### 25. [medium] Closing and quickly reopening on Android may leave a dead screen
 - Where: `MainActivity.java`, `onDestroy` (`engine.setListener(null)`), and `Engine.java` (`removeSurface`).
