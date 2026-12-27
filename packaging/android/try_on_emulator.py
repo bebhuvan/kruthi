@@ -104,9 +104,15 @@ class Phone:
 
 
 def open_downloads(phone):
-    """The picker starts with the recent files, where new ones can be missing for a while."""
-    phone.press("Show roots")
-    phone.press("Downloads")
+    """The picker starts with the recent files, where new ones can be missing for a while. Its list of
+    places slides in, and a press while it still moves can miss, so this looks where it ended up."""
+    for _ in range(4):
+        phone.press("Show roots")
+        phone.press("Downloads")
+        if phone.find("Files in Downloads", 8) is not None:
+            return
+    phone.picture("not-found")
+    raise SystemExit("the file picker does not open Downloads")
 
 
 def choose_together(phone, names):
