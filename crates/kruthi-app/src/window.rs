@@ -211,10 +211,14 @@ impl Desk {
 
     fn input(&mut self, input: Input, events: &ActiveEventLoop) {
         self.app.input(input);
+        let mut had_requests = false;
         for request in std::mem::take(&mut self.app.requests) {
+            had_requests = true;
             self.answer(request, events);
         }
-        self.redraw();
+        if had_requests || self.app.take_dirty() {
+            self.redraw();
+        }
     }
 
     fn answer(&mut self, request: Request, events: &ActiveEventLoop) {
@@ -397,16 +401,16 @@ impl ApplicationHandler<Message> for Desk {
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            self.app.tick();
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) && self.app.tick() {
             self.redraw();
         }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, message: Message) {
+        let mut changed = true;
         match message {
             Message::Work => {
-                self.app.tick();
+                changed = self.app.tick();
             }
             Message::Add(files) => self.app.add(files),
             Message::Cover(id, file) => self.app.choose_cover(&id, &file),
@@ -425,10 +429,14 @@ impl ApplicationHandler<Message> for Desk {
             Message::Notice(words) => self.app.notice(words),
             Message::Answered => self.is_asking = false,
         }
+        let mut had_requests = false;
         for request in std::mem::take(&mut self.app.requests) {
+            had_requests = true;
             self.answer(request, events);
         }
-        self.redraw();
+        if changed || had_requests {
+            self.redraw();
+        }
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {

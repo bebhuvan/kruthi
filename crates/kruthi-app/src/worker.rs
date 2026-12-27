@@ -1,13 +1,14 @@
 //! Slow work, away from the window: reading files, fitting pictures and counting pages.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 
 use kruthi_core::{is_dictionary, Dictionaries, KruthiEngine, KruthiError, ReaderStyle, Viewport};
+use serde::{Deserialize, Serialize};
 use vello_cpu::Pixmap;
 
 use crate::canvas::font_set;
@@ -30,7 +31,7 @@ pub struct CountJob {
 
 /// Pages of each chapter, and the page of each of [`CountJob::places`] in the whole book,
 /// from 1.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Counts {
     pub pages: Vec<u32>,
     pub places: Vec<Option<u32>>,
@@ -94,16 +95,100 @@ pub enum Done {
 /// Called after something was sent, so that the window looks for it.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Priority queue for book jobs so interactive work (`Import`, `Read`, `Cover`) never waits
+/// behind slow full-book `Count` jobs, and stale `Count` jobs cancel immediately on resize.
+#[derive(Default)]
+struct QueueState {
+    interactive: VecDeque<BookJob>,
+    looks: VecDeque<LookJob>,
+    counts: VecDeque<(u64, CountJob)>,
+    count_gen: HashMap<String, u64>,
+    closed: bool,
+}
+
+struct BookQueue {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+impl BookQueue {
+    fn new() -> Self {
+        Self { state: Mutex::new(QueueState::default()), ready: Condvar::new() }
+    }
+
+    fn push_interactive(&self, job: BookJob) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.interactive.push_back(job);
+        self.ready.notify_one();
+    }
+
+    fn push_look(&self, job: LookJob) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.looks.push_back(job);
+        self.ready.notify_one();
+    }
+
+    fn push_count(&self, job: CountJob) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // Cancel any superseded count for the same book (different viewport/style) unless it has
+        // different explicit places (e.g. notebook export).
+        let gen = s.count_gen.entry(job.book_id.clone()).or_insert(0);
+        *gen += 1;
+        let current = *gen;
+        if job.places.is_empty() {
+            s.counts.retain(|(_, queued)| queued.book_id != job.book_id || !queued.places.is_empty());
+        }
+        s.counts.push_back((current, job));
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> Option<(Option<u64>, BookJob)> {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(job) = s.interactive.pop_front() {
+                return Some((None, job));
+            }
+            if let Some(job) = s.looks.pop_front() {
+                return Some((None, BookJob::Look(job)));
+            }
+            if let Some((gen, job)) = s.counts.pop_front() {
+                return Some((Some(gen), BookJob::Count(job)));
+            }
+            if s.closed {
+                return None;
+            }
+            s = self.ready.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn is_count_stale(&self, book_id: &str, gen: u64) -> bool {
+        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.closed || s.count_gen.get(book_id).copied().unwrap_or(0) != gen
+    }
+
+    fn close(&self) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.closed = true;
+        self.ready.notify_all();
+    }
+}
+
 pub struct Workers {
-    books: Sender<BookJob>,
+    books: Arc<BookQueue>,
     pictures: Sender<PictureKey>,
     done: Receiver<Done>,
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.books.close();
+    }
 }
 
 impl Workers {
     pub fn start(folders: &Folders, wake: Wake) -> Self {
         let (send, done) = channel();
-        let (books, book_jobs) = channel();
+        let books = Arc::new(BookQueue::new());
         let (pictures, picture_jobs) = channel();
         let reply = move |done| {
             // The window may have closed in the meantime.
@@ -113,29 +198,30 @@ impl Workers {
         };
         let folders = folders.clone();
         let reply_books = reply.clone();
+        let book_jobs = Arc::clone(&books);
         thread::spawn(move || run_books(&folders, &book_jobs, &reply_books));
         thread::spawn(move || run_pictures(&picture_jobs, &reply));
         Self { books, pictures, done }
     }
 
     pub fn import(&self, paths: Vec<PathBuf>) {
-        let _ = self.books.send(BookJob::Import(paths));
+        self.books.push_interactive(BookJob::Import(paths));
     }
 
     pub fn count(&self, job: CountJob) {
-        let _ = self.books.send(BookJob::Count(job));
+        self.books.push_count(job);
     }
 
     pub fn look(&self, job: LookJob) {
-        let _ = self.books.send(BookJob::Look(job));
+        self.books.push_look(job);
     }
 
     pub fn read(&self, book_id: String, file: PathBuf) {
-        let _ = self.books.send(BookJob::Read { book_id, file });
+        self.books.push_interactive(BookJob::Read { book_id, file });
     }
 
     pub fn cover(&self, book_id: String, from: PathBuf) {
-        let _ = self.books.send(BookJob::Cover { book_id, from });
+        self.books.push_interactive(BookJob::Cover { book_id, from });
     }
 
     pub fn picture(&self, key: PictureKey) {
@@ -191,9 +277,9 @@ fn guarded<T>(engine: &mut KruthiEngine, work: impl FnOnce(&mut KruthiEngine) ->
     done.ok()
 }
 
-fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done)) {
+fn run_books(folders: &Folders, jobs: &BookQueue, reply: &impl Fn(Done)) {
     let Ok(mut engine) = new_engine() else { return };
-    while let Ok(job) = jobs.recv() {
+    while let Some((count_gen, job)) = jobs.pop() {
         match job {
             BookJob::Import(paths) => {
                 for path in epubs_in(&paths) {
@@ -238,10 +324,15 @@ fn run_books(folders: &Folders, jobs: &Receiver<BookJob>, reply: &impl Fn(Done))
                 reply(Done::Read { book_id, chapters });
             }
             BookJob::Count(job) => {
-                reply(match guarded(&mut engine, |engine| count(engine, &job)) {
-                    Some(Ok(counts)) => Done::Counted { key: job.key, counts },
-                    _ => Done::NotCounted { key: job.key },
-                });
+                let is_cancelled = || {
+                    job.places.is_empty()
+                        && count_gen.is_some_and(|g| jobs.is_count_stale(&job.book_id, g))
+                };
+                match guarded(&mut engine, |engine| count(engine, &job, &is_cancelled)) {
+                    Some(Ok(Some(counts))) => reply(Done::Counted { key: job.key, counts }),
+                    Some(Ok(None)) => {} // Superseded by a newer count for this book.
+                    _ => reply(Done::NotCounted { key: job.key }),
+                }
             }
         }
     }
@@ -283,7 +374,14 @@ fn read_text(engine: &mut KruthiEngine, file: &Path) -> Result<Vec<ChapterText>,
     Ok(texts)
 }
 
-fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<Counts, KruthiError> {
+fn count(
+    engine: &mut KruthiEngine,
+    job: &CountJob,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<Option<Counts>, KruthiError> {
+    if is_cancelled() {
+        return Ok(None);
+    }
     engine.set_reader_style(job.style.clone());
     let id = engine.open_book(&job.file.to_string_lossy())?.book_id;
     let chapters = engine.chapter_count(&id)?;
@@ -292,6 +390,10 @@ fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<Counts, KruthiErro
     let mut by_file = HashMap::new();
     let mut before = 0;
     for chapter in 0..chapters {
+        if is_cancelled() {
+            engine.close_book(&id);
+            return Ok(None);
+        }
         let file = engine.chapter_file(&id, chapter).map(str::to_string);
         // A book can list one chapter hundreds of times.
         let known = file.as_ref().and_then(|file| by_file.get(file).copied());
@@ -308,7 +410,7 @@ fn count(engine: &mut KruthiEngine, job: &CountJob) -> Result<Counts, KruthiErro
         before += count;
     }
     engine.close_book(&id);
-    Ok(Counts { pages, places })
+    Ok(Some(Counts { pages, places }))
 }
 
 #[cfg(test)]
@@ -320,5 +422,32 @@ mod tests {
         let mut engine = new_engine().unwrap();
         assert_eq!(guarded(&mut engine, |_| -> u32 { panic!("a book like no other") }), None);
         assert_eq!(guarded(&mut engine, |engine| engine.list_library().map(|l| l.len()).ok()), Some(Some(0)));
+    }
+
+    #[test]
+    fn interactive_jobs_run_ahead_of_counts_and_stale_counts_cancel() {
+        let q = BookQueue::new();
+        let count_job = |key: &str| CountJob {
+            book_id: "b1".into(),
+            file: PathBuf::from("b1.epub"),
+            key: key.into(),
+            viewport: Viewport::default(),
+            style: ReaderStyle::default(),
+            places: Vec::new(),
+        };
+        q.push_count(count_job("k1"));
+        q.push_count(count_job("k2"));
+        q.push_interactive(BookJob::Read { book_id: "b1".into(), file: PathBuf::from("b1.epub") });
+        // Interactive job pops first.
+        let (gen, first) = q.pop().unwrap();
+        assert!(gen.is_none());
+        assert!(matches!(first, BookJob::Read { .. }));
+        // Only the latest count job remains, and k1 was superseded.
+        let (gen, second) = q.pop().unwrap();
+        let gen = gen.unwrap();
+        assert!(matches!(second, BookJob::Count(ref j) if j.key == "k2"));
+        assert!(!q.is_count_stale("b1", gen));
+        q.push_count(count_job("k3"));
+        assert!(q.is_count_stale("b1", gen));
     }
 }

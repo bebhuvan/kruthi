@@ -7,7 +7,10 @@ mod find;
 mod marks;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Instant;
+
+use vello_cpu::Pixmap;
 
 use kruthi_core::{
     CoreLocator, DisplayItemDto, HitTestResultDto, KruthiError, LinkTargetDto, Locator, PlaceDto, ReaderStyle, TextAlign,
@@ -101,6 +104,25 @@ impl From<&PlaceDto> for Place {
     }
 }
 
+/// Margin around a cached page bitmap so italic overhangs and Kannada marks never clip.
+const LAYER_PAD: f32 = 24.0;
+/// Cached rasterised page bitmaps held for the open book (covers a spread or phone swipe).
+const MAX_PAGE_LAYERS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PageLayerKey {
+    chapter: u32,
+    page: u32,
+    sheet_key: String,
+    scale_bits: u32,
+    ink: u32,
+    blue: u32,
+    bolder_bits: u32,
+    pic_opacity_bits: u32,
+    w_px: u16,
+    h_px: u16,
+}
+
 /// A footnote shown beside the line that refers to it.
 #[derive(Debug, Clone)]
 struct MarginNote {
@@ -138,6 +160,8 @@ pub(crate) struct Reader {
     pub moved_at: Option<Instant>,
     wheel: f32,
     last_wheel: Instant,
+    /// Rasterised transparent page layers reused across redraws and swipes.
+    page_layers: VecDeque<(PageLayerKey, Arc<Pixmap>)>,
 }
 
 impl Reader {
@@ -319,6 +343,7 @@ impl App {
             moved_at: None,
             wheel: 0.0,
             last_wheel: Instant::now(),
+            page_layers: VecDeque::new(),
         });
         self.go(Screen::Reading);
         self.current = Some(id);
@@ -754,8 +779,9 @@ impl App {
         self.engine.set_reader_style(sheet.style.clone());
         let Some(reader) = &mut self.reader else { return self.go(Screen::Shelves) };
         if reader.key != sheet.key {
-            // Another page size or type: stay with the same words.
+            // Another page size or type: stay with the same words and drop stale bitmaps.
             reader.key.clone_from(&sheet.key);
+            reader.page_layers.clear();
             if reader.at != Leaf::Cover {
                 let place = reader.place;
                 self.show_place(place, &sheet);
@@ -879,17 +905,63 @@ impl App {
             Ok(content) => {
                 self.draw_marks((chapter, page), side, sheet);
                 self.draw_hit(leaf, side, sheet);
-                let runs = self.engine.page_glyphs(&id, chapter, page, sheet.viewport);
-                let runs = runs.unwrap_or_default();
-                let mut next = runs.iter().peekable();
-                for (i, item) in content.items.iter().enumerate() {
-                    let is_link =
-                        matches!(item, DisplayItemDto::TextRun { link_href: Some(_), .. });
-                    let ink = if is_link { palette.blue } else { palette.ink };
-                    while let Some(run) = next.next_if(|r| r.item_index as usize <= i) {
-                        self.cv.glyph_run(run, (x, sheet.top), self.settings.weight.added(), ink);
+                let scale = self.cv.scale();
+                let pad = (LAYER_PAD * scale).round() / scale;
+                let w_px = ((sheet.width + 2.0 * pad) * scale).ceil().clamp(0.0, 4096.0) as u16;
+                let h_px = ((sheet.viewport.height + 2.0 * pad) * scale).ceil().clamp(0.0, 4096.0) as u16;
+                let bolder = self.settings.weight.added();
+                let pic_opacity = self.picture_opacity();
+                let can_cache = self.cv.said.is_none()
+                    && w_px > 0
+                    && h_px > 0
+                    && w_px < 4096
+                    && h_px < 4096;
+                let layer_key = can_cache.then(|| PageLayerKey {
+                    chapter,
+                    page,
+                    sheet_key: sheet.key.clone(),
+                    scale_bits: scale.to_bits(),
+                    ink: palette.ink.0,
+                    blue: palette.blue.0,
+                    bolder_bits: bolder.to_bits(),
+                    pic_opacity_bits: pic_opacity.to_bits(),
+                    w_px,
+                    h_px,
+                });
+                let cached = layer_key.as_ref().and_then(|key| {
+                    let layers = &mut self.reader.as_mut()?.page_layers;
+                    let pos = layers.iter().position(|(k, _)| k == key)?;
+                    let entry = layers.remove(pos)?;
+                    let pic = Arc::clone(&entry.1);
+                    layers.push_front(entry);
+                    Some(pic)
+                });
+                let layer_rect = Rect::new(
+                    x - pad,
+                    sheet.top - pad,
+                    f32::from(w_px) / scale,
+                    f32::from(h_px) / scale,
+                );
+                if let Some(layer) = cached {
+                    self.cv.picture(&layer, layer_rect, 1.0);
+                } else {
+                    let runs = self.engine.page_glyphs_shared(&id, chapter, page, sheet.viewport);
+                    let runs = runs.unwrap_or_else(|_| Arc::from([]));
+                    let saved = layer_key.as_ref().map(|_| self.cv.begin_layer(w_px, h_px));
+                    let (origin_x, origin_y) = if saved.is_some() { (pad, pad) } else { (x, sheet.top) };
+                    let all_ready = self.draw_page_items(&content.items, &runs, origin_x, origin_y, bolder, sheet);
+                    if let (Some(saved), Some(key)) = (saved, layer_key) {
+                        let layer = self.cv.finish_layer(saved);
+                        self.cv.picture(&layer, layer_rect, 1.0);
+                        if all_ready {
+                            if let Some(reader) = &mut self.reader {
+                                if reader.page_layers.len() >= MAX_PAGE_LAYERS {
+                                    reader.page_layers.pop_back();
+                                }
+                                reader.page_layers.push_front((key, layer));
+                            }
+                        }
                     }
-                    self.draw_item(item, x, sheet);
                 }
             }
             Err(_) => {
@@ -911,41 +983,109 @@ impl App {
         }
     }
 
-    /// Everything on a page but the letters.
-    fn draw_item(&mut self, item: &DisplayItemDto, left: f32, sheet: &Sheet) {
+    /// Draw text glyphs, decorations, rules, rects and pictures of a page at `(origin_x, origin_y)`.
+    /// Returns `false` if any picture on the page is still waiting to be decoded.
+    fn draw_page_items(
+        &mut self,
+        items: &[DisplayItemDto],
+        runs: &[kruthi_core::GlyphRun],
+        origin_x: f32,
+        origin_y: f32,
+        bolder: f32,
+        sheet: &Sheet,
+    ) -> bool {
+        let palette = self.palette();
+        let mut all_ready = true;
+        let mut at = 0usize;
+        let mut batch_start = 0usize;
+        let mut batch_key: Option<(u16, u32, Ink)> = None;
+        let flush = |cv: &mut crate::canvas::Canvas,
+                     batch_start: &mut usize,
+                     batch_end: usize,
+                     batch_key: &mut Option<(u16, u32, Ink)>| {
+            if let Some((_, _, ink)) = batch_key.take() {
+                if batch_end > *batch_start {
+                    cv.glyph_batch(&runs[*batch_start..batch_end], (origin_x, origin_y), bolder, ink);
+                }
+            }
+            *batch_start = batch_end;
+        };
+        for (i, item) in items.iter().enumerate() {
+            let is_text = matches!(item, DisplayItemDto::TextRun { .. });
+            let is_link =
+                matches!(item, DisplayItemDto::TextRun { link_href: Some(_), .. });
+            let ink = if is_link { palette.blue } else { palette.ink };
+            if !is_text {
+                flush(&mut self.cv, &mut batch_start, at, &mut batch_key);
+            }
+            while at < runs.len() && runs[at].item_index as usize <= i {
+                let key = (runs[at].font.0, runs[at].font_size_px.to_bits(), ink);
+                if batch_key != Some(key) {
+                    flush(&mut self.cv, &mut batch_start, at, &mut batch_key);
+                    batch_key = Some(key);
+                }
+                at += 1;
+            }
+            if !is_text {
+                all_ready &= self.draw_item(item, origin_x, origin_y, sheet);
+            } else {
+                let needs_deco = matches!(
+                    item,
+                    DisplayItemDto::TextRun { style, link_href, .. }
+                        if (style.underline && link_href.is_none()) || style.strikethrough
+                );
+                if needs_deco {
+                    flush(&mut self.cv, &mut batch_start, at, &mut batch_key);
+                    all_ready &= self.draw_item(item, origin_x, origin_y, sheet);
+                }
+            }
+        }
+        flush(&mut self.cv, &mut batch_start, at, &mut batch_key);
+        all_ready
+    }
+
+    /// Everything on a page but the letters. Returns `false` if a picture is still decoding.
+    fn draw_item(&mut self, item: &DisplayItemDto, left: f32, top: f32, sheet: &Sheet) -> bool {
         let palette = self.palette();
         match item {
             DisplayItemDto::TextRun { x, baseline, width, style, font_size_px, link_href, .. } => {
                 if style.underline && link_href.is_none() {
-                    let y = sheet.top + baseline + font_size_px * 0.14;
+                    let y = top + baseline + font_size_px * 0.14;
                     self.cv.rule(left + x, y, *width, palette.ink);
                 }
                 if style.strikethrough {
-                    let y = sheet.top + baseline - font_size_px * 0.24;
+                    let y = top + baseline - font_size_px * 0.24;
                     self.cv.rule(left + x, y, *width, palette.ink);
                 }
+                true
             }
             DisplayItemDto::Rule { x, y, width, .. } => {
-                self.cv.rule(left + x, sheet.top + y, *width, palette.ink);
+                self.cv.rule(left + x, top + y, *width, palette.ink);
+                true
             }
             // Bars beside quotations are left out: they are set in already.
             DisplayItemDto::Rect { x, y, width, height, .. } if *width > 6.0 => {
-                let r = Rect::new(left + x, sheet.top + y, *width, *height);
+                let r = Rect::new(left + x, top + y, *width, *height);
                 self.cv.fill(r, palette.ink.faded(0.06));
+                true
             }
-            DisplayItemDto::Rect { .. } => {}
+            DisplayItemDto::Rect { .. } => true,
             DisplayItemDto::Image { x, y, width, height, src, alt, .. } => {
-                let r = Rect::new(left + x, sheet.top + y, *width, *height);
+                let r = Rect::new(left + x, top + y, *width, *height);
                 let file = self.current_index().map(|i| self.lib.books[i].file.clone());
                 let picture = file.and_then(|f| self.picture(f, Some(src.clone()), r));
                 match picture {
-                    Some(picture) => self.cv.picture(&picture, r, self.picture_opacity()),
+                    Some(picture) => {
+                        self.cv.picture(&picture, r, self.picture_opacity());
+                        true
+                    }
                     None if !alt.is_empty() && r.h >= sheet.leading => {
                         let t = SMALL;
                         let words = self.cv.setter.shorten(alt, t, r.w);
                         self.cv.text_in(r.x, r.y, 24.0, &words, t, palette.quiet);
+                        false
                     }
-                    None => {}
+                    None => false,
                 }
             }
         }

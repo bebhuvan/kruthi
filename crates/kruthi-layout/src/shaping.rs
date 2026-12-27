@@ -114,8 +114,9 @@ pub struct HyphenPoint {
     pub gap: f32,
 }
 
+#[derive(Clone)]
 struct Face {
-    font: Font,
+    font: Arc<Font>,
     file: usize,
     family: FontFamily,
     /// Family name in the font file, for books that ask for a font by name.
@@ -164,7 +165,7 @@ impl Face {
             harfrust::font::attribute::Style::Normal
         );
         Self {
-            font,
+            font: Arc::new(font),
             file,
             family,
             name,
@@ -259,7 +260,7 @@ struct State {
 /// sentence uses both.
 #[derive(Default)]
 pub struct FontSet {
-    faces: Vec<Face>,
+    faces: Arc<Vec<Face>>,
     files: usize,
     /// Features asked of every font, on top of the usual ones.
     features: Vec<Feature>,
@@ -290,6 +291,7 @@ impl FontSet {
             return Err(FontError::TooMany);
         }
         let file = self.files;
+        let faces = Arc::make_mut(&mut self.faces);
         let axis = font.axes().get_by_tag(WGHT);
         match axis {
             Some(axis) => {
@@ -297,7 +299,7 @@ impl FontSet {
                 let (regular, bold) = (clamp(400.0), clamp(700.0));
                 for weight in std::iter::once(regular).chain((bold > regular).then_some(bold)) {
                     let instance = font.instance_builder().variations([(WGHT, weight)]).build();
-                    self.faces.push(Face::new(
+                    faces.push(Face::new(
                         instance,
                         file,
                         family.clone(),
@@ -308,12 +310,23 @@ impl FontSet {
             }
             None => {
                 let weight = font.default_attributes().weight.value();
-                self.faces.push(Face::new(font, file, family, weight, None));
+                faces.push(Face::new(font, file, family, weight, None));
             }
         }
         self.files += 1;
         self.state = Mutex::default();
         Ok(())
+    }
+
+    /// Another handle to the same parsed font files, with its own shaping cache so threads
+    /// never contend on the same lock and never duplicate the font bytes in memory.
+    pub fn shared(&self) -> Self {
+        Self {
+            faces: Arc::clone(&self.faces),
+            files: self.files,
+            features: self.features.clone(),
+            state: Mutex::default(),
+        }
     }
 
     /// Use figures that rise and fall like small letters, in fonts that have them.
@@ -515,12 +528,12 @@ impl FontSet {
                 if plans.len() >= 256 {
                     plans.clear();
                 }
-                let plan = ShapePlan::new(&face.font, direction, script, None, &features);
+                let plan = ShapePlan::new(face.font.as_ref(), direction, script, None, &features);
                 plans.push((face_id, is_apart, plan));
                 plans.len() - 1
             });
         let options = ShapeOptions::new().plan(Some(&plans[plan].2)).features(&features);
-        let shaped = harfrust::shape(&ShaperFont::new(&face.font), &mut buffer, options);
+        let shaped = harfrust::shape(&ShaperFont::new(face.font.as_ref()), &mut buffer, options);
         let result = shaped.is_ok().then(|| read(&buffer));
         state.buffer = Some(buffer);
         result

@@ -4,12 +4,12 @@
 //! - Cached page turns (`get_page`) are O(1) (< 1 ms),
 //! - Steady-state memory remains well under the 40 MB budget even on 100-chapter books.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use kruthi_epub::ReaderStyle;
-use kruthi_layout::{ChapterLayout, DisplayItem, PageDisplayList, Viewport};
+use kruthi_layout::{ChapterLayout, DisplayItem, GlyphRun, PageDisplayList, TextMeasurer, Viewport};
 
 /// Default maximum number of chapters retained in the display-list LRU cache.
 pub const DEFAULT_CHAPTER_CACHE_CAPACITY: u32 = 5;
@@ -66,9 +66,37 @@ pub struct LayoutCacheKey {
 pub struct CachedChapter {
     pub layout: ChapterLayout,
     pub chapter_title: Option<String>,
+    /// Per-page glyph runs built on first draw and reused on subsequent frames.
+    glyphs: Mutex<HashMap<usize, Arc<[GlyphRun]>>>,
 }
 
 impl CachedChapter {
+    pub fn new(layout: ChapterLayout, chapter_title: Option<String>) -> Self {
+        Self {
+            layout,
+            chapter_title,
+            glyphs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn page_glyphs(
+        &self,
+        page_index: usize,
+        measurer: &dyn TextMeasurer,
+    ) -> Option<Arc<[GlyphRun]>> {
+        let mut cache = self.glyphs.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(runs) = cache.get(&page_index) {
+            return Some(Arc::clone(runs));
+        }
+        let page = self.layout.pages.get(page_index)?;
+        let runs: Arc<[GlyphRun]> = page.glyph_runs(measurer).into();
+        // Bound cached pages per chapter so giant single-chapter books stay small in RAM.
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.insert(page_index, Arc::clone(&runs));
+        Some(runs)
+    }
     /// Approximate memory used by the pages.
     fn size(&self) -> usize {
         let text_len = |item: &DisplayItem| match item {
@@ -254,13 +282,13 @@ mod tests {
     use super::*;
 
     fn dummy_chapter(spine_index: usize) -> Arc<CachedChapter> {
-        Arc::new(CachedChapter {
-            layout: ChapterLayout {
+        Arc::new(CachedChapter::new(
+            ChapterLayout {
                 spine_index,
                 pages: Vec::new(),
             },
-            chapter_title: Some(format!("Ch {spine_index}")),
-        })
+            Some(format!("Ch {spine_index}")),
+        ))
     }
 
     fn key(book: &str, ch: u32, vp: &Viewport, style_hash: u64) -> LayoutCacheKey {
@@ -283,13 +311,13 @@ mod tests {
                 char_offset_start: 0,
                 char_offset_end: 0,
             };
-            Arc::new(CachedChapter {
-                layout: ChapterLayout {
+            Arc::new(CachedChapter::new(
+                ChapterLayout {
                     spine_index: 0,
                     pages: vec![page; pages],
                 },
-                chapter_title: None,
-            })
+                None,
+            ))
         };
         let vp = Viewport::default();
         let mut cache = ChapterLayoutCache::new(5);

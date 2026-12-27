@@ -609,13 +609,27 @@ impl KruthiEngine {
         page_index: u32,
         viewport: Viewport,
     ) -> Result<Vec<GlyphRun>, KruthiError> {
+        Ok(self
+            .page_glyphs_shared(book_id, chapter_index, page_index, viewport)?
+            .to_vec())
+    }
+
+    /// Cached glyphs for a page, shared without cloning on repeated draws.
+    pub fn page_glyphs_shared(
+        &mut self,
+        book_id: &str,
+        chapter_index: u32,
+        page_index: u32,
+        viewport: Viewport,
+    ) -> Result<Arc<[GlyphRun]>, KruthiError> {
         let cached = self.get_or_layout_chapter(book_id, chapter_index, &viewport)?;
-        let pages = &cached.layout.pages;
-        let page = pages.get(page_index as usize).ok_or(KruthiError::PageOutOfBounds {
-            page_index,
-            page_count: usize_to_u32(pages.len()),
-        })?;
-        Ok(page.glyph_runs(self.measurer.as_ref()))
+        let page_count = usize_to_u32(cached.layout.pages.len());
+        cached
+            .page_glyphs(page_index as usize, self.measurer.as_ref())
+            .ok_or(KruthiError::PageOutOfBounds {
+                page_index,
+                page_count,
+            })
     }
 
     /// How to draw glyphs of the font `id` in a [`GlyphRun`]: which of the added font files
@@ -884,10 +898,7 @@ impl KruthiEngine {
             .load_chapter(chapter_index as usize, &self.reader_style)?;
         let chapter_title = doc.title.clone();
         let layout = layout_chapter(&doc, viewport, self.measurer.as_ref());
-        let cached = Arc::new(CachedChapter {
-            layout,
-            chapter_title,
-        });
+        let cached = Arc::new(CachedChapter::new(layout, chapter_title));
         let key = self.cache_key(book_id, chapter_index, viewport);
         self.layout_cache.insert(key, Arc::clone(&cached));
         Ok(cached)

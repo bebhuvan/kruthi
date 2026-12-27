@@ -63,6 +63,11 @@ impl Folders {
         self.root.join("looks.json")
     }
 
+    /// Cached chapter page counts per book and layout, rebuilt on demand if removed.
+    pub fn counts(&self) -> PathBuf {
+        self.root.join("counts.json")
+    }
+
     pub fn books(&self) -> PathBuf {
         self.root.join("books")
     }

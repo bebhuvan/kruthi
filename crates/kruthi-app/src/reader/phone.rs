@@ -219,8 +219,9 @@ impl App {
         self.engine.set_reader_style(sheet.style.clone());
         let Some(reader) = &mut self.reader else { return };
         if reader.key != sheet.key {
-            // Another page size or type: stay with the same words.
+            // Another page size or type: stay with the same words and drop stale bitmaps.
             reader.key.clone_from(&sheet.key);
+            reader.page_layers.clear();
             if reader.at != Leaf::Cover {
                 let place = reader.place;
                 self.show_place(place, &sheet);

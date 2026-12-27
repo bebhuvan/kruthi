@@ -1,7 +1,7 @@
 //! Drawing: text, rules, flat colour and pictures, in logical pixels.
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use kruthi_core::{
     letters,
@@ -188,7 +188,14 @@ const KANNADA_FILES: &[(&[u8], Kannada)] = &[
 ];
 
 /// The fonts that come with the app, for the engine or for the app's own text.
+///
+/// Parsed once for the whole process and shared across engines without duplicating the font data.
 pub fn font_set() -> FontSet {
+    static SHARED: OnceLock<FontSet> = OnceLock::new();
+    SHARED.get_or_init(build_font_set).shared()
+}
+
+fn build_font_set() -> FontSet {
     let mut set = FontSet::new().with_old_style_figures();
     // Garamond and Tiro Kannada also stand in for any face that a book asks for.
     let latin = FONT_FILES.iter().map(|&(data, face)| match face {
@@ -382,8 +389,18 @@ pub struct Said {
     pub size: f32,
 }
 
+/// Saved state of [`Canvas`] while drawing into an off-screen page layer.
+pub struct LayerSaved {
+    ctx: RenderContext,
+    width: f32,
+    height: f32,
+    clips: Vec<Rect>,
+    said: Option<Vec<Said>>,
+}
+
 pub struct Canvas {
     ctx: RenderContext,
+    layer_ctx: Option<RenderContext>,
     resources: Resources,
     pub setter: Setter,
     scale: f32,
@@ -398,6 +415,7 @@ impl Default for Canvas {
     fn default() -> Self {
         Self {
             ctx: RenderContext::new(1, 1),
+            layer_ctx: None,
             resources: Resources::new(),
             setter: Setter::default(),
             scale: 1.0,
@@ -433,6 +451,42 @@ impl Canvas {
     pub fn finish(&mut self, target: &mut Pixmap) {
         self.ctx.flush();
         self.ctx.render(target, &mut self.resources);
+    }
+
+    /// Redirect subsequent drawing into a transparent off-screen `width` by `height` physical
+    /// pixel buffer so static pages can be rasterised once and blitted across frames.
+    pub fn begin_layer(&mut self, width: u16, height: u16) -> LayerSaved {
+        let mut layer = match self.layer_ctx.take() {
+            Some(mut ctx) if (ctx.width(), ctx.height()) == (width, height) => {
+                ctx.reset();
+                ctx
+            }
+            _ => RenderContext::new(width, height),
+        };
+        std::mem::swap(&mut self.ctx, &mut layer);
+        let logical_w = f32::from(width) / self.scale;
+        let logical_h = f32::from(height) / self.scale;
+        LayerSaved {
+            ctx: layer,
+            width: std::mem::replace(&mut self.width, logical_w),
+            height: std::mem::replace(&mut self.height, logical_h),
+            clips: std::mem::replace(&mut self.clips, vec![Rect::new(0.0, 0.0, logical_w, logical_h)]),
+            said: self.said.take(),
+        }
+    }
+
+    /// Finish an off-screen layer started by [`Self::begin_layer`] and restore the main frame.
+    pub fn finish_layer(&mut self, saved: LayerSaved) -> Arc<Pixmap> {
+        let mut target = Pixmap::new(self.ctx.width(), self.ctx.height());
+        self.ctx.flush();
+        self.ctx.render(&mut target, &mut self.resources);
+        let used = std::mem::replace(&mut self.ctx, saved.ctx);
+        self.layer_ctx = Some(used);
+        self.width = saved.width;
+        self.height = saved.height;
+        self.clips = saved.clips;
+        self.said = saved.said;
+        Arc::new(target)
     }
 
     pub fn scale(&self) -> f32 {
@@ -527,14 +581,23 @@ impl Canvas {
 
     /// Draw a run from its start at `(x, y)`, with strokes `bolder` ems thicker than in the font.
     pub fn glyph_run(&mut self, run: &GlyphRun, (x, y): (f32, f32), bolder: f32, ink: Ink) {
+        self.glyph_batch(std::slice::from_ref(run), (x, y), bolder, ink);
+    }
+
+    /// Draw multiple runs sharing one font, size and colour in a single `vello_cpu` call.
+    pub fn glyph_batch(&mut self, runs: &[GlyphRun], (x, y): (f32, f32), bolder: f32, ink: Ink) {
+        let Some(first) = runs.first() else { return };
         // Files have one weight each, so fonts are numbered as files are.
-        let Some(font) = self.setter.files.get(usize::from(run.font.0)) else { return };
+        let Some(font) = self.setter.files.get(usize::from(first.font.0)) else { return };
         let s = self.scale;
+        let size = first.font_size_px * s;
         // Baselines on whole pixels, as letters look uneven otherwise.
-        let glyphs = run.glyphs.iter().map(|g| Glyph {
-            id: g.glyph_id,
-            x: (x + g.x) * s,
-            y: ((y + g.y) * s).round(),
+        let glyphs = runs.iter().flat_map(|run| {
+            run.glyphs.iter().map(move |g| Glyph {
+                id: g.glyph_id,
+                x: (x + g.x) * s,
+                y: ((y + g.y) * s).round(),
+            })
         });
         self.ctx.reset_transform();
         self.ctx.set_paint(ink.color());
@@ -542,16 +605,16 @@ impl Canvas {
         let _ = self
             .ctx
             .glyph_run(&mut self.resources, font)
-            .font_size(run.font_size_px * s)
+            .font_size(size)
             .hint(false)
             .fill_glyphs(glyphs.clone());
         if bolder > 0.0 {
             // Half of the line around a letter is outside it.
-            self.ctx.set_stroke(Stroke::new(f64::from(bolder * run.font_size_px * s)));
+            self.ctx.set_stroke(Stroke::new(f64::from(bolder * size)));
             let _ = self
                 .ctx
                 .glyph_run(&mut self.resources, font)
-                .font_size(run.font_size_px * s)
+                .font_size(size)
                 .hint(false)
                 .stroke_glyphs(glyphs);
         }

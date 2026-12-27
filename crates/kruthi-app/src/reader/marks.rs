@@ -88,6 +88,10 @@ impl Marks {
         self.drag.as_ref().is_some_and(|d| d.is_marking)
     }
 
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// Put away what is open beside the text.
     pub fn close(&mut self) {
         self.passage = None;

@@ -131,13 +131,19 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_draw<'a>(
         // A surface that is going away cannot be drawn on, and is replaced by another.
         let _ = window.set_buffers_geometry(0, 0, Some(HardwareBufferFormat::R8G8B8X8_UNORM));
         if let Ok(mut buffer) = window.lock(None) {
-            let row = usize::from(width);
+            let row_bytes = usize::from(width) * 4;
             if let Some(lines) = buffer.lines() {
-                for (to, from) in lines.zip(phone.frame.data().chunks_exact(row)) {
-                    for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from) {
-                        for (to, from) in to.iter_mut().zip([from.r, from.g, from.b, 255]) {
-                            to.write(from);
-                        }
+                for (to, from) in lines.zip(phone.frame.data_as_u8_slice().chunks_exact(row_bytes)) {
+                    let len = to.len().min(row_bytes);
+                    // SAFETY: `from` and `to` do not overlap and both hold at least `len` bytes.
+                    // The framebuffer is filled with an opaque page colour, so alpha is 255 and
+                    // matches `R8G8B8X8_UNORM`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            from.as_ptr(),
+                            to.as_mut_ptr().cast::<u8>(),
+                            len,
+                        );
                     }
                 }
             }

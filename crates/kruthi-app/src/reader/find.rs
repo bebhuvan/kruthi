@@ -19,17 +19,43 @@ const AFTER: usize = 90;
 const LINES: usize = 2;
 const WORDS: Type = Type::page(19.0);
 
+/// Byte interval in `plain` between sparse mapping checkpoints back to original text.
+const CHECKPOINT_STEP: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Checkpoint {
+    plain_byte: u32,
+    orig_byte: u32,
+    orig_char: u32,
+}
+
 /// The text of one chapter, as it is and as it is looked through.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChapterText {
     text: String,
     plain: String,
+    checkpoints: Vec<Checkpoint>,
 }
 
 impl ChapterText {
     pub fn new(text: String) -> Self {
-        let plain = plain(&text).map(|p| p.letter).collect();
-        Self { text, plain }
+        let mut plain_buf = String::with_capacity(text.len());
+        let mut checkpoints = Vec::with_capacity(text.len() / CHECKPOINT_STEP + 1);
+        let mut next_cp = 0usize;
+        let mut last_orig_byte = usize::MAX;
+        for p in plain_from(&text, 0, 0) {
+            if plain_buf.len() >= next_cp && p.start_byte != last_orig_byte {
+                checkpoints.push(Checkpoint {
+                    plain_byte: plain_buf.len() as u32,
+                    orig_byte: p.start_byte as u32,
+                    orig_char: p.start_char as u32,
+                });
+                next_cp = plain_buf.len() + CHECKPOINT_STEP;
+            }
+            last_orig_byte = p.start_byte;
+            plain_buf.push(p.letter);
+        }
+        Self { text, plain: plain_buf, checkpoints }
     }
 }
 
@@ -44,11 +70,13 @@ pub(crate) struct Found {
     words: Range<usize>,
 }
 
-/// One letter as it is looked for, and the characters of the text it stands for.
+/// One letter as it is looked for, and the characters and bytes of the text it stands for.
 struct Plain {
     letter: char,
-    start: usize,
-    end: usize,
+    start_char: usize,
+    end_char: usize,
+    start_byte: usize,
+    end_byte: usize,
 }
 
 /// Kannada vowel signs that can also be typed in parts, as the index of the library knows them.
@@ -68,36 +96,54 @@ fn is_unseen(c: char) -> bool {
 
 /// Text without what makes the same words different: capitals, accents, the kind of quotation
 /// marks, line breaks, and characters that cannot be seen.
-fn plain(text: &str) -> impl Iterator<Item = Plain> + '_ {
-    let mut chars = text.chars().enumerate().filter(|&(_, c)| !is_unseen(c)).peekable();
+fn plain_from(text: &str, base_byte: usize, base_char: usize) -> impl Iterator<Item = Plain> + '_ {
+    let mut chars = text
+        .char_indices()
+        .enumerate()
+        .filter(|&(_, (_, c))| !is_unseen(c))
+        .peekable();
     let mut rest: Vec<Plain> = Vec::new();
     std::iter::from_fn(move || {
         if let Some(next) = rest.pop() {
             return Some(next);
         }
-        let (start, mut c) = chars.next()?;
-        let mut end = start + 1;
+        let (rel_char, (rel_byte, mut c)) = chars.next()?;
+        let start_char = base_char + rel_char;
+        let mut end_char = start_char + 1;
+        let start_byte = base_byte + rel_byte;
+        let mut end_byte = start_byte + c.len_utf8();
         if c.is_whitespace() || c == '\u{FFFC}' {
-            while let Some((at, _)) = chars.next_if(|&(_, c)| c.is_whitespace() || c == '\u{FFFC}') {
-                end = at + 1;
+            while let Some((rc, (rb, next_c))) =
+                chars.next_if(|&(_, (_, c))| c.is_whitespace() || c == '\u{FFFC}')
+            {
+                end_char = base_char + rc + 1;
+                end_byte = base_byte + rb + next_c.len_utf8();
             }
-            return Some(Plain { letter: ' ', start, end });
+            return Some(Plain { letter: ' ', start_char, end_char, start_byte, end_byte });
         }
-        while let Some(&(at, next)) = chars.peek() {
+        while let Some(&(rc, (rb, next))) = chars.peek() {
             let Some(&(.., whole)) = IN_PARTS.iter().find(|(a, b, _)| (*a, *b) == (c, next)) else { break };
-            (c, end) = (whole, at + 1);
+            c = whole;
+            end_char = base_char + rc + 1;
+            end_byte = base_byte + rb + next.len_utf8();
             chars.next();
         }
         // Some capitals have two small letters.
         let small: Vec<char> = c.to_lowercase().map(plain_letter).collect();
-        rest.extend(small.into_iter().rev().map(|letter| Plain { letter, start, end }));
+        rest.extend(small.into_iter().rev().map(|letter| Plain {
+            letter,
+            start_char,
+            end_char,
+            start_byte,
+            end_byte,
+        }));
         rest.pop()
     })
 }
 
 /// Every place where words stand, in reading order, and whether there are more than are listed.
 fn find_all(chapters: &[ChapterText], query: &str) -> (Vec<Found>, bool) {
-    let query: String = plain(query.trim()).map(|p| p.letter).collect();
+    let query: String = plain_from(query.trim(), 0, 0).map(|p| p.letter).collect();
     let mut found = Vec::new();
     if query.is_empty() {
         return (found, false);
@@ -108,9 +154,8 @@ fn find_all(chapters: &[ChapterText], query: &str) -> (Vec<Found>, bool) {
         if hits.is_empty() {
             continue;
         }
-        let chars: Vec<char> = text.text.chars().collect();
-        for (start, end) in places(&text.text, &hits, query.len()) {
-            found.push(around(&chars, chapter as u32, start, end));
+        for (start_char, end_char, start_byte, end_byte) in places(text, &hits, query.len()) {
+            found.push(around(&text.text, chapter as u32, start_char, end_char, start_byte, end_byte));
         }
         if found.len() > MOST {
             found.truncate(MOST);
@@ -120,46 +165,127 @@ fn find_all(chapters: &[ChapterText], query: &str) -> (Vec<Found>, bool) {
     (found, false)
 }
 
-/// The characters of the text at `hits`, which are bytes of its plain letters.
-fn places(text: &str, hits: &[usize], length: usize) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(hits.len());
-    let mut hits = hits.iter().peekable();
-    let mut byte = 0;
-    let mut open: Option<usize> = None;
-    for p in plain(text) {
-        if let Some(&hit) = hits.next_if(|&&hit| hit <= byte) {
-            open = Some(hit + length);
-            out.push((p.start, p.end));
+/// The characters and bytes of `text` at `hits`, which are byte offsets in `text.plain`.
+/// Uses sparse checkpoints so resolving hits is O(1) per hit instead of rescanning the chapter.
+fn places(text: &ChapterText, hits: &[usize], length: usize) -> Vec<(usize, usize, usize, usize)> {
+    let mut out = Vec::with_capacity(hits.len());
+    let mut i = 0;
+    while i < hits.len() {
+        let first_hit = hits[i];
+        let cp_idx = text
+            .checkpoints
+            .partition_point(|cp| (cp.plain_byte as usize) <= first_hit)
+            .saturating_sub(1);
+        let cp = text.checkpoints.get(cp_idx).copied().unwrap_or(Checkpoint {
+            plain_byte: 0,
+            orig_byte: 0,
+            orig_char: 0,
+        });
+        let next_cp_byte = text
+            .checkpoints
+            .get(cp_idx + 1)
+            .map_or(usize::MAX, |c| c.plain_byte as usize);
+        // Process all consecutive hits that fall near this checkpoint in one short local scan.
+        let mut group_end = i + 1;
+        while group_end < hits.len() && hits[group_end] < next_cp_byte {
+            group_end += 1;
         }
-        byte += p.letter.len_utf8();
-        if let (Some(until), Some(last)) = (open, out.last_mut()) {
-            last.1 = last.1.max(p.end);
-            if byte >= until {
-                open = None;
-                if hits.peek().is_none() {
-                    break;
+        let mut group = hits[i..group_end].iter().peekable();
+        let mut byte = cp.plain_byte as usize;
+        let mut open: Option<usize> = None;
+        for p in plain_from(&text.text[cp.orig_byte as usize..], cp.orig_byte as usize, cp.orig_char as usize) {
+            if let Some(&&hit) = group.peek() {
+                if hit <= byte {
+                    group.next();
+                    open = Some(hit + length);
+                    out.push((p.start_char, p.end_char, p.start_byte, p.end_byte));
+                }
+            }
+            byte += p.letter.len_utf8();
+            if let (Some(until), Some(last)) = (open, out.last_mut()) {
+                last.1 = last.1.max(p.end_char);
+                last.3 = last.3.max(p.end_byte);
+                if byte >= until {
+                    open = None;
+                    if group.peek().is_none() {
+                        break;
+                    }
                 }
             }
         }
+        i = group_end;
     }
     out
 }
 
-fn around(chars: &[char], chapter: u32, start: usize, end: usize) -> Found {
-    let end = end.min(chars.len());
-    let mut from = start.saturating_sub(BEFORE);
-    // From the beginning of a word.
-    while from > 0 && from < start && !chars[from - 1].is_whitespace() {
-        from += 1;
+fn around(
+    text: &str,
+    chapter: u32,
+    start_char: usize,
+    end_char: usize,
+    start_byte: usize,
+    end_byte: usize,
+) -> Found {
+    let start_byte = start_byte.min(text.len());
+    let end_byte = end_byte.min(text.len()).max(start_byte);
+
+    // Step back up to BEFORE characters from start_byte, then advance to a word start.
+    let mut from_byte = start_byte;
+    let mut prev_before_from: Option<char> = None;
+    let mut back = text[..start_byte].char_indices().rev();
+    let mut steps = 0;
+    for (idx, _) in back.by_ref() {
+        from_byte = idx;
+        steps += 1;
+        if steps == BEFORE {
+            prev_before_from = back.next().map(|(_, c)| c);
+            break;
+        }
     }
-    let mut to = (end + AFTER).min(chars.len());
-    // Up to the end of one.
-    while to < chars.len() && to > end && !chars[to].is_whitespace() {
-        to -= 1;
+    if from_byte > 0 {
+        let mut preceded_by_ws = prev_before_from.is_some_and(char::is_whitespace);
+        if !preceded_by_ws {
+            for (rel, ch) in text[from_byte..start_byte].char_indices() {
+                if preceded_by_ws {
+                    from_byte += rel;
+                    break;
+                }
+                preceded_by_ws = ch.is_whitespace();
+                if from_byte + rel + ch.len_utf8() == start_byte {
+                    from_byte = start_byte;
+                }
+            }
+        }
     }
-    let piece = |range: Range<usize>| -> String {
-        let mut out = String::new();
-        for &c in &chars[range] {
+
+    // Step forward up to AFTER characters from end_byte, then trim back to a word end.
+    let mut to_byte = end_byte;
+    let mut next_after_to: Option<char> = None;
+    let mut fwd = text[end_byte..].char_indices();
+    let mut fsteps = 0;
+    for (rel, ch) in fwd.by_ref() {
+        to_byte = end_byte + rel + ch.len_utf8();
+        fsteps += 1;
+        if fsteps == AFTER {
+            next_after_to = fwd.next().map(|(_, c)| c);
+            break;
+        }
+    }
+    if to_byte < text.len() && next_after_to.is_some_and(|c| !c.is_whitespace()) {
+        for (rel, ch) in text[end_byte..to_byte].char_indices().rev() {
+            if ch.is_whitespace() {
+                to_byte = end_byte + rel + ch.len_utf8();
+                break;
+            }
+            if rel == 0 {
+                to_byte = end_byte;
+            }
+        }
+    }
+
+    let piece = |slice: &str| -> String {
+        let mut out = String::with_capacity(slice.len());
+        for c in slice.chars() {
             match c {
                 '\u{AD}' | '\u{FFFC}' => {}
                 c if c.is_whitespace() => {
@@ -172,18 +298,18 @@ fn around(chars: &[char], chapter: u32, start: usize, end: usize) -> Found {
         }
         out
     };
-    let before = piece(from..start);
-    let words = piece(start..end);
-    let mut text = if from > 0 { "… ".to_string() } else { String::new() };
-    text.push_str(before.trim_start());
-    let begin = text.len();
-    text.push_str(&words);
-    let words = begin..text.len();
-    text.push_str(piece(end..to).trim_end());
-    if to < chars.len() {
-        text.push_str(" …");
+    let before = piece(&text[from_byte..start_byte]);
+    let words = piece(&text[start_byte..end_byte]);
+    let mut out = if from_byte > 0 { "… ".to_string() } else { String::new() };
+    out.push_str(before.trim_start());
+    let begin = out.len();
+    out.push_str(&words);
+    let words = begin..out.len();
+    out.push_str(piece(&text[end_byte..to_byte]).trim_end());
+    if to_byte < text.len() {
+        out.push_str(" …");
     }
-    Found { chapter, start: start as u32, end: end as u32, around: text, words }
+    Found { chapter, start: start_char as u32, end: end_char as u32, around: out, words }
 }
 
 /// Everything about finding words in the open book.
@@ -196,8 +322,8 @@ pub(crate) struct Find {
     has_more: bool,
     /// The one that was gone to last.
     current: Option<usize>,
-    /// Lines of each place, for the width they were divided at.
-    lines: Vec<Vec<Range<usize>>>,
+    /// Lines of each place, lazily wrapped for the width they are shown at.
+    lines: Vec<Option<Vec<Range<usize>>>>,
     lines_for: f32,
 }
 
@@ -313,24 +439,19 @@ impl App {
         let Some(reader) = &mut self.reader else { return };
         let mut find = std::mem::take(&mut reader.find);
         let contents = std::mem::take(&mut reader.contents);
-        if find.lines_for != width {
+        if find.lines_for != width || find.lines.len() != find.found.len() {
             find.lines_for = width;
-            let set = |f: &Found| {
-                let mut lines = self.cv.setter.wrap_typed(&f.around, WORDS, width);
-                // The words must be in the lines that are shown.
-                let at = lines.iter().position(|l| l.end > f.words.start).unwrap_or(0);
-                lines.drain(..(at + 1).saturating_sub(LINES));
-                lines.truncate(LINES);
-                lines
-            };
-            find.lines = find.found.iter().map(set).collect();
+            find.lines = vec![None; find.found.len()];
         }
         let leading = |f: &Found| if is_kannada(&f.around) { 32.0 } else { 26.0 };
         let chapters: Vec<Option<usize>> = find.found.iter().map(|f| entry_at(&contents, f.chapter)).collect();
         let is_new = |i: usize| chapters[i].is_some() && (i == 0 || chapters[i] != chapters[i - 1]);
-        let height = |i: usize| find.lines[i].len() as f32 * leading(&find.found[i]) + 20.0;
+        let row_lines = |lines: &Option<Vec<Range<usize>>>| lines.as_ref().map_or(LINES, Vec::len);
+        let height = |i: usize, lines: &[Option<Vec<Range<usize>>>]| {
+            row_lines(&lines[i]) as f32 * leading(&find.found[i]) + 20.0
+        };
         let heads = (0..find.found.len()).filter(|&i| is_new(i)).count() as f32 * 40.0;
-        let total = (0..find.found.len()).map(height).sum::<f32>() + heads + below;
+        let total = (0..find.found.len()).map(|i| height(i, &find.lines)).sum::<f32>() + heads + below;
         let at = self.scrolled(ScrollId::Found, list, false, total - list.h);
         let ink = self.chosen_ink();
         self.cv.push_clip(list);
@@ -344,16 +465,27 @@ impl App {
                 }
                 y += 40.0;
             }
-            let r = Rect::new(left, y, width, height(i));
-            y += r.h;
-            if !self.cv.shows(&r) {
+            let est_h = height(i, &find.lines);
+            let est_r = Rect::new(left, y, width, est_h);
+            if !self.cv.shows(&est_r) {
+                y += est_h;
                 continue;
             }
+            let lines = find.lines[i].get_or_insert_with(|| {
+                let mut lines = self.cv.setter.wrap_typed(&place.around, WORDS, width);
+                // The words must be in the lines that are shown.
+                let at = lines.iter().position(|l| l.end > place.words.start).unwrap_or(0);
+                lines.drain(..(at + 1).saturating_sub(LINES));
+                lines.truncate(LINES);
+                lines
+            });
+            let leading = leading(place);
+            let r = Rect::new(left, y, width, lines.len() as f32 * leading + 20.0);
+            y += r.h;
             if find.current == Some(i) {
                 self.cv.round_fill(Rect::new(left - 14.0, r.y + 7.0, 3.0, r.h - 14.0), 1.5, palette.ink);
             }
-            let leading = leading(place);
-            for (n, line) in find.lines[i].iter().enumerate() {
+            for (n, line) in lines.iter().enumerate() {
                 let top = r.y + 10.0 + n as f32 * leading;
                 let (from, to) = (place.words.start.max(line.start), place.words.end.min(line.end));
                 if from < to {
@@ -439,5 +571,13 @@ mod tests {
         let around = &found[0].around;
         assert!(around.starts_with("… straw") && around.ends_with("straw …"), "{around}");
         assert_eq!(&found[0].around[found[0].words.clone()], "needle");
+    }
+
+    #[test]
+    fn checkpoints_match_long_unicode_and_kannada_chapters() {
+        let filler = "İstanbul   Brontë’s  ಕ\u{0CC6}\u{0CC2}ಡೆ  deep\u{AD}est  ";
+        let text = format!("{}NEEDLE_ONE {}ಕೊಡೆ_TWO {}", filler.repeat(80), filler.repeat(80), filler.repeat(10));
+        assert_eq!(found(&text, "needle_one"), ["NEEDLE_ONE"]);
+        assert_eq!(found(&text, "ಕ\u{0CC6}\u{0CC2}ಡೆ_two"), ["ಕೊಡೆ_TWO"]);
     }
 }

@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use image::{imageops::FilterType, DynamicImage, ImageDecoder, ImageReader};
 use kruthi_core::KruthiError;
@@ -100,10 +101,33 @@ pub fn fresh_colour(book_id: &str, recent: &[usize]) -> usize {
 }
 
 /// Width for a height of 1 of a picture file, without reading all of it.
+///
+/// Cached by file length and modification time so reloading a large library does not reopen
+/// every cover file on disk.
 pub fn ratio(path: &Path) -> Option<f32> {
-    let (w, h) = image::image_dimensions(path).ok()?;
-    // A few "covers" are banners or strips. They would push everything else off a shelf.
-    (w > 0 && h > 0).then(|| (w as f32 / h as f32).clamp(0.35, 1.2))
+    type RatioEntry = (u64, Option<SystemTime>, Option<f32>);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, RatioEntry>>> = OnceLock::new();
+    let meta = std::fs::metadata(path).ok()?;
+    let stamp = (meta.len(), meta.modified().ok());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&(len, modified, value)) = guard.get(path) {
+            if (len, modified) == stamp {
+                return value;
+            }
+        }
+    }
+    let value = image::image_dimensions(path).ok().and_then(|(w, h)| {
+        // A few "covers" are banners or strips. They would push everything else off a shelf.
+        (w > 0 && h > 0).then(|| (w as f32 / h as f32).clamp(0.35, 1.2))
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 8192 {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (stamp.0, stamp.1, value));
+    }
+    value
 }
 
 pub fn decode(data: &[u8]) -> Option<DynamicImage> {

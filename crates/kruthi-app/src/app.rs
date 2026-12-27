@@ -36,6 +36,8 @@ const NEIGHBOURS: usize = 5;
 const TAKE_IN: Duration = Duration::from_millis(12);
 /// Page counts kept. More than this are from sizes that the window no longer has.
 const MAX_COUNTS: usize = 4000;
+/// Page counts persisted to `counts.json` so restarts do not re-paginate every book.
+const MAX_SAVED_COUNTS: usize = 512;
 /// Turning pages quickly saves the place once, at the end.
 const SAVE_AFTER: Duration = Duration::from_millis(1500);
 
@@ -382,6 +384,10 @@ pub struct App {
     pub requests: Vec<Request>,
 
     pub(crate) zones: Vec<Zone>,
+    /// Areas whose appearance changes when the pointer enters or leaves them.
+    hover_areas: Vec<Rect>,
+    /// Whether the last input or state change requires drawing a new frame.
+    dirty: bool,
     /// What the things on the screen do that a screen reader was told about.
     presses: HashMap<u64, Press>,
     pub(crate) mouse: Option<(f32, f32)>,
@@ -420,6 +426,7 @@ pub struct App {
 
     /// Pages of each chapter and of the reading position, by [`CountJob::key`].
     pub(crate) counts: HashMap<String, Counts>,
+    counts_dirty: bool,
     counts_asked: HashSet<String>,
     /// The [`CountJob::key`] of books that cannot be read.
     pub(crate) uncountable: HashSet<String>,
@@ -434,6 +441,8 @@ impl App {
         let settings = Settings::load(&folders.settings());
         let lib = Library::load(&engine, &folders, settings.covers == Covers::Plain)?;
         let now = Instant::now();
+        let looks = Looks::load(&folders.looks());
+        let counts = load_counts(&folders.counts());
         Ok(Self {
             cv: Canvas::default(),
             engine: engine.with_fonts(font_set()),
@@ -441,7 +450,7 @@ impl App {
             aloud: None,
             last_speech: 0,
             workers: Workers::start(&folders, wake),
-            looks: Looks::load(&folders.looks()),
+            looks,
             turned: None,
             settings,
             screen: if lib.books.is_empty() { Screen::Add } else { Screen::Shelves },
@@ -459,6 +468,8 @@ impl App {
             can_drop: true,
             requests: Vec::new(),
             zones: Vec::new(),
+            hover_areas: Vec::new(),
+            dirty: true,
             presses: HashMap::new(),
             mouse: None,
             pressed: None,
@@ -481,7 +492,8 @@ impl App {
             size: (0, 0, 1.0),
             resized_at: now - SETTLE,
             phone: phone::Phone::default(),
-            counts: HashMap::new(),
+            counts,
+            counts_dirty: false,
             counts_asked: HashSet::new(),
             uncountable: HashSet::new(),
             has_notes_waiting: false,
@@ -551,7 +563,9 @@ impl App {
             self.resized_at = now;
         }
         self.is_moving = false;
+        self.dirty = false;
         self.zones.clear();
+        self.hover_areas.clear();
         self.scroll_areas.clear();
         self.tracks.clear();
         self.counts_wanted.clear();
@@ -676,7 +690,12 @@ impl App {
                     self.counts.clear();
                     self.counts_asked.clear();
                 }
+                let save_now = key.ends_with("|[]");
                 self.counts.insert(key, counts);
+                self.counts_dirty = true;
+                if save_now {
+                    self.save_counts();
+                }
                 self.save_waiting_notes();
             }
             Done::NotCounted { key } => {
@@ -709,7 +728,12 @@ impl App {
                         self.pictures.forget(&self.folders.cover_file(&id));
                         self.looks.forget(&id);
                         // Another edition can have other pages.
+                        let before = self.counts.len();
                         self.counts.retain(|key, _| !key.starts_with(id.as_str()));
+                        if self.counts.len() != before {
+                            self.counts_dirty = true;
+                            self.save_counts();
+                        }
                         self.counts_asked.retain(|key| !key.starts_with(id.as_str()));
                         if id != arrival.id {
                             // A new edition of a book that is known by another name.
@@ -786,8 +810,15 @@ impl App {
         self.zones.push(Zone { said: self.cv.said_so_far(), area: self.cv.clip().meet(&area), action, cover: None });
     }
 
-    pub(crate) fn is_under_mouse(&self, area: &Rect) -> bool {
-        self.mouse.is_some_and(|(x, y)| area.meet(&self.cv.clip()).has(x, y))
+    pub(crate) fn is_under_mouse(&mut self, area: &Rect) -> bool {
+        let clipped = area.meet(&self.cv.clip());
+        self.hover_areas.push(clipped);
+        self.mouse.is_some_and(|(x, y)| clipped.has(x, y))
+    }
+
+    /// Whether the window needs a redraw after recent inputs.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
     }
 
     /// Words that do something. Returns their width.
@@ -1145,13 +1176,29 @@ impl App {
 
     /// Handle what the person did. The window should be drawn again afterwards.
     pub fn input(&mut self, input: Input) {
+        if !matches!(input, Input::Move(..) | Input::Leave) {
+            self.dirty = true;
+        }
         match input {
             Input::Move(x, y) => {
+                let old = self.mouse;
                 self.mouse = Some((x, y));
                 self.point_at(x, y);
+                let is_dragging = self.reader.as_ref().is_some_and(|r| r.marks.is_dragging());
                 self.drag_to(x, y);
+                let hover_changed = self.hover_areas.iter().any(|r| {
+                    old.is_some_and(|(ox, oy)| r.has(ox, oy)) != r.has(x, y)
+                });
+                if is_dragging || hover_changed {
+                    self.dirty = true;
+                }
             }
-            Input::Leave => self.mouse = None,
+            Input::Leave => {
+                let old = self.mouse.take();
+                if old.is_some_and(|(ox, oy)| self.hover_areas.iter().any(|r| r.has(ox, oy))) {
+                    self.dirty = true;
+                }
+            }
             Input::Press => {
                 self.chosen = None;
                 let zone = self.mouse.and_then(|(x, y)| self.zone_at(x, y)).cloned();
@@ -1716,6 +1763,24 @@ impl App {
         self.stop_aloud();
         self.leave_field();
         self.save_place();
+        self.save_counts();
+    }
+
+    fn save_counts(&mut self) {
+        if !self.counts_dirty {
+            return;
+        }
+        self.counts_dirty = false;
+        let kept: HashMap<&str, &Counts> = self
+            .counts
+            .iter()
+            .filter(|(k, _)| k.ends_with("|[]"))
+            .take(MAX_SAVED_COUNTS)
+            .map(|(k, v)| (k.as_str(), v))
+            .collect();
+        if let Ok(json) = serde_json::to_vec(&kept) {
+            let _ = crate::library::write_whole(&self.folders.counts(), &json);
+        }
     }
 
     /// Where the reader is, for tests: the left page, by chapter and page.
@@ -1725,6 +1790,12 @@ impl App {
             Leaf::Page { chapter, page } => Some((chapter, page)),
         }
     }
+}
+
+/// Load cached page counts from `counts.json`. Missing or damaged files are ignored.
+fn load_counts(path: &std::path::Path) -> HashMap<String, Counts> {
+    let Ok(bytes) = std::fs::read(path) else { return HashMap::new() };
+    serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
 /// Minutes since midnight, where the person is.
