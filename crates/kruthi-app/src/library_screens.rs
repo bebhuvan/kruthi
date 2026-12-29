@@ -74,6 +74,29 @@ fn capital(text: &str) -> String {
     chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
+pub(super) fn elsewhere_words(reading: usize, finished: usize) -> Option<String> {
+    let verb = |n| if n == 1 { "is" } else { "are" };
+    match (reading, finished) {
+        (0, 0) => None,
+        (r, 0) => Some(format!("{} from this shelf {} in Reading.", capital(&count_words(r)), verb(r))),
+        (0, f) => Some(format!("{} from this shelf {} in Finished.", capital(&count_words(f)), verb(f))),
+        (r, f) => Some(format!(
+            "{} from this shelf {} in Reading, and {} in Finished.",
+            capital(&count_words(r)),
+            verb(r),
+            count_words(f),
+        )),
+    }
+}
+
+pub(super) fn removed_shelf_words(name: &str, had_books: bool) -> String {
+    if had_books {
+        format!("{name} was removed. Its books stay here.")
+    } else {
+        format!("{name} was removed.")
+    }
+}
+
 /// Along `cubic-bezier(.2, .75, .15, 1)`: a quick start and a long, soft landing.
 fn ease(t: f32) -> f32 {
     let curve = |a: f32, b: f32, s: f32| {
@@ -89,6 +112,7 @@ fn ease(t: f32) -> f32 {
 
 impl App {
     pub(crate) fn draw_shelves(&mut self) {
+        let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
         let rows = self.lib.rows();
         let tall = |app: &App, i: usize, row: &Row| match i {
@@ -99,17 +123,42 @@ impl App {
         // Below the books are two lines for the title, and one for the place in the book.
         let below = |row: &Row| if row.kind == ShelfKind::Now { 72.0 } else { 52.0 };
         let height = |app: &App, i: usize, row: &Row| HEAD + tall(app, i, row) + below(row) + 28.0;
-        let total: f32 = 16.0 + rows.iter().enumerate().map(|(i, r)| height(self, i, r)).sum::<f32>();
+        let is_naming = self.field == Some(FieldId::ShelfName);
+        let banner = if self.removed_shelf.is_some() { 44.0 } else { 0.0 };
+        let foot = if is_naming { 120.0 } else { 68.0 };
+        let rows_h: f32 = rows.iter().enumerate().map(|(i, r)| height(self, i, r)).sum();
+        let total: f32 = 16.0 + banner + rows_h + foot;
         let page = Rect::new(0.0, NAV, w, h - NAV);
         let at = self.scrolled(ScrollId::Shelves, page, false, total - page.h);
         self.cv.push_clip(page);
         let mut y = NAV + 16.0 - at;
+        if let Some(removed) = self.removed_shelf.clone() {
+            let words = removed_shelf_words(&removed.name, !removed.books.is_empty());
+            let shown = self.cv.setter.shorten(&words, BODY, (w - 2.0 * EDGE - 80.0).max(80.0));
+            let width = self.cv.text_in(EDGE, y - 4.0, 36.0, &shown, BODY, palette.quiet);
+            self.link((EDGE + width + 20.0, y - 4.0, 36.0), "Undo", BODY, palette.ink, Action::UndoRemoveShelf);
+            y += banner;
+        }
         for (i, row) in rows.iter().enumerate() {
             let area = Rect::new(0.0, y, w, height(self, i, row));
             if self.cv.shows(&area) {
                 self.draw_row(row, area, tall(self, i, row));
             }
             y += area.h;
+        }
+        if is_naming {
+            let field_w = (w - 2.0 * EDGE).clamp(120.0, 420.0);
+            self.draw_field(FieldId::ShelfName, Rect::new(EDGE, y, field_w, 40.0), NAME, "Name it");
+            let keep = self.link((EDGE, y + 42.0, 40.0), "Keep this shelf", BODY, palette.ink, Action::KeepShelf);
+            self.button((EDGE + keep + 28.0, y + 42.0, 40.0), "Cancel", BODY, palette.quiet, Action::CancelShelf);
+            if let Some(notice) = self.notice.clone() {
+                self.cv.text_in(EDGE, y + 82.0, 28.0, &notice, SMALL, RED);
+            }
+        } else {
+            self.button((EDGE, y + 4.0, 44.0), "New shelf", BODY, palette.quiet, Action::NameShelf);
+            if let Some(notice) = self.notice.clone() {
+                self.cv.text_in(EDGE, y + 44.0, 28.0, &notice, SMALL, RED);
+            }
         }
         self.cv.pop_clip();
         self.nav();
@@ -267,8 +316,28 @@ impl App {
             // The last book on it was moved away.
             return self.go_and_draw(Screen::Shelves);
         };
+        let named_id = match &row.kind {
+            ShelfKind::Named(id) => Some(id.clone()),
+            _ => None,
+        };
+        let is_naming = named_id.is_some() && self.field == Some(FieldId::ShelfName);
+        let elsewhere = named_id.as_deref().and_then(|id| {
+            let (reading, finished) = self.lib.elsewhere_on(id);
+            elsewhere_words(reading, finished)
+        });
+        let note = self
+            .notice
+            .clone()
+            .map(|words| (words, RED))
+            .or_else(|| elsewhere.map(|words| (words, palette.quiet)));
+        let start_y = match (named_id.is_some(), note.is_some()) {
+            (false, false) => 92.0,
+            (false, true) => 122.0,
+            (true, false) => 124.0,
+            (true, true) => 156.0,
+        };
         let mut places = Vec::new();
-        let (mut x, mut y) = (EDGE, 92.0);
+        let (mut x, mut y) = (EDGE, start_y);
         for &index in &row.books {
             let width = self.lib.books[index].cover_ratio() * TALL;
             if x > EDGE && x + width > w - EDGE {
@@ -278,25 +347,39 @@ impl App {
             x += width + GAP;
         }
         let area = Rect::new(0.0, NAV, w, h - NAV);
-        let total = y + TALL + 116.0;
+        let total = if places.is_empty() { start_y + 40.0 } else { y + TALL + 116.0 };
         let at = self.scrolled(ScrollId::Shelf(kind.clone()), area, false, total - area.h);
         self.cv.push_clip(area);
         let top = NAV - at;
-        let name = self.cv.setter.shorten(&row.name, TITLE, w - 2.0 * EDGE - 100.0);
-        let width = self.cv.text_in(EDGE, top + 16.0, 48.0, &name, TITLE, palette.ink);
-        let baseline = top + 16.0 + self.cv.setter.baseline(TITLE, 48.0);
-        let count = count_words(row.books.len());
-        self.cv.text(EDGE + width + 16.0, baseline, &count, SMALL, palette.quiet);
+        if is_naming {
+            let room = (w - 2.0 * EDGE).max(120.0);
+            self.draw_field(FieldId::ShelfName, Rect::new(EDGE, top + 16.0, room, 48.0), TITLE, "Name it");
+        } else {
+            let name = self.cv.setter.shorten(&row.name, TITLE, w - 2.0 * EDGE - 100.0);
+            let width = self.cv.text_in(EDGE, top + 16.0, 48.0, &name, TITLE, palette.ink);
+            let baseline = top + 16.0 + self.cv.setter.baseline(TITLE, 48.0);
+            let count = count_words(row.books.len());
+            self.cv.text(EDGE + width + 16.0, baseline, &count, SMALL, palette.quiet);
+        }
+        if let Some(id) = named_id {
+            if is_naming {
+                let keep = self.link((EDGE, top + 68.0, 40.0), "Keep", BODY, palette.ink, Action::KeepShelf);
+                self.button((EDGE + keep + 28.0, top + 68.0, 40.0), "Cancel", BODY, palette.quiet, Action::CancelShelf);
+            } else {
+                let rename = self.button((EDGE, top + 68.0, 40.0), "Rename", BODY, palette.quiet, Action::NameShelf);
+                let x = EDGE + rename + 28.0;
+                self.button((x, top + 68.0, 40.0), "Remove this shelf", BODY, palette.quiet, Action::RemoveShelf(id));
+            }
+            if let Some((words, ink)) = note {
+                self.cv.text_in(EDGE, top + 108.0, 32.0, &words, BODY, ink);
+            }
+        } else if let Some((words, ink)) = note {
+            self.cv.text_in(EDGE, top + 70.0, 32.0, &words, BODY, ink);
+        }
         for (index, r) in places {
             let r = Rect::new(r.x, r.y + top, r.w, r.h);
             if self.cv.shows(&Rect::new(r.x, r.y, r.w, r.h + 100.0)) {
                 self.draw_standing(index, r, true);
-            }
-        }
-        if let ShelfKind::Named(id) = row.kind {
-            if self.lib.is_unused(&id) {
-                let place = (EDGE, top + 80.0, 44.0);
-                self.button(place, "Remove this shelf", BODY, palette.quiet, Action::RemoveShelf(id));
             }
         }
         self.cv.pop_clip();
@@ -616,6 +699,12 @@ impl App {
             self.cv.text_in(EDGE, y, 48.0, &name, TITLE, palette.ink);
         }
         y += 60.0;
+        if let Some(notice) = self.notice.clone() {
+            for text in self.cv.setter.wrap(&notice, BODY, room.min(720.0)) {
+                self.cv.text_in(EDGE, y, 23.0, &text, BODY, RED);
+                y += 23.0;
+            }
+        }
         for text in self.cv.setter.wrap(&report.join("\n"), BODY, room.min(720.0)) {
             self.cv.text_in(EDGE, y, 23.0, &text, BODY, palette.quiet);
             y += 23.0;

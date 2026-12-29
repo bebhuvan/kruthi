@@ -12,7 +12,7 @@ use vello_cpu::Pixmap;
 use self::described::Press;
 use crate::canvas::{font_set, Canvas, Ink, Rect, Type};
 use crate::covers::{self, Cover, PictureKey, Pictures, PLAIN};
-use crate::library::{Folders, Library, ShelfKind};
+use crate::library::{reserved_shelf_reason, Folders, Library, ShelfKind};
 use crate::looks::{seen_on, Looks};
 use crate::notes_screen::Notebook;
 use crate::reader::{Aloud, Leaf, Panel, Place, Reader, Track};
@@ -141,6 +141,7 @@ pub(crate) enum Action {
     UndoPut,
     MoveTo { book_id: String, shelf_id: Option<String> },
     RemoveShelf(String),
+    UndoRemoveShelf,
     Remove(String),
     Restore(String),
     Focus(FieldId),
@@ -349,6 +350,13 @@ pub(crate) struct Import {
     pub colours: Vec<usize>,
 }
 
+/// A shelf that was just removed, so it and its books can be put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemovedShelf {
+    pub name: String,
+    pub books: Vec<String>,
+}
+
 pub struct App {
     pub(crate) cv: Canvas,
     pub(crate) engine: KruthiEngine,
@@ -376,6 +384,7 @@ pub struct App {
     /// Tells the time. Tests have a clock of their own.
     pub(crate) minute: fn() -> u32,
     pub(crate) import: Import,
+    pub(crate) removed_shelf: Option<RemovedShelf>,
     /// Something went wrong, in words for the person.
     pub(crate) notice: Option<String>,
     /// Files can be dropped on the window. Not every system can.
@@ -464,6 +473,7 @@ impl App {
             is_night_put_off: false,
             minute: minute_of_day,
             import: Import::default(),
+            removed_shelf: None,
             notice: None,
             can_drop: true,
             requests: Vec::new(),
@@ -1203,12 +1213,13 @@ impl App {
                 self.chosen = None;
                 let zone = self.mouse.and_then(|(x, y)| self.zone_at(x, y)).cloned();
                 self.pressed = zone.map(|z| z.action);
-                // Pressing anything else ends the naming of a shelf for this book.
+                // Pressing anything else ends the naming of a shelf.
                 if self.field == Some(FieldId::ShelfName)
-                    && matches!(self.screen, Screen::Edit(_))
-                    && !matches!(self.pressed, Some(Action::KeepShelf | Action::Focus(_)))
+                    && matches!(self.screen, Screen::Edit(_) | Screen::Shelves | Screen::Shelf(_))
+                    && !matches!(self.pressed, Some(Action::KeepShelf | Action::CancelShelf | Action::Focus(_)))
                 {
                     self.field = None;
+                    self.notice = None;
                 }
                 if self.screen == Screen::Reading {
                     self.notice = None;
@@ -1528,6 +1539,7 @@ impl App {
         self.composing.clear();
         self.growth = None;
         self.notice = None;
+        self.removed_shelf = None;
         self.chosen = None;
         if self.screen == Screen::Arrivals && screen != Screen::Arrivals {
             self.fields.remove(&FieldId::ShelfName);
@@ -1623,16 +1635,75 @@ impl App {
                 self.reload();
             }
             Action::NameShelf => {
-                self.fields.insert(FieldId::ShelfName, Field::default());
+                let current = match &self.screen {
+                    Screen::Shelf(ShelfKind::Named(id)) => {
+                        self.lib.shelves.iter().find(|s| s.id == *id).map(|s| s.name.as_str())
+                    }
+                    _ => None,
+                };
+                self.fields.insert(FieldId::ShelfName, Field::new(current.unwrap_or_default()));
                 self.field = Some(FieldId::ShelfName);
+                self.notice = None;
+                self.removed_shelf = None;
             }
-            Action::CancelShelf => self.field = None,
+            Action::CancelShelf => {
+                self.field = None;
+                self.notice = None;
+            }
             Action::KeepShelf => {
                 let name = self.field_text(FieldId::ShelfName).trim().to_string();
                 if name.is_empty() {
                     return;
                 }
-                match self.engine.create_shelf(&name) {
+                if let Screen::Shelf(ShelfKind::Named(id)) = self.screen.clone() {
+                    let unchanged = self.lib.shelves.iter().any(|s| s.id == id && s.name == name);
+                    if unchanged {
+                        self.field = None;
+                        self.notice = None;
+                        return;
+                    }
+                    if let Some(why) = reserved_shelf_reason(&name) {
+                        self.notice = Some(why.into());
+                        return;
+                    }
+                    let taken = self
+                        .lib
+                        .shelves
+                        .iter()
+                        .any(|s| s.id != id && s.name.eq_ignore_ascii_case(&name));
+                    if taken {
+                        self.notice = Some("There is already a shelf by that name.".into());
+                        return;
+                    }
+                    match self.engine.rename_shelf(&id, &name) {
+                        Ok(_) => {
+                            self.field = None;
+                            self.notice = None;
+                            self.reload();
+                        }
+                        Err(_) => self.notice = Some("There is already a shelf by that name.".into()),
+                    }
+                    return;
+                }
+                if let Some(why) = reserved_shelf_reason(&name) {
+                    self.notice = Some(why.into());
+                    return;
+                }
+                let existing = self
+                    .lib
+                    .shelves
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(&name))
+                    .cloned();
+                if self.screen == Screen::Shelves && existing.is_some() {
+                    self.notice = Some("There is already a shelf by that name.".into());
+                    return;
+                }
+                let created = match existing {
+                    Some(shelf) => Ok(shelf),
+                    None => self.engine.create_shelf(&name),
+                };
+                match created {
                     Ok(shelf) => self.shelf_chosen(shelf.id, shelf.name),
                     Err(err) => self.notice = Some(format!("The shelf could not be made ({err}).")),
                 }
@@ -1649,11 +1720,40 @@ impl App {
                 self.reload();
             }
             Action::RemoveShelf(id) => {
-                if let Err(err) = self.engine.delete_shelf(&id) {
-                    self.notice = Some(format!("The shelf could not be removed ({err})."));
+                let name = self.lib.shelves.iter().find(|s| s.id == id).map(|s| s.name.clone());
+                let books = self.lib.books_of_shelf(&id);
+                match self.engine.delete_shelf(&id) {
+                    Ok(_) => {
+                        self.reload();
+                        self.go(Screen::Shelves);
+                        self.removed_shelf = name.map(|name| RemovedShelf { name, books });
+                    }
+                    Err(err) => {
+                        self.notice = Some(format!("The shelf could not be removed ({err})."));
+                    }
                 }
-                self.reload();
-                self.go(Screen::Shelves);
+            }
+            Action::UndoRemoveShelf => {
+                let Some(removed) = self.removed_shelf.take() else { return };
+                match self.engine.create_shelf(&removed.name) {
+                    Ok(shelf) => {
+                        for book_id in removed.books {
+                            let is_unplaced = self
+                                .lib
+                                .get(&book_id)
+                                .is_some_and(|b| b.card.shelf_id.is_none());
+                            if is_unplaced {
+                                self.change_card(&book_id, |card| {
+                                    card.shelf_id = Some(shelf.id.clone());
+                                });
+                            }
+                        }
+                        self.reload();
+                    }
+                    Err(err) => {
+                        self.notice = Some(format!("The shelf could not be restored ({err})."));
+                    }
+                }
             }
             Action::Remove(id) => {
                 self.leave_field();
@@ -1738,11 +1838,14 @@ impl App {
 
     fn shelf_chosen(&mut self, id: String, name: String) {
         self.field = None;
-        if let Screen::Edit(book_id) = self.screen.clone() {
-            self.change_card(&book_id, |card| card.shelf_id = Some(id));
-            self.reload();
-        } else {
-            self.put_arrivals(Some((id, name)));
+        self.notice = None;
+        match self.screen.clone() {
+            Screen::Edit(book_id) => {
+                self.change_card(&book_id, |card| card.shelf_id = Some(id));
+                self.reload();
+            }
+            Screen::Shelves => self.reload(),
+            _ => self.put_arrivals(Some((id, name))),
         }
     }
 

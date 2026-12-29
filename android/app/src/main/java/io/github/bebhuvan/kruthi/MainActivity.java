@@ -54,6 +54,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private static final int PICK_PICTURE = 2;
     private static final int SAVE_TEXT = 3;
     private static final String KEY_BOOK = "book";
+    /** How long an open book stays lit without a touch, before the phone's own sleep takes over. */
+    private static final long KEEP_AWAKE_MS = 5 * 60 * 1000L;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable letSleep = this::letSleep;
 
     private Engine engine;
     private SurfaceView screen;
@@ -65,6 +70,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
     private String field;
     private boolean isReading;
+    private boolean isBookOpen;
+    private boolean isAloud;
     private boolean isDark;
     private boolean canGoBack;
 
@@ -127,13 +134,26 @@ public final class MainActivity extends Activity implements Engine.Listener {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (isBookOpen || isAloud) {
+            keepAwake();
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        mainHandler.removeCallbacks(letSleep);
+        if (screen != null) {
+            screen.setKeepScreenOn(false);
+        }
         engine.run(Native::pause);
     }
 
     @Override
     protected void onDestroy() {
+        mainHandler.removeCallbacks(letSleep);
         engine.removeListener(this);
         described.close();
         voice.close();
@@ -203,8 +223,33 @@ public final class MainActivity extends Activity implements Engine.Listener {
         float y = event.getY() / scale;
         // Counted from the first touch, as a float cannot hold the time since the phone started.
         float seconds = (event.getEventTime() - event.getDownTime()) / 1000f;
+        if (isBookOpen && !isAloud) {
+            keepAwake();
+        }
         engine.run(app -> Native.touch(app, kind, x, y, seconds));
         return true;
+    }
+
+    /** Keep the page lit while it is read, and let the phone sleep if it is left untouched. */
+    private void keepAwake() {
+        mainHandler.removeCallbacks(letSleep);
+        if (screen == null) {
+            return;
+        }
+        if (isAloud) {
+            screen.setKeepScreenOn(true);
+        } else if (isBookOpen) {
+            screen.setKeepScreenOn(true);
+            mainHandler.postDelayed(letSleep, KEEP_AWAKE_MS);
+        } else {
+            screen.setKeepScreenOn(false);
+        }
+    }
+
+    private void letSleep() {
+        if (!isAloud && screen != null) {
+            screen.setKeepScreenOn(false);
+        }
     }
 
     // ── What the app wants ───────────────────────────────────────────────────
@@ -235,8 +280,13 @@ public final class MainActivity extends Activity implements Engine.Listener {
             JSONObject news = new JSONObject(text);
             setBars(news.getBoolean("isReading"), news.getBoolean("isDark"));
             setCanGoBack(news.getBoolean("canGoBack"));
-            // Nobody touches it meanwhile.
-            screen.setKeepScreenOn(news.getBoolean("isAloud"));
+            boolean wasBookOpen = this.isBookOpen;
+            boolean wasAloud = this.isAloud;
+            this.isBookOpen = news.optBoolean("isBookOpen", false);
+            this.isAloud = news.getBoolean("isAloud");
+            if (this.isBookOpen != wasBookOpen || this.isAloud != wasAloud) {
+                keepAwake();
+            }
             setField(
                     news.isNull("field") ? null : news.getString("field"),
                     news.optString("text", ""));
@@ -499,6 +549,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
     }
 
     private void goBack() {
+        if (isBookOpen && !isAloud) {
+            keepAwake();
+        }
         engine.run(Native::back);
     }
 
@@ -596,6 +649,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
             }
             String text = getText().toString();
             int caret = Math.max(getSelectionEnd(), 0);
+            if (isBookOpen && !isAloud) {
+                keepAwake();
+            }
             engine.run(app -> Native.type(app, text, caret));
         }
 

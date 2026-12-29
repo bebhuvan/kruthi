@@ -152,9 +152,15 @@ impl App {
         self.go(Screen::Add);
     }
 
+    /// Whether a book is open on screen, even while its buttons or a panel are shown.
+    pub fn is_book_open(&self) -> bool {
+        self.screen == Screen::Reading
+    }
+
     pub(crate) fn draw_phone(&mut self) {
         match self.screen.clone() {
-            Screen::Shelves | Screen::Shelf(_) => self.draw_phone_shelves(),
+            Screen::Shelves => self.draw_phone_shelves(),
+            Screen::Shelf(kind) => self.draw_phone_shelf(&kind),
             Screen::Book(id) => self.draw_phone_book(&id),
             Screen::All => self.draw_phone_all(),
             Screen::Notes => self.draw_phone_notebook(),

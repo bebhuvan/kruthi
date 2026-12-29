@@ -427,6 +427,7 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
             "canGoBack": app.can_go_back(),
             "isDark": app.is_dark(),
             "isReading": app.is_reading(),
+            "isBookOpen": app.is_book_open(),
             "isAloud": app.is_reading_aloud(),
             "field": app.typing().map(|(name, _)| name),
             "requests": requests,

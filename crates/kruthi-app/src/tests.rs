@@ -1182,3 +1182,59 @@ fn a_book_is_read_aloud_page_after_page() {
     app.do_action(Action::Close, None);
     assert!(!app.is_reading_aloud() && app.requests.contains(&Request::Hush));
 }
+
+#[test]
+fn shelves_are_made_renamed_removed_and_restored() {
+    let home = Home::new("shelf-flows");
+    let (mut app, id) = with_book(&home, &home.long_book());
+    app.go(Screen::Shelves);
+    draw(&mut app);
+
+    // Built-in row names are explained instead of creating a duplicate "Reading" shelf.
+    press(&mut app, &Action::NameShelf);
+    app.input(Input::Text("Reading".into()));
+    press(&mut app, &Action::KeepShelf);
+    assert!(app.lib.shelves.is_empty());
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("Reading shelf")));
+
+    // Clear and name it "Essays" directly from Shelves.
+    app.fields.insert(FieldId::ShelfName, crate::app::Field::new("Essays"));
+    press(&mut app, &Action::KeepShelf);
+    assert_eq!(app.lib.shelves.len(), 1);
+    let shelf_id = app.lib.shelves[0].id.clone();
+
+    // Put the book on "Essays" and start reading it, so "Essays" shows 0 books (Issue #13).
+    app.do_action(Action::MoveTo { book_id: id.clone(), shelf_id: Some(shelf_id.clone()) }, None);
+    app.open_reader(&id, false);
+    key(&mut app, Key::Right);
+    app.close_reader();
+    app.go(Screen::Shelves);
+    app.set_described(true);
+    press(&mut app, &Action::Go(Screen::Shelf(ShelfKind::Named(shelf_id.clone()))));
+    draw(&mut app);
+    let described = app.describe();
+    assert!(
+        described.nodes.iter().any(|n| n.name.contains("1 book from this shelf is in Reading.")),
+        "{:?}",
+        described.nodes
+    );
+
+    // Rename the shelf in place.
+    press(&mut app, &Action::NameShelf);
+    assert_eq!(app.field_text(FieldId::ShelfName), "Essays");
+    app.fields.insert(FieldId::ShelfName, crate::app::Field::new("Talks"));
+    key(&mut app, Key::Enter);
+    assert_eq!(app.lib.shelves[0].name, "Talks");
+
+    // Remove it even while its book is in Reading, and restore both the shelf and the book's place on it.
+    draw(&mut app);
+    press(&mut app, &Action::RemoveShelf(shelf_id));
+    assert_eq!(app.screen(), &Screen::Shelves);
+    assert!(app.lib.shelves.is_empty());
+    assert_eq!(app.lib.get(&id).unwrap().card.shelf_id, None);
+    draw(&mut app);
+    press(&mut app, &Action::UndoRemoveShelf);
+    assert_eq!(app.lib.shelves.len(), 1);
+    assert_eq!(app.lib.shelves[0].name, "Talks");
+    assert_eq!(app.lib.get(&id).unwrap().card.shelf_id.as_deref(), Some(app.lib.shelves[0].id.as_str()));
+}

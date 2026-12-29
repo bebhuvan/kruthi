@@ -178,9 +178,13 @@ fn every_screen_can_be_drawn_on_any_phone() {
     let home = Home::new("phone-sizes");
     let mut app = read(&home);
     let id = app.lib.books[0].id.clone();
+    let shelf = app.engine.create_shelf("Winter").unwrap().id;
+    app.reload();
     let screens = [
         Screen::Reading,
         Screen::Shelves,
+        Screen::Shelf(ShelfKind::Now),
+        Screen::Shelf(ShelfKind::Named(shelf)),
         Screen::Book(id.clone()),
         Screen::All,
         Screen::Settings,
@@ -479,4 +483,78 @@ fn a_screen_reader_turns_one_page_at_a_time() {
             }
         }
     }
+}
+
+#[test]
+fn a_shelf_is_managed_on_a_phone() {
+    use crate::app::Action;
+    let home = Home::new("phone-shelf-manage");
+    let mut app = read(&home);
+    let book_id = app.lib.books[0].id.clone();
+    app.back();
+    app.back();
+    assert_eq!(app.screen(), &Screen::Shelves);
+    draw(&mut app);
+
+    // Create a shelf directly from Shelves on a phone.
+    let (x, y) = place_of(&app, |a| *a == Action::NameShelf);
+    tap(&mut app, x, y);
+    app.set_typed("Poems", 5);
+    app.finish_typing();
+    assert_eq!(app.lib.shelves.len(), 1);
+    let shelf_id = app.lib.shelves[0].id.clone();
+    app.do_action(Action::MoveTo { book_id: book_id.clone(), shelf_id: Some(shelf_id.clone()) }, None);
+    draw(&mut app);
+
+    // Open the shelf page, rename it, remove it while the book is being read, and undo.
+    let (x, y) = place_of(&app, |a| *a == Action::Go(Screen::Shelf(ShelfKind::Named(shelf_id.clone()))));
+    tap(&mut app, x, y);
+    assert_eq!(app.screen(), &Screen::Shelf(ShelfKind::Named(shelf_id.clone())));
+    let (x, y) = place_of(&app, |a| *a == Action::NameShelf);
+    tap(&mut app, x, y);
+    app.set_typed("Verse", 5);
+    let (x, y) = place_of(&app, |a| *a == Action::KeepShelf);
+    tap(&mut app, x, y);
+    assert_eq!(app.lib.shelves[0].name, "Verse");
+
+    let (x, y) = place_of(&app, |a| *a == Action::RemoveShelf(shelf_id.clone()));
+    tap(&mut app, x, y);
+    assert_eq!(app.screen(), &Screen::Shelves);
+    assert!(app.lib.shelves.is_empty());
+    let (x, y) = place_of(&app, |a| *a == Action::UndoRemoveShelf);
+    tap(&mut app, x, y);
+    assert_eq!(app.lib.shelves[0].name, "Verse");
+    assert_eq!(
+        app.lib.get(&book_id).unwrap().card.shelf_id.as_deref(),
+        Some(app.lib.shelves[0].id.as_str())
+    );
+}
+
+#[test]
+fn the_first_page_after_a_cover_is_remembered_on_a_phone() {
+    let home = Home::new("phone-first-page");
+    let mut app = read(&home);
+    let id = app.lib.books[0].id.clone();
+    app.back();
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(200, 300).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+    app.choose_cover(&id, &home.write("cover.png", &picture.into_inner()));
+    while app.lib.books[0].chosen_cover.is_none() {
+        assert!(app.wait_for_work());
+    }
+    app.open_reader(&id, true);
+    draw(&mut app);
+    assert_eq!(app.reading_at(), None, "starts on the cover");
+    assert!(app.is_book_open());
+    tap(&mut app, 400.0, 500.0);
+    assert_eq!(app.reading_at(), Some((0, 0)), "first page of text");
+    app.finish();
+    drop(app);
+
+    let mut reopened = home.open();
+    reopened.resume();
+    reopened.set_insets(Insets { top: 24.0, bottom: 24.0, keyboard: 0.0 });
+    draw(&mut reopened);
+    assert!(reopened.is_book_open());
+    assert_eq!(reopened.reading_at(), Some((0, 0)));
 }

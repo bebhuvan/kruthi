@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use super::{capital, count_words, ease, in_words, Spines, NAME, RED};
+use super::{capital, count_words, ease, elsewhere_words, in_words, removed_shelf_words, Spines, NAME, RED};
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, Zone};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
@@ -55,6 +55,7 @@ impl App {
     }
 
     pub(crate) fn draw_phone_shelves(&mut self) {
+        let palette = self.palette();
         let rows = self.lib.rows();
         if rows.is_empty() {
             return self.leave_for(Screen::Add);
@@ -66,11 +67,19 @@ impl App {
         };
         let below = |row: &Row| if row.kind == ShelfKind::Now { 70.0 } else { 52.0 };
         let height = |app: &App, i: usize, row: &Row| HEAD + tall(app, i, row) + below(row) + 26.0;
-        let start = self.down(110.0);
-        let heights = rows.iter().enumerate().map(|(i, row)| height(self, i, row));
-        let total = start + heights.sum::<f32>() + self.phone.insets.bottom + 12.0;
+        let is_naming = self.field == Some(FieldId::ShelfName);
+        let has_banner = self.removed_shelf.is_some() || (!is_naming && self.notice.is_some());
+        let start = self.down(if has_banner { 150.0 } else { 110.0 });
+        let rows_h: f32 = rows.iter().enumerate().map(|(i, row)| height(self, i, row)).sum();
+        let foot = if is_naming { 124.0 } else { 58.0 };
+        let insets = self.phone.insets;
+        let total = start + rows_h + foot + insets.bottom.max(insets.keyboard) + 12.0;
         let whole = self.cv.clip();
-        let at = self.scrolled(ScrollId::Shelves, whole, false, total - whole.h);
+        let mut at = self.scrolled(ScrollId::Shelves, whole, false, total - whole.h);
+        if is_naming && insets.keyboard > 0.0 {
+            let field_bottom = start + rows_h + 104.0;
+            at = at.max(field_bottom - (whole.h - insets.keyboard));
+        }
         let mut y = start - at;
         for (i, row) in rows.iter().enumerate() {
             let area = Rect::new(0.0, y, whole.w, height(self, i, row));
@@ -79,10 +88,29 @@ impl App {
             }
             y += area.h;
         }
+        if is_naming {
+            let room = (whole.w - 2.0 * SIDE).max(80.0);
+            self.draw_field(FieldId::ShelfName, Rect::new(SIDE, y, room, 42.0), NAME, "Name it");
+            let keep = self.link((SIDE, y + 44.0, 44.0), "Keep", BODY, palette.ink, Action::KeepShelf);
+            self.button((SIDE + keep + 24.0, y + 44.0, 44.0), "Cancel", BODY, palette.quiet, Action::CancelShelf);
+            if let Some(notice) = self.notice.clone() {
+                for (i, line) in self.cv.setter.wrap(&notice, TINY, room).into_iter().take(2).enumerate() {
+                    self.cv.text_in(SIDE, y + 88.0 + i as f32 * 18.0, 18.0, &line, TINY, RED);
+                }
+            }
+        } else {
+            self.button((SIDE, y, 44.0), "New shelf", BODY, palette.quiet, Action::NameShelf);
+        }
         let top = self.down(50.0) - at;
         self.draw_phone_places(top);
-        if let Some(notice) = self.notice.clone() {
-            self.cv.text_in(SIDE, top + 38.0, 22.0, &notice, TINY, RED);
+        if let Some(notice) = self.notice.clone().filter(|_| !is_naming) {
+            self.cv.text_in(SIDE, top + 40.0, 22.0, &notice, TINY, RED);
+        } else if let Some(removed) = self.removed_shelf.clone() {
+            let words = removed_shelf_words(&removed.name, !removed.books.is_empty());
+            let room = (whole.w - 2.0 * SIDE - 56.0).max(60.0);
+            let shown = self.cv.setter.shorten(&words, TINY, room);
+            let width = self.cv.text_in(SIDE, top + 40.0, 28.0, &shown, TINY, palette.quiet);
+            self.link((SIDE + width + 14.0, top + 40.0, 28.0), "Undo", TINY, palette.ink, Action::UndoRemoveShelf);
         }
         self.cover_status();
     }
@@ -111,10 +139,11 @@ impl App {
         let baseline = area.y + self.cv.setter.baseline(NAME, 28.0);
         let count = count_words(row.books.len());
         self.cv.text(SIDE + width + 12.0, baseline, &count, SMALL, palette.quiet);
-        if row.kind == ShelfKind::New {
-            let name = Rect::new(0.0, area.y - 8.0, area.w, 44.0);
-            self.zone(name, Action::Go(Screen::Arrivals));
-        }
+        let screen = match &row.kind {
+            ShelfKind::New => Screen::Arrivals,
+            kind => Screen::Shelf(kind.clone()),
+        };
+        self.zone(Rect::new(0.0, area.y - 8.0, area.w, 44.0), Action::Go(screen));
         let line = area.y + HEAD + tall;
         self.cv.rule(0.0, line, area.w, palette.line);
         let books = Rect::new(0.0, area.y + HEAD, area.w, area.h - HEAD);
@@ -172,6 +201,107 @@ impl App {
         let action = action.unwrap_or(Action::OpenBook(book.id));
         self.zones.push(Zone { said: self.cv.said_so_far(), area, action, cover: Some(r) });
         y + 20.0
+    }
+
+    pub(crate) fn draw_phone_shelf(&mut self, kind: &ShelfKind) {
+        let palette = self.palette();
+        let (w, h) = (self.cv.width, self.cv.height);
+        let Some(row) = self.lib.rows().into_iter().find(|r| r.kind == *kind) else {
+            return self.leave_for(Screen::Shelves);
+        };
+        let named_id = match &row.kind {
+            ShelfKind::Named(id) => Some(id.clone()),
+            _ => None,
+        };
+        let is_naming = named_id.is_some() && self.field == Some(FieldId::ShelfName);
+        let elsewhere = named_id.as_deref().and_then(|id| {
+            let (reading, finished) = self.lib.elsewhere_on(id);
+            elsewhere_words(reading, finished)
+        });
+        let note = self
+            .notice
+            .clone()
+            .map(|words| (words, RED))
+            .or_else(|| elsewhere.map(|words| (words, palette.quiet)));
+        let room = (w - 2.0 * SIDE).max(60.0);
+        let note_lines = note
+            .as_ref()
+            .map(|(words, ink)| (self.cv.setter.wrap(words, SMALL, room), *ink));
+        let top_bar = self.down(98.0);
+        let area = Rect::new(0.0, top_bar, w, (h - top_bar).max(0.0));
+        let below = self.phone.insets.bottom.max(self.phone.insets.keyboard);
+
+        let columns = ((room + 20.0) / 140.0).floor().max(1.0) as usize;
+        let gap = 20.0;
+        let col_w = ((room - gap * (columns.saturating_sub(1) as f32)) / columns as f32).max(60.0);
+        let cell_tall = (col_w / PLAIN_RATIO).min(210.0);
+        let row_step = cell_tall + 76.0;
+        let grid_rows = row.books.len().div_ceil(columns);
+        let head_h = 54.0
+            + if named_id.is_some() && !is_naming { 44.0 } else { 0.0 }
+            + note_lines.as_ref().map_or(0.0, |(lines, _)| lines.len() as f32 * 22.0 + 10.0);
+        let total = head_h + grid_rows as f32 * row_step + below + 24.0;
+        let at = self.scrolled(ScrollId::Shelf(kind.clone()), area, false, total - area.h);
+
+        self.cv.push_clip(area);
+        let mut y = area.y + 8.0 - at;
+        if is_naming {
+            let typed = self.field_text(FieldId::ShelfName).to_string();
+            let shown = if typed.is_empty() { "Name it" } else { &typed };
+            let natural = self.text_width(shown, Type::size(28.0)).max(1.0);
+            let t = Type::size((28.0 * (room - 4.0) / natural).clamp(18.0, 28.0));
+            self.draw_field(FieldId::ShelfName, Rect::new(SIDE, y, room, 44.0), t, "Name it");
+            y += 50.0;
+        } else {
+            let title_t = Type::size(28.0);
+            let name = self.cv.setter.shorten(&row.name, title_t, (room - 76.0).max(40.0));
+            let width = self.cv.text_in(SIDE, y, 40.0, &name, title_t, palette.ink);
+            let baseline = y + self.cv.setter.baseline(title_t, 40.0);
+            let count = count_words(row.books.len());
+            self.cv.text(SIDE + width + 12.0, baseline, &count, SMALL, palette.quiet);
+            y += 46.0;
+            if let Some(id) = named_id {
+                let rename = self.button((SIDE, y, 40.0), "Rename", SMALL, palette.quiet, Action::NameShelf);
+                let x = SIDE + rename + 24.0;
+                self.button((x, y, 40.0), "Remove this shelf", SMALL, palette.quiet, Action::RemoveShelf(id));
+                y += 44.0;
+            }
+        }
+        if let Some((lines, ink)) = note_lines {
+            for line in lines {
+                self.cv.text_in(SIDE, y, 22.0, &line, SMALL, ink);
+                y += 22.0;
+            }
+            y += 10.0;
+        }
+        y += 8.0;
+        for (i, &index) in row.books.iter().enumerate() {
+            let col = i % columns;
+            let row_idx = i / columns;
+            let ratio = self.lib.books[index].cover_ratio();
+            let tall = (col_w / ratio).min(cell_tall);
+            let width = tall * ratio;
+            let x = SIDE + col as f32 * (col_w + gap);
+            let line = y + row_idx as f32 * row_step + cell_tall;
+            self.cv.rule(x - 4.0, line, col_w + 8.0, palette.line);
+            let r = Rect::new(x, line - tall, width, tall);
+            if self.cv.shows(&Rect::new(x, line - cell_tall, col_w, row_step)) {
+                self.draw_phone_standing(index, r, None);
+            }
+        }
+        self.cv.pop_clip();
+
+        let bar = Rect::new(0.0, 0.0, w, top_bar);
+        self.cv.fill(bar, palette.page);
+        self.zone(bar, Action::Nothing);
+        let nav_y = self.down(50.0);
+        if is_naming {
+            let cancel = Some(("Cancel", palette.ink, Action::CancelShelf));
+            self.top_row(cancel, &[("Keep", Action::KeepShelf)], nav_y);
+        } else {
+            let home = Some(("Shelves", palette.ink, Action::Go(Screen::Shelves)));
+            self.top_row(home, &[], nav_y);
+        }
     }
 
     pub(crate) fn draw_phone_book(&mut self, id: &str) {
@@ -310,6 +440,7 @@ impl App {
             let width = (66.0 * book.cover_ratio()).min(66.0).round();
             let cover = Rect::new(SIDE, r.y + 7.0, width, 66.0);
             self.draw_cover(index, book.cover, cover, cover);
+            self.draw_part_read(index, cover);
             let x = SIDE + 60.0_f32.max(width + 16.0);
             let (t, room) = (Type::size(16.0), w - x - SIDE);
             let title = self.cv.setter.shorten(&book.title, t, room);
@@ -433,6 +564,11 @@ impl App {
         if is_naming {
             let area = Rect::new(SIDE, top, room, 48.0);
             self.draw_field(FieldId::ShelfName, area, t, "Name it");
+            if let Some(notice) = self.notice.clone() {
+                for (i, line) in self.cv.setter.wrap(&notice, TINY, room).into_iter().take(2).enumerate() {
+                    self.cv.text_in(SIDE, top + 50.0 + i as f32 * 18.0, 18.0, &line, TINY, RED);
+                }
+            }
         } else {
             self.cv.text_in(SIDE, top, 48.0, &name, t, palette.ink);
         }
@@ -443,6 +579,13 @@ impl App {
         let at = self.scrolled(ScrollId::Choices, area, false, limit);
         self.cv.push_clip(area);
         let mut y = area.y + 6.0 - at;
+        if let Some(notice) = self.notice.clone().filter(|_| !is_naming) {
+            for text in self.cv.setter.wrap(&notice, SMALL, room - 14.0) {
+                self.cv.text_in(SIDE, y, 23.0, &text, SMALL, RED);
+                y += 23.0;
+            }
+            y += 8.0;
+        }
         if !is_naming && !books.is_empty() {
             y += self.draw_phone_choices(y, books.len());
         }

@@ -316,10 +316,9 @@ impl App {
         let summary = self.engine.open_book(&file.to_string_lossy())?;
         let id = summary.book_id;
         // Only now, as opening another edition moves the place to the same words in it.
-        let progress = self.engine.get_reading_progress(&id)?;
-        let place = progress
-            .filter(|_| !from_start)
-            .map(|p| Place::from(&p.locator));
+        let progress = self.engine.get_reading_progress(&id)?.filter(|_| !from_start);
+        let past_cover = progress.as_ref().is_some_and(|p| p.percentage > 0.0);
+        let place = progress.map(|p| Place::from(&p.locator));
         let mut contents = Vec::new();
         flatten(summary.toc, 0, &mut contents);
         self.scroll_from(ScrollId::Contents, 0.0);
@@ -359,7 +358,8 @@ impl App {
             // It starts with the cover on the left, unless there is no picture of it.
             reader.at = if starts_with_cover || has_cover { Leaf::Cover } else { first.unwrap_or(Leaf::Cover) };
         }
-        if let Some(place) = place.filter(|place| *place != Place::default()) {
+        let at_first_text = past_cover && !sheet.is_double;
+        if let Some(place) = place.filter(|place| at_first_text || *place != Place::default()) {
             self.show_place(place, &sheet);
         }
         if let Some(reader) = &mut self.reader {
@@ -412,7 +412,11 @@ impl App {
                 let before: u32 = pages.iter().take(chapter as usize).sum();
                 f64::from(before + page + 1) / f64::from(pages.iter().sum::<u32>().max(1))
             }
-            None => f64::from(chapter) / f64::from(chapters),
+            None => {
+                let in_chapter =
+                    f64::from(page + 1) / f64::from(self.page_count(chapter, sheet).max(1));
+                (f64::from(chapter) + in_chapter) / f64::from(chapters.max(1))
+            }
         };
         part.clamp(0.0, 0.99)
     }
@@ -777,12 +781,18 @@ impl App {
     pub(crate) fn draw_reading(&mut self) {
         let sheet = self.sheet();
         self.engine.set_reader_style(sheet.style.clone());
+        let has_cover = self.current_index().is_some_and(|i| self.lib.books[i].cover_is_picture());
         let Some(reader) = &mut self.reader else { return self.go(Screen::Shelves) };
         if reader.key != sheet.key {
             // Another page size or type: stay with the same words and drop stale bitmaps.
             reader.key.clone_from(&sheet.key);
             reader.page_layers.clear();
-            if reader.at != Leaf::Cover {
+            if sheet.is_double
+                && (reader.starts_with_cover || has_cover)
+                && reader.place == Place::default()
+            {
+                reader.at = Leaf::Cover;
+            } else if reader.at != Leaf::Cover {
                 let place = reader.place;
                 self.show_place(place, &sheet);
             }

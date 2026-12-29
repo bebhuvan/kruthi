@@ -353,6 +353,23 @@ impl Library {
         !self.books.iter().any(|b| b.card.shelf_id.as_deref() == Some(shelf_id))
     }
 
+    /// How many books of a shelf are on Reading and Finished for the time being.
+    pub fn elsewhere_on(&self, shelf_id: &str) -> (usize, usize) {
+        let belongs = |b: &&Book| b.card.shelf_id.as_deref() == Some(shelf_id);
+        let reading = self.books.iter().filter(belongs).filter(|b| b.is_being_read()).count();
+        let finished = self.books.iter().filter(belongs).filter(|b| b.is_finished()).count();
+        (reading, finished)
+    }
+
+    /// Books that belong to a shelf, including those on Reading or Finished.
+    pub fn books_of_shelf(&self, shelf_id: &str) -> Vec<String> {
+        self.books
+            .iter()
+            .filter(|b| b.card.shelf_id.as_deref() == Some(shelf_id))
+            .map(|b| b.id.clone())
+            .collect()
+    }
+
     /// The colours of the plain covers added last.
     pub fn recent_colours(&self, count: usize) -> Vec<usize> {
         let mut plain: Vec<(i64, usize)> = self
@@ -372,6 +389,19 @@ impl Library {
         let words = search_words(query);
         let matches = |book: &Book| has_words(&format!("{} {}", book.title, book.author), &words);
         (0..self.books.len()).filter(|&i| matches(&self.books[i])).collect()
+    }
+}
+
+/// Why a user shelf should not be given `name`, when Kruthi already uses it for an automatic row.
+pub fn reserved_shelf_reason(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("reading") {
+        Some("Kruthi already has a Reading shelf for books you have started.")
+    } else if name.eq_ignore_ascii_case("new") {
+        Some("Kruthi already puts new books on New.")
+    } else if name.eq_ignore_ascii_case("finished") {
+        Some("Kruthi already has a Finished shelf for books you have read.")
+    } else {
+        None
     }
 }
 
