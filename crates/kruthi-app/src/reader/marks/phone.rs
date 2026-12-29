@@ -122,13 +122,20 @@ impl App {
         lines
     }
 
+    /// Whether a bottom sheet covers the foot of the page on a phone.
+    pub(crate) fn has_phone_sheet(&self) -> bool {
+        self.covered().is_some()
+            || self.reader.as_ref().is_some_and(|r| r.marks.removed.is_some())
+            || (self.screen == crate::app::Screen::Reading && self.notice.is_some())
+    }
+
     /// Top of what covers the page, and the passage it is about.
     fn covered(&self) -> Option<(f32, (u32, u32, u32))> {
         let marks = &self.reader.as_ref()?.marks;
         let (h, insets) = (self.cv.height, self.phone.insets);
         if let Some(mark) = marks.writing.as_ref().and_then(|id| marks.get(id)) {
             let below = insets.keyboard.max(insets.bottom);
-            let top = h - below - 12.0 - NOTE - ABOVE_NOTE;
+            let top = (h - below - 12.0 - NOTE - ABOVE_NOTE).max(insets.top);
             return Some((top, (mark.chapter, mark.start, mark.end)));
         }
         let passage = marks.passage.as_ref().filter(|_| !marks.is_choosing())?;
@@ -250,9 +257,19 @@ impl App {
         if mark.is_some() {
             words.push(("Remove", Action::RemoveMark));
         }
+        let room = (w - 2.0 * SIDE).max(1.0);
+        let sum_body: f32 = words.iter().map(|(text, _)| self.text_width(text, BODY)).sum();
+        let min_gaps = (words.len().saturating_sub(1) as f32) * 12.0;
+        let t = if sum_body + min_gaps <= room { BODY } else { Type::size(14.0) };
+        let sum_w: f32 = words.iter().map(|(text, _)| self.text_width(text, t)).sum();
+        let gap = if words.len() > 1 {
+            ((room - sum_w) / (words.len() - 1) as f32).clamp(8.0, 26.0)
+        } else {
+            26.0
+        };
         let mut x = SIDE;
         for (text, action) in words {
-            x += self.button((x, y, 48.0), text, BODY, palette.ink, action) + 26.0;
+            x += self.button((x, y, 48.0), text, t, palette.ink, action) + gap;
         }
     }
 
@@ -263,8 +280,8 @@ impl App {
         let Some(marks) = self.reader.as_ref().map(|r| &r.marks) else { return };
         let Some(mark) = marks.writing.as_ref().and_then(|id| marks.get(id)) else { return };
         let words = self.words_of((mark.chapter, mark.start, mark.end));
-        self.sheet_over_page(top, Action::Focus(FieldId::Note));
-        let room = w - SIDE - 90.0;
+        self.sheet_over_page(top, Action::Nothing);
+        let room = (w - SIDE - 90.0).max(40.0);
         let leading = if is_kannada(&words) { 30.0 } else { 25.0 };
         let mut lines = self.cv.setter.wrap(&words, SMALL, room);
         if lines.len() > 2 {
@@ -277,12 +294,13 @@ impl App {
         }
         let field = self.composed_field(FieldId::Note);
         let leading = if is_kannada(&field.text) { 42.0 } else { 32.0 };
-        let area = Rect::new(SIDE, top + ABOVE_NOTE, w - 2.0 * SIDE, NOTE);
+        let below = self.phone.insets.keyboard.max(self.phone.insets.bottom);
+        let note_h = (self.cv.height - below - 12.0 - top - ABOVE_NOTE).clamp(leading, NOTE);
+        let area = Rect::new(SIDE, top + ABOVE_NOTE, (w - 2.0 * SIDE).max(40.0), note_h);
         let lines = self.cv.setter.wrap_typed(&field.text, self.typed(), area.w);
         self.draw_typing(FieldId::Note, area, leading, false, lines, "Write here");
-        // Touching anything but the note keeps it, so this has nothing more to do.
         let t = BODY;
         let right = w - SIDE - self.text_width("Done", t);
-        self.button((right, top + 10.0, 44.0), "Done", t, palette.ink, Action::Nothing);
+        self.button((right, top + 10.0, 44.0), "Done", t, palette.ink, Action::FinishNote);
     }
 }

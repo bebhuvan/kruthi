@@ -617,6 +617,7 @@ fn lower_block(
                 0.0
             } else {
                 sanitize_text_indent_px(style_ref.text_indent_em, font_px, inner.width)
+                    .max(-inner.x)
             };
             let (line_start, line_len, item_start) = typeset_inlines(
                 &block.inlines,
@@ -754,6 +755,7 @@ fn lower_block(
 
         BlockKind::Figure => {
             let inner = inset_context(ctx, block, font_px, viewport);
+            let start = out.len();
             lower_container_children(
                 block,
                 inner,
@@ -767,6 +769,40 @@ fn lower_block(
                 arena,
                 out,
             );
+            // Keep an image and its caption on the same page instead of letting a full-height
+            // image push the caption onto the next page as an orphan.
+            if let Some(FlowItem {
+                margin_top: mt,
+                margin_bottom: mb,
+                content: FlowContent::Group { height, children },
+                ..
+            }) = out.get_mut(start)
+            {
+                let page_h = viewport.content_height();
+                let img_sum: f32 = children
+                    .iter()
+                    .filter_map(|c| match c.content {
+                        FlowContent::Image { height: h, .. } => Some(h),
+                        _ => None,
+                    })
+                    .sum();
+                let rest = (*height - img_sum).max(0.0);
+                if rest > 0.0 && img_sum > 0.0 && *mt + *height + *mb > page_h {
+                    let room = (page_h - rest - *mt - *mb - 4.0).max(page_h * 0.45);
+                    if room < img_sum {
+                        let scale = room / img_sum;
+                        for child in children.iter_mut() {
+                            if let FlowContent::Image { x, width, height: h, .. } = &mut child.content {
+                                let old_w = *width;
+                                *width *= scale;
+                                *h *= scale;
+                                *x += (old_w - *width) * 0.5;
+                            }
+                        }
+                        *height = group_total_height(children, arena);
+                    }
+                }
+            }
         }
 
         BlockKind::Table => {
@@ -934,7 +970,8 @@ fn lower_nested_or_leaf(
     }
 
     let font_px = block_font_px(&block.style, viewport);
-    let first_indent = sanitize_text_indent_px(block.style.text_indent_em, font_px, inner.width);
+    let first_indent = sanitize_text_indent_px(block.style.text_indent_em, font_px, inner.width)
+        .max(-inner.x);
     let (line_start, line_len, item_start) = typeset_inlines(
         &block.inlines,
         &block.style,
@@ -1656,7 +1693,8 @@ fn indic_line_height(
                 // Dandas are shared by all scripts.
                 if seen & script == 0 && !matches!(ch, '\u{0964}' | '\u{0965}') {
                     seen |= script;
-                    height = height.max(measurer.line_height_em(ch, spec).unwrap_or(0.0));
+                    let font_lh = measurer.line_height_em(ch, spec).map_or(0.0, |lh| lh.max(1.65));
+                    height = height.max(font_lh);
                 }
             }
         }

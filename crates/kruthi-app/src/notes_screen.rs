@@ -9,7 +9,7 @@ use kruthi_core::KruthiError;
 
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, EDGE};
 use crate::canvas::{is_kannada, Rect, Type};
-use crate::library::{has_words, Book, search_words};
+use crate::library::{has_words, numerals, search_words, Book};
 use crate::reader::{in_one_line, notes_by_mark, Place};
 use crate::settings::Colour;
 
@@ -201,11 +201,13 @@ impl App {
         let columns = Columns::new(w);
         self.set_notebook(&columns);
         let sections = std::mem::take(&mut self.notebook.sections);
-        let total = HEAD + sections.iter().map(|s| s.height).sum::<f32>();
-        let area = Rect::new(0.0, TOP, w, h - TOP);
+        let top_bar = TOP + self.phone.insets.top;
+        let head = HEAD + self.phone.insets.top;
+        let total = head + sections.iter().map(|s| s.height).sum::<f32>();
+        let area = Rect::new(0.0, top_bar, w, h - top_bar);
         let at = self.scrolled(ScrollId::Notes, area, false, total - h);
         self.cv.push_clip(area);
-        let mut y = HEAD - at;
+        let mut y = head - at;
         for section in &sections {
             if self.cv.shows(&Rect::new(0.0, y, w, section.height)) {
                 self.draw_section(section, y, &columns);
@@ -218,7 +220,7 @@ impl App {
             self.cv.text_in(columns.text, y + 44.0, 34.0, words, Type::size(18.0), palette.quiet);
         }
         self.notebook.sections = sections;
-        self.draw_notebook_head(-at, &columns);
+        self.draw_notebook_head(self.phone.insets.top - at, &columns);
         self.cv.pop_clip();
         self.nav();
     }
@@ -257,7 +259,7 @@ impl App {
         let tall = columns.cover / book.cover_ratio();
         let beside = tall + 14.0 + section.title.len() as f32 * 30.0 + 30.0;
         let lowest = y + section.height - 52.0 - beside;
-        let top = (y + 44.0).max((TOP + 24.0).min(lowest));
+        let top = (y + 44.0).max((TOP + self.phone.insets.top + 24.0).min(lowest));
         let cover = Rect::new(EDGE, top, columns.cover, tall);
         self.draw_cover(index, book.cover, cover, cover);
         self.zone(cover, Action::OpenBook(book.id.clone()));
@@ -282,18 +284,19 @@ impl App {
                 continue;
             }
             let page = pages.as_ref().and_then(|p| p.places.get(set.entry).copied().flatten());
-            let baseline = self.cv.setter.baseline(PASSAGE, leading);
+            let baseline = self.cv.setter.baseline_for(&entry.text, PASSAGE, leading);
             if let Some(page) = page {
-                let page = page.to_string();
+                let page = numerals(page, &book.title);
                 let x = columns.number - self.text_width(&page, BODY);
                 self.cv.text(x, line_y + baseline, &page, BODY, palette.quiet);
             }
             for line in &set.text {
                 let line = entry.text[line.clone()].trim_end();
+                let line_base = self.cv.setter.baseline_for(line, PASSAGE, leading);
                 let width = self.text_width(line, PASSAGE);
                 let back = Rect::new(columns.text, line_y + 1.0, width, leading - 2.0);
                 self.cv.fill(back, entry.colour.ink(false));
-                self.cv.text(columns.text, line_y + baseline, line, PASSAGE, palette.ink);
+                self.cv.text(columns.text, line_y + line_base, line, PASSAGE, palette.ink);
                 line_y += leading;
             }
             line_y += 12.0;

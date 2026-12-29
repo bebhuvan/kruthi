@@ -108,11 +108,10 @@ fn collect(blocks: &[Block], found: &mut Vec<(String, Part)>) {
     for block in blocks {
         let mut text = String::new();
         for inline in &block.inlines {
-            if let Inline::Text { text: part, style, .. } = inline {
-                // Not the number of a footnote.
-                if !style.superscript {
-                    text.push_str(part);
-                }
+            match inline {
+                Inline::Text { text: part, style, .. } if !style.superscript => text.push_str(part),
+                Inline::LineBreak { .. } => text.push(' '),
+                _ => {}
             }
         }
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace('\u{AD}', "");

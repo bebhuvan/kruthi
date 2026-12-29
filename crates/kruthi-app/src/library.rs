@@ -174,6 +174,7 @@ pub struct Book {
     pub id: String,
     pub title: String,
     pub author: String,
+    pub is_kannada: bool,
     pub file: PathBuf,
     pub cover: Cover,
     /// The cover that came with it, if any, with its width for a height of 1.
@@ -198,9 +199,18 @@ impl Book {
         let chosen_cover =
             covers::ratio(&folders.chosen_cover_file(&record.id)).filter(|_| !is_plain);
         let cover = Cover::choose(&record.id, card.cover.as_deref(), own_cover, chosen_cover);
+        let title = card.title.clone().unwrap_or(record.title);
+        let lang_kn = record.language.as_deref().is_some_and(|l| {
+            let l = l.trim().to_ascii_lowercase();
+            l == "kn" || l.starts_with("kn-") || l == "kan"
+        });
+        let book_is_kannada = lang_kn
+            || is_kannada(&title)
+            || card.opening.as_deref().is_some_and(is_kannada);
         Self {
-            title: card.title.clone().unwrap_or(record.title),
+            title,
             author: card.author.clone().unwrap_or(author),
+            is_kannada: book_is_kannada,
             file: folders.find_book_file(&record.id, record.file_path.as_deref()),
             cover,
             own_cover,

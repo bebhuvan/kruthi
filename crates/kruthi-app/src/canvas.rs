@@ -139,6 +139,30 @@ impl Kannada {
             Kannada::Anek => "anek kannada",
         }
     }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Kannada::Tiro => "Tiro Kannada",
+            Kannada::Benne => "Benne",
+            Kannada::Anek => "Anek Kannada",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kannada::Tiro => "ಕನ್ನಡ · Tiro",
+            Kannada::Benne => "ಕನ್ನಡ · Benne",
+            Kannada::Anek => "ಕನ್ನಡ · Anek",
+        }
+    }
+
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Kannada::Tiro => "Tiro",
+            Kannada::Benne => "Benne",
+            Kannada::Anek => "Anek",
+        }
+    }
 }
 
 /// `face`, and `kannada` for the letters that it does not have.
@@ -214,6 +238,21 @@ fn build_font_set() -> FontSet {
 
 pub fn is_kannada(text: &str) -> bool {
     text.chars().any(|c| ('\u{C80}'..='\u{CFF}').contains(&c))
+}
+
+/// Whether `font_id` in [`font_set`] comes without a dedicated bold file (such as Kannada faces).
+pub fn is_single_weight_font(font_id: u16) -> bool {
+    usize::from(font_id) >= FONT_FILES.len()
+}
+
+/// Whether a decoded picture contains transparent pixels, so dark pages can give line-art a mat.
+pub fn pixmap_has_transparency(picture: &Pixmap) -> bool {
+    let data = picture.data();
+    if data.is_empty() {
+        return false;
+    }
+    let step = (data.len() / 512).max(1);
+    data.iter().step_by(step).any(|px| px.a < 235)
 }
 
 /// How to set a line of the app's own text.
@@ -295,6 +334,12 @@ impl Setter {
         (height - m.ascent - m.descent) * 0.5 + m.ascent
     }
 
+    /// Baseline for a line that may hold Kannada subscript ottaksharas.
+    pub fn baseline_for(&self, text: &str, t: Type, height: f32) -> f32 {
+        let base = self.baseline(t, height);
+        if is_kannada(text) { base - t.size * 0.11 } else { base }
+    }
+
     /// Divide `text` into lines no wider than `width`.
     pub fn wrap(&self, text: &str, t: Type, width: f32) -> Vec<String> {
         let mut lines = Vec::new();
@@ -361,7 +406,7 @@ impl Setter {
         if text.is_empty() || width <= 0.0 {
             return String::new();
         }
-        let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        let ends: Vec<usize> = letters(text).map(|(i, _)| i).collect();
         let cut = |i: usize| format!("{}…", text[..ends[i]].trim_end());
         let fits = |i: &usize| *i == 0 || self.width(&cut(*i), t) <= width;
         let (mut low, mut high) = (0, ends.len());

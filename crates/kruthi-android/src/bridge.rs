@@ -83,8 +83,10 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_open<'a>(
         let folders = Folders::new(PathBuf::from(root.to_string()))
             .map_err(|err| Failure(err.to_string()))?;
         let folder = folders.root().to_path_buf();
-        let app = App::new(folders, Arc::new(move || wake(&vm, &class)))
+        let mut app = App::new(folders, Arc::new(move || wake(&vm, &class)))
             .map_err(|err| Failure(kruthi_app::why_not_open(&err, &folder)))?;
+        app.can_drop = false;
+        app.has_folders = false;
         let phone = Phone {
             app,
             frame: Pixmap::new(1, 1),
@@ -316,6 +318,22 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_add<'a>(
     });
 }
 
+/// Add a dictionary file that was chosen for looking up words.
+#[no_mangle]
+extern "system" fn Java_io_github_bebhuvan_kruthi_Native_dictionary<'a>(
+    env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    handle: jlong,
+    file: JString<'a>,
+) {
+    with(env, handle, |_, phone| {
+        let file = PathBuf::from(file.to_string());
+        phone.incoming.push(file.clone());
+        phone.app.add_dictionary(file);
+        Ok(())
+    });
+}
+
 /// Use a picture as the cover of a book.
 #[no_mangle]
 extern "system" fn Java_io_github_bebhuvan_kruthi_Native_cover<'a>(
@@ -398,7 +416,8 @@ extern "system" fn Java_io_github_bebhuvan_kruthi_Native_news<'a>(
         let requests: Vec<_> = asked
             .into_iter()
             .filter_map(|request| match request {
-                Request::PickFiles | Request::PickFolder | Request::PickDictionary => Some(json!({"kind": "files"})),
+                Request::PickFiles | Request::PickFolder => Some(json!({"kind": "files"})),
+                Request::PickDictionary => Some(json!({"kind": "dictionary"})),
                 Request::PickPicture(id) => Some(json!({"kind": "picture", "book": id})),
                 Request::OpenAddress(address) => {
                     Some(json!({"kind": "address", "address": address}))

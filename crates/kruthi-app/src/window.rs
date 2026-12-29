@@ -32,6 +32,7 @@ enum Message {
     /// Some work has finished.
     Work,
     Add(Vec<PathBuf>),
+    Dictionary(PathBuf),
     Cover(String, PathBuf),
     /// From a screen reader.
     Reader(accesskit_winit::WindowEvent),
@@ -256,12 +257,16 @@ impl Desk {
         };
         match request {
             Request::PickFiles => {
-                let dialog = dialog.set_title("Add books").add_filter("Books", &["epub", "EPUB"]);
+                let dialog = dialog
+                    .set_title("Add books")
+                    .add_filter("Books", &["epub", "EPUB", "dictionary"]);
                 ask(Box::new(|| dialog.pick_files().map(Message::Add)));
             }
             Request::PickDictionary => {
-                let dialog = dialog.set_title("Choose the dictionary").add_filter("Dictionaries", &["dictionary", "zip"]);
-                ask(Box::new(|| dialog.pick_file().map(|f| Message::Add(vec![f]))));
+                let dialog = dialog
+                    .set_title("Choose the dictionary")
+                    .add_filter("Dictionaries", &["dictionary", "zip"]);
+                ask(Box::new(|| dialog.pick_file().map(Message::Dictionary)));
             }
             Request::PickFolder => {
                 let dialog = dialog.set_title("Add the books in a folder");
@@ -413,6 +418,7 @@ impl ApplicationHandler<Message> for Desk {
                 changed = self.app.tick();
             }
             Message::Add(files) => self.app.add(files),
+            Message::Dictionary(file) => self.app.add_dictionary(file),
             Message::Cover(id, file) => self.app.choose_cover(&id, &file),
             Message::Reader(event) => match event {
                 ReaderEvent::InitialTreeRequested => self.app.set_described(true),
@@ -469,7 +475,7 @@ impl ApplicationHandler<Message> for Desk {
                 state: ElementState::Pressed,
                 button: MouseButton::Back,
                 ..
-            } => self.input(Input::Key(Key::Escape), events),
+            } => self.input(Input::NavigateBack, events),
             WindowEvent::MouseWheel { delta, .. } => {
                 let (mut dx, mut dy, is_smooth) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 120.0, y * 120.0, false),
@@ -498,6 +504,11 @@ impl ApplicationHandler<Message> for Desk {
                         if is_typed {
                             self.input(Input::Text(" ".into()), events);
                         }
+                    }
+                    WinitKey::Named(NamedKey::Backspace)
+                        if held.control_key() || (is_mac && held.alt_key()) =>
+                    {
+                        self.input(Input::Key(Key::WordBackspace), events);
                     }
                     WinitKey::Named(name) => {
                         if let Some(key) = named_key(name, self.modifiers.shift_key()) {

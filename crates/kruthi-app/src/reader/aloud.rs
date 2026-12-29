@@ -171,6 +171,7 @@ impl App {
         let id = last.as_ref().map_or(self.last_speech, |a| a.id).wrapping_add(1);
         self.last_speech = id;
         let mut from = offset as usize;
+        let was_speaking = last.is_some();
         let mut text = last.filter(|a| a.chapter == chapter).map(|a| a.text);
         while chapter < chapters {
             let chars = text.take().unwrap_or_else(|| {
@@ -196,6 +197,9 @@ impl App {
             return;
         }
         // The book has ended.
+        if was_speaking {
+            self.requests.push(Request::Hush);
+        }
         if let Some(reader) = &mut self.reader {
             reader.hit = None;
         }

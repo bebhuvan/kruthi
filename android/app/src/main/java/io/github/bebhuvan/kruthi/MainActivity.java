@@ -53,6 +53,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private static final int PICK_BOOKS = 1;
     private static final int PICK_PICTURE = 2;
     private static final int SAVE_TEXT = 3;
+    private static final int PICK_DICTIONARY = 4;
     private static final String KEY_BOOK = "book";
     /** How long an open book stays lit without a touch, before the phone's own sleep takes over. */
     private static final long KEEP_AWAKE_MS = 5 * 60 * 1000L;
@@ -312,6 +313,12 @@ public final class MainActivity extends Activity implements Engine.Listener {
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 start(books, PICK_BOOKS);
                 break;
+            case "dictionary":
+                Intent dictionary = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*");
+                start(dictionary, PICK_DICTIONARY);
+                break;
             case "picture":
                 pictureFor = request.getString("book");
                 Intent picture = new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -353,6 +360,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 break;
             case "caret":
                 typing.moveCaret(request.getInt("at"));
+                if (field != null) {
+                    InputMethodManager keyboard =
+                            (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    keyboard.showSoftInput(typing, 0);
+                }
                 break;
             default:
                 break;
@@ -445,6 +457,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
         List<Uri> files = filesIn(data);
         if (code == PICK_BOOKS && !files.isEmpty()) {
             Incoming.addBooks(this, files);
+        } else if (code == PICK_DICTIONARY && !files.isEmpty()) {
+            Incoming.addDictionary(this, files.get(0));
         } else if (code == PICK_PICTURE && !files.isEmpty() && pictureFor != null) {
             Incoming.addCover(this, pictureFor, files.get(0));
         } else if (code == SAVE_TEXT && !files.isEmpty()) {

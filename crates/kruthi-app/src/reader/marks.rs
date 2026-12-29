@@ -13,7 +13,7 @@ use kruthi_core::{CoreLocator, KruthiError};
 pub(crate) use self::meaning::Answer;
 use self::meaning::Lookup;
 use super::{Leaf, Sheet, BODY};
-use crate::app::{Action, App, Field, FieldId, Request, Screen};
+use crate::app::{Action, App, Field, FieldId, Request, Screen, EDGE};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::settings::{Colour, Paper};
 use std::time::{Duration, Instant};
@@ -107,23 +107,55 @@ impl Marks {
 
 /// `from` to before `to`, widened to whole words, or `None` if there are only spaces.
 fn whole_words(text: &[char], from: u32, to: u32) -> Option<(u32, u32)> {
-    let is_between = |c: char| c.is_whitespace() || c == '—';
+    let is_double_hyphen = |i: usize| {
+        text[i] == '-'
+            && ((i > 0 && text[i - 1] == '-') || (i + 1 < text.len() && text[i + 1] == '-'))
+    };
+    let is_between = |i: usize| {
+        let c = text[i];
+        c.is_whitespace() || matches!(c, '—' | '–' | '―' | '/') || is_double_hyphen(i)
+    };
     let mut end = (to as usize).min(text.len());
     let mut start = (from as usize).min(end);
-    while start < end && is_between(text[start]) {
+    while start < end && is_between(start) {
         start += 1;
     }
-    while end > start && is_between(text[end - 1]) {
+    while end > start && is_between(end - 1) {
         end -= 1;
     }
     if start == end {
         return None;
     }
-    while start > 0 && !is_between(text[start - 1]) {
+    let click_end = end;
+    while start > 0 && !is_between(start - 1) {
         start -= 1;
     }
-    while end < text.len() && !is_between(text[end]) {
+    while end < text.len() && !is_between(end) {
         end += 1;
+    }
+    // Leave out a trailing footnote number attached to a word or its punctuation (`circulation.¹`,
+    // `circulation.1`, `ಪುಸ್ತಕ¹`), unless the person clicked directly on that number.
+    let is_super = |c: char| matches!(c, '⁰' | '¹' | '²' | '³' | '⁴'..='⁹');
+    let is_digit = |c: char| c.is_ascii_digit() || ('\u{CE6}'..='\u{CEF}').contains(&c);
+    let mut trimmed = end;
+    while trimmed > start + 1 && is_super(text[trimmed - 1]) {
+        trimmed -= 1;
+    }
+    if trimmed == end {
+        let mut d = end;
+        while d > start + 2 && is_digit(text[d - 1]) {
+            d -= 1;
+        }
+        let is_kannada_letter = |c: char| ('\u{C80}'..='\u{CFF}').contains(&c) && !is_digit(c);
+        if d < end
+            && (matches!(text[d - 1], '.' | ',' | ';' | ':' | '!' | '?' | '”' | '’' | '"')
+                || is_kannada_letter(text[d - 1]))
+        {
+            trimmed = d;
+        }
+    }
+    if trimmed < end && click_end <= trimmed {
+        end = trimmed;
     }
     Some((start as u32, end as u32))
 }
@@ -237,6 +269,9 @@ impl App {
 
     fn take_hold(&mut self, x: f32, y: f32) -> Option<(u32, u32)> {
         let sheet = self.sheet();
+        if y < sheet.top - BESIDE || y > sheet.top + sheet.viewport.height + BESIDE {
+            return None;
+        }
         let is_beside = |left: f32| x < left - BESIDE || x > left + sheet.width + BESIDE;
         if sheet.x.iter().all(|&left| is_beside(left)) {
             return None;
@@ -322,7 +357,7 @@ impl App {
     }
 
     /// Offer what can be done with a mark.
-    pub(super) fn open_mark(&mut self, id: &str) {
+    pub(crate) fn open_mark(&mut self, id: &str) {
         let Some(marks) = self.marks() else { return };
         let passage = marks.get(id).map(|m| Passage {
             chapter: m.chapter,
@@ -714,7 +749,9 @@ impl App {
     pub(super) fn foot(&mut self, height: f32) -> f32 {
         let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
-        let area = Rect::new(0.0, h - height, w, height);
+        let below = self.phone.insets.keyboard.max(self.phone.insets.bottom);
+        let top = (h - below - height).max(self.phone.insets.top);
+        let area = Rect::new(0.0, top, w, (h - top).max(0.0));
         self.cv.fill(area, palette.page);
         self.cv.rule(0.0, area.y, w, palette.line);
         self.zone(area, Action::Nothing);
@@ -745,24 +782,45 @@ impl App {
         let is_night = self.paper() == Paper::Night;
         let current = mark.map(|m| m.colour);
         let Some(margin) = Self::margin(sheet, side) else {
-            let lines = self.cv.setter.wrap(&note, NOTE, sheet.width);
+            let left = sheet.x[0];
+            let right = sheet.x[usize::from(sheet.is_double)] + sheet.width;
+            let bar_w = (right - left).max(200.0);
+            let lines: Vec<String> = if note.trim().is_empty() {
+                Vec::new()
+            } else {
+                self.cv
+                    .setter
+                    .wrap_typed(&note, NOTE, bar_w)
+                    .into_iter()
+                    .map(|r| note[r].trim_end().to_string())
+                    .collect()
+            };
             let leading = note_leading(&note);
             let above = lines.len().min(6) as f32 * leading;
             let top = self.foot(above + 72.0);
             let red = self.palette().red;
             for (i, line) in lines.iter().take(6).enumerate() {
                 let y = top + 10.0 + i as f32 * leading;
-                self.cv.text_in(sheet.x[side], y, leading, line, NOTE, red);
+                self.cv.text_in(left, y, leading, line, NOTE, red);
             }
             let y = top + above + 18.0;
-            let mut x = sheet.x[side];
+            let swatches_w = Colour::ALL.len() as f32 * 38.0 + 20.0;
+            let words_w: f32 = words.iter().map(|(t, _)| self.text_width(t, BODY) + 28.0).sum::<f32>() - 28.0;
+            let needed = swatches_w + words_w.max(0.0);
+            let mut x = left.min((self.cv.width - EDGE - needed).max(16.0));
             for colour in Colour::ALL {
                 self.draw_colour(colour, (x, y, 34.0), is_night, Action::Mark(colour), current);
                 x += 38.0;
             }
-            x += 24.0;
+            x += 20.0;
+            let gap = if x + words_w > self.cv.width - 16.0 && words.len() > 1 {
+                let sum: f32 = words.iter().map(|(t, _)| self.text_width(t, BODY)).sum();
+                ((self.cv.width - 16.0 - x - sum) / (words.len() - 1) as f32).clamp(12.0, 28.0)
+            } else {
+                28.0
+            };
             for (text, action) in words {
-                x += self.button((x, y - 5.0, 44.0), text, BODY, ink, action) + 28.0;
+                x += self.button((x, y - 5.0, 44.0), text, BODY, ink, action) + gap;
             }
             return None;
         };
@@ -823,9 +881,12 @@ impl App {
         let field = self.composed_field(FieldId::Note);
         let margin = Self::margin(sheet, side);
         let leading = note_leading(&field.text);
-        let width = margin.map_or(sheet.width, |m| m.width);
+        let width = margin.map_or_else(
+            || (sheet.x[usize::from(sheet.is_double)] + sheet.width - sheet.x[0]).max(sheet.width),
+            |m| m.width,
+        );
         let lines = self.cv.setter.wrap_typed(&field.text, NOTE, width);
-        let bottom = self.cv.height - 88.0;
+        let bottom = self.cv.height - 88.0 - self.phone.insets.keyboard;
         let (top, most) = match margin {
             Some(_) => {
                 let most = ((bottom - sheet.top) / leading).max(1.0) as usize;
@@ -837,7 +898,7 @@ impl App {
                 (self.foot(height + 40.0) + 16.0, 6)
             }
         };
-        let place = margin.unwrap_or(Margin { left: sheet.x[side], width, is_left: false });
+        let place = margin.unwrap_or(Margin { left: sheet.x[0], width, is_left: false });
         let area = Rect::new(place.left, top, width, lines.len().min(most) as f32 * leading);
         self.draw_typing(FieldId::Note, area, leading, place.is_left, lines, "Write here");
         margin.map(|_| (side, top, top + area.h + leading))
@@ -859,9 +920,13 @@ impl App {
             let was = self.reader.as_ref().map(|r| (r.at, r.place));
             let sheet = self.sheet();
             self.show_place((chapter, start).into(), &sheet);
-            if let (Some(reader), Some((at, was))) = (&mut self.reader, was) {
-                if at != Leaf::Cover {
-                    reader.history.push_back(was);
+            // On a phone "Back to your page" explains what this does; on a computer "All notes"
+            // already leads back without moving the saved place in the book.
+            if self.is_phone() {
+                if let (Some(reader), Some((at, was))) = (&mut self.reader, was) {
+                    if at != Leaf::Cover && reader.place != was {
+                        reader.history.push_back(was);
+                    }
                 }
             }
         } else {
@@ -888,5 +953,22 @@ mod tests {
         assert_eq!(words(23, 24).as_deref(), Some("ಕಡಲು"));
         assert_eq!(words(0, 1000).map(|w| w.chars().count()), Some(text.len()));
         assert_eq!(words(1000, 1001), None);
+
+        let tricky: Vec<char> = "circulation.¹ ago–never mind--how sea/sky ಪುಸ್ತಕ¹ ಪುಸ್ತಕ೧".chars().collect();
+        let at = |needle: &str| {
+            let byte = tricky.iter().collect::<String>().find(needle).unwrap();
+            let idx = tricky.iter().collect::<String>()[..byte].chars().count() as u32;
+            whole_words(&tricky, idx, idx + 1)
+                .map(|(a, b)| tricky[a as usize..b as usize].iter().collect::<String>())
+        };
+        assert_eq!(at("circulation").as_deref(), Some("circulation."));
+        assert_eq!(at("ago").as_deref(), Some("ago"));
+        assert_eq!(at("never").as_deref(), Some("never"));
+        assert_eq!(at("mind").as_deref(), Some("mind"));
+        assert_eq!(at("how").as_deref(), Some("how"));
+        assert_eq!(at("sea").as_deref(), Some("sea"));
+        assert_eq!(at("sky").as_deref(), Some("sky"));
+        assert_eq!(at("ಪುಸ್ತಕ¹").as_deref(), Some("ಪುಸ್ತಕ"));
+        assert_eq!(at("ಪುಸ್ತಕ೧").as_deref(), Some("ಪುಸ್ತಕ"));
     }
 }

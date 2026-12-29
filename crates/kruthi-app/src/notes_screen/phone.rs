@@ -1,7 +1,7 @@
 //! Every marked passage and note, in one column.
 
 use super::{
-    is_kannada, Action, App, Colour, Columns, FieldId, Rect, ScrollId, Section, Set, Type,
+    is_kannada, numerals, Action, App, Colour, Columns, FieldId, Rect, ScrollId, Section, Set, Type,
 };
 use crate::app::Screen;
 
@@ -159,17 +159,19 @@ impl App {
             for line in &set.text {
                 let line = entry.text[line.clone()].trim_end();
                 let width = self.text_width(line, PASSAGE);
+                let baseline = self.cv.setter.baseline_for(line, PASSAGE, leading);
                 self.cv.fill(Rect::new(SIDE, y + 2.0, width, leading - 4.0), entry.colour.ink(false));
-                self.cv.text_in(SIDE, y, leading, line, PASSAGE, palette.ink);
+                self.cv.text(SIDE, y + baseline, line, PASSAGE, palette.ink);
                 end = SIDE + width;
                 y += leading;
             }
             let page = pages.as_ref().and_then(|p| p.places.get(set.entry).copied().flatten());
             let fits = end - SIDE + 58.0 <= columns.width;
             if let Some(page) = page {
-                let baseline = self.cv.setter.baseline(PASSAGE, leading);
+                let baseline = self.cv.setter.baseline_for(&entry.text, PASSAGE, leading);
                 let (x, top) = if fits { (end + 10.0, y - leading) } else { (SIDE, y) };
-                self.cv.text(x, top + baseline, &page.to_string(), SMALL, palette.quiet);
+                let words = numerals(page, &book.title);
+                self.cv.text(x, top + baseline, &words, SMALL, palette.quiet);
             }
             if !fits {
                 y += leading;

@@ -39,6 +39,15 @@ final class Incoming {
                 });
     }
 
+    static void addDictionary(Context context, Uri file) {
+        Context app = context.getApplicationContext();
+        COPIER.execute(
+                () -> {
+                    File copy = copyBook(app, file);
+                    Engine.get(app).run(it -> Native.dictionary(it, copy.getPath()));
+                });
+    }
+
     static void addCover(Context context, String book, Uri picture) {
         Context app = context.getApplicationContext();
         COPIER.execute(

@@ -100,6 +100,9 @@ impl App {
         let mut plain: Vec<(usize, Said, usize)> = Vec::new();
         for (i, s) in said.into_iter().enumerate() {
             let (x, y) = middle(&s.area);
+            if zones.iter().any(|z| self.is_surface(z) && z.area.has(x, y) && z.said > i) {
+                continue;
+            }
             match zones.iter().rposition(|z| z.area.has(x, y)) {
                 Some(top) if self.is_surface(&zones[top]) => {
                     if i >= zones[top].said {
@@ -257,13 +260,20 @@ impl App {
                 let (about, name) = words_for(choice);
                 return if name.is_empty() { format!("{about}: {words}") } else { format!("{about}: {name}") };
             }
+            Action::SetCover(_, kind) if words.is_empty() => match kind.as_str() {
+                "own" => "Use the cover it came with",
+                "chosen" => "Use your picture",
+                "plain" => "Use a plain cover",
+                colour => return format!("Use a {colour} plain cover"),
+            },
             _ if !words.is_empty() => return words.to_string(),
             Action::Search => "Find a book",
             Action::AddBooks | Action::Request(Request::PickFiles) => "Add books",
             Action::OpenSettings => "All settings",
             Action::SetCover(..) => "Use this cover",
             Action::WriteOnPassage | Action::WriteNote(_) => "Change the note",
-            Action::Go(Screen::Shelves) | Action::GoBack => "Back",
+            Action::FinishNote => "Done",
+            Action::Go(Screen::Shelves) | Action::LeaveBook | Action::GoBack => "Back",
             _ => "Button",
         };
         known.into()
@@ -272,6 +282,7 @@ impl App {
     /// Whether something that can be chosen is.
     fn is_on(&mut self, action: &Action) -> Option<bool> {
         Some(match action {
+            Action::Choose(Choice::Align(align)) => self.settings.align() == *align,
             Action::Choose(choice) => {
                 let mut settings = self.settings;
                 settings.choose(*choice);
@@ -307,16 +318,21 @@ impl App {
 
     /// Pages are turned by a finger or the keyboard, which a screen reader takes for itself.
     fn add_page_buttons(&mut self, nodes: &mut Vec<Node>) {
+        if self.is_phone() && (self.is_writing() || self.aloud.is_some() || self.has_phone_sheet()) {
+            return;
+        }
         let has_hidden = self.is_phone() && !self.phone.has_buttons;
         let area = self.page_area();
         let half = area.w * 0.5;
+        let mut at = 1.min(nodes.len());
         let mut add = |name: &str, action: Action, area: Rect| {
             let id = id_of(name);
             if nodes.iter().any(|n| n.name == name) {
                 return;
             }
             let (kind, value) = (Kind::Button, String::new());
-            nodes.push(Node { id, kind, name: name.into(), value, area, is_on: None, is_news: false });
+            nodes.insert(at, Node { id, kind, name: name.into(), value, area, is_on: None, is_news: false });
+            at += 1;
             let press = match action {
                 Action::Nothing => Press::ShowButtons,
                 action => Press::Zone(Zone { area, action, cover: None, said: 0 }, 0),
@@ -372,7 +388,7 @@ fn words_for(choice: &Choice) -> (&'static str, &'static str) {
     let three = |nth: usize, names: [&'static str; 3]| names.get(nth).copied().unwrap_or_default();
     match *choice {
         Choice::Face(face) => ("Typeface", face.name()),
-        Choice::Kannada(_) => ("Kannada typeface", ""),
+        Choice::Kannada(kannada) => ("Kannada typeface", kannada.display_name()),
         Choice::Size(_) => ("Text size", ""),
         Choice::Lines(lines) => ("Space between lines", three(lines as usize, ["close", "usual", "open"])),
         Choice::Margins(margins) => ("Margins", three(margins as usize, ["narrow", "usual", "wide"])),

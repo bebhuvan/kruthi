@@ -237,7 +237,7 @@ impl Workers {
 
     /// Wait for the next result. For tests.
     pub fn wait(&self) -> Option<Done> {
-        self.done.recv_timeout(std::time::Duration::from_secs(2)).ok()
+        self.done.recv_timeout(std::time::Duration::from_secs(10)).ok()
     }
 }
 

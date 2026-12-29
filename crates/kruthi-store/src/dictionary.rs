@@ -238,8 +238,14 @@ impl Dictionaries {
 
     /// What `text` means, with the words it is a form of. Empty if it is not known.
     pub fn look_up(&self, language: &str, text: &str) -> Result<Vec<WordEntry>> {
-        let text = text.trim_matches(|c: char| !c.is_alphanumeric() && !is_sign(c));
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let is_word_char = |c: char| (c.is_alphabetic() && !is_superscript_digit(c)) || is_sign(c);
+        let text = text.trim_matches(|c: char| !is_word_char(c));
+        let cleaned = if language == "kn" {
+            text.replace(['“', '”', '‘', '’', '"', '\''], "")
+        } else {
+            text.to_string()
+        };
+        let text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() || text.chars().count() > MAX_WORD {
             return Ok(Vec::new());
         }
@@ -292,9 +298,13 @@ impl Dictionaries {
     }
 }
 
-/// Kannada signs, which are not letters by themselves.
+/// Kannada letters and vowel signs, leaving out Kannada numerals (`೦`..=`೯`).
 fn is_sign(c: char) -> bool {
-    ('\u{C80}'..='\u{CFF}').contains(&c)
+    ('\u{C80}'..='\u{CFF}').contains(&c) && !('\u{CE6}'..='\u{CEF}').contains(&c)
+}
+
+fn is_superscript_digit(c: char) -> bool {
+    matches!(c, '⁰' | '¹' | '²' | '³' | '⁴'..='⁹')
 }
 
 /// The words that an English one could be a form of, by its ending. Those that are not words
@@ -346,7 +356,8 @@ fn kannada_words(text: &str) -> Vec<String> {
         let last = stem[cut - 1];
         // Letters that are not joined to the one before.
         let count = (0..cut).filter(|&i| is_letter(stem[i]) && (i == 0 || stem[i - 1] != VIRAMA)).count();
-        if count < 2 || last == VIRAMA {
+        let is_bare_letter = count < 2 && stem.iter().all(|&c| is_letter(c));
+        if count == 0 || is_bare_letter || last == VIRAMA {
             continue;
         }
         let stem: String = stem.iter().collect();
@@ -405,6 +416,8 @@ mod tests {
         for (text, word) in [
             ("“Ran,”", "run"),
             ("lounged", "lounge"),
+            ("running.¹", "run"),
+            ("cities2", "city"),
             ("stopping", "stop"),
             ("cities", "city"),
             ("the’s", ""),
@@ -423,11 +436,16 @@ mod tests {
 
     #[test]
     fn kannada_words_are_found_without_what_was_added_to_them() {
-        let words = ["ಮನೆ", "ಮರ", "ಮರು", "ಊರು", "ಮಾಡು", "ಪುಸ್ತಕ", "ಕೊಠಡಿ", "ಓದು", "ಹಾಲ್\u{200C}ಗಡಲು"];
+        let words = ["ಮನೆ", "ಮರ", "ಮರು", "ಊರು", "ಮಾಡು", "ಪುಸ್ತಕ", "ಕೊಠಡಿ", "ಓದು", "ಹಾಲ್\u{200C}ಗಡಲು", "ಸ್ತ್ರೀ", "ಕೈ", "ಮ"];
         let words: String = words.iter().map(|w| format!("{w}\ts\tnoun\tm\n")).collect();
         let all = with("kn", &words, "");
         for (text, word) in [
             ("ಮನೆ.", "ಮನೆ"),
+            ("ಪುಸ್ತಕ¹", "ಪುಸ್ತಕ"),
+            ("ಪುಸ್ತಕ೧", "ಪುಸ್ತಕ"),
+            ("“ಮನೆ”ಯಲ್ಲಿ", "ಮನೆ"),
+            ("ಸ್ತ್ರೀಯರನ್ನು", "ಸ್ತ್ರೀ"),
+            ("ಕೈಯಲ್ಲಿ", "ಕೈ"),
             ("ಮನೆಯಲ್ಲಿ", "ಮನೆ"),
             ("ಮರವನ್ನು", "ಮರ"),
             ("ಊರಿನಲ್ಲಿ", "ಊರು"),

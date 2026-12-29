@@ -227,7 +227,21 @@ fn around(
     end_byte: usize,
 ) -> Found {
     let start_byte = start_byte.min(text.len());
-    let end_byte = end_byte.min(text.len()).max(start_byte);
+    let mut end_byte = end_byte.min(text.len()).max(start_byte);
+    // Keep whole Kannada syllables inside the marked slice so the box never cuts a ligature.
+    if end_byte > start_byte && !text.is_ascii() {
+        for (i, part) in kruthi_core::letters(&text[start_byte..]) {
+            let b = start_byte + i;
+            let next = b + part.len();
+            if b < end_byte && end_byte < next {
+                end_byte = next;
+                break;
+            }
+            if b >= end_byte {
+                break;
+            }
+        }
+    }
 
     // Step back up to BEFORE characters from start_byte, then advance to a word start.
     let mut from_byte = start_byte;
@@ -439,12 +453,17 @@ impl App {
         let Some(reader) = &mut self.reader else { return };
         let mut find = std::mem::take(&mut reader.find);
         let contents = std::mem::take(&mut reader.contents);
+        let toc_places = std::mem::take(&mut reader.toc_places);
         if find.lines_for != width || find.lines.len() != find.found.len() {
             find.lines_for = width;
             find.lines = vec![None; find.found.len()];
         }
         let leading = |f: &Found| if is_kannada(&f.around) { 32.0 } else { 26.0 };
-        let chapters: Vec<Option<usize>> = find.found.iter().map(|f| entry_at(&contents, f.chapter)).collect();
+        let chapters: Vec<Option<usize>> = find
+            .found
+            .iter()
+            .map(|f| entry_at(&contents, &toc_places, (f.chapter, f.start)))
+            .collect();
         let is_new = |i: usize| chapters[i].is_some() && (i == 0 || chapters[i] != chapters[i - 1]);
         let row_lines = |lines: &Option<Vec<Range<usize>>>| lines.as_ref().map_or(LINES, Vec::len);
         let height = |i: usize, lines: &[Option<Vec<Range<usize>>>]| {
@@ -501,6 +520,7 @@ impl App {
         if let Some(reader) = &mut self.reader {
             reader.find = find;
             reader.contents = contents;
+            reader.toc_places = toc_places;
         }
     }
 

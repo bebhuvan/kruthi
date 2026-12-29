@@ -12,7 +12,7 @@ use crate::covers::Cover;
 use crate::library::{Folders, ShelfKind};
 use crate::canvas::{Face, Kannada};
 use crate::settings::{Align, Lines, Margins, Choice, Colour, Covers, Finished, Night, Pages, Paper, Settings, Size, Start};
-use crate::reader::{Answer, Panel};
+use crate::reader::{Answer, Panel, Place};
 use crate::settings_screen::NightEnd;
 
 mod audit;
@@ -1237,4 +1237,208 @@ fn shelves_are_made_renamed_removed_and_restored() {
     assert_eq!(app.lib.shelves.len(), 1);
     assert_eq!(app.lib.shelves[0].name, "Talks");
     assert_eq!(app.lib.get(&id).unwrap().card.shelf_id.as_deref(), Some(app.lib.shelves[0].id.as_str()));
+}
+
+#[test]
+fn first_run_settings_and_failed_imports_lead_back_to_adding_books() {
+    let home = Home::new("first-run-nav");
+    let mut app = home.open();
+    draw(&mut app);
+    assert_eq!(app.screen(), &Screen::Add);
+
+    press(&mut app, &Action::OpenSettings);
+    assert_eq!(app.screen(), &Screen::Settings);
+    press(&mut app, &Action::Go(Screen::Add));
+    assert_eq!(app.screen(), &Screen::Add);
+
+    let broken = home.write("broken.epub", b"not an epub");
+    add(&mut app, &broken);
+    assert_eq!(app.screen(), &Screen::Arrivals);
+    draw(&mut app);
+    assert!(app.zones.iter().any(|z| z.action == Action::Request(Request::PickFiles)));
+    press(&mut app, &Action::Go(Screen::Add));
+    assert_eq!(app.screen(), &Screen::Add);
+}
+
+#[test]
+fn pressing_enter_on_a_finished_book_reads_it_from_the_beginning() {
+    let home = Home::new("finished-enter");
+    let mut app = read(&home, &home.long_book());
+    let id = app.lib.books[0].id.clone();
+    key(&mut app, Key::Right);
+    key(&mut app, Key::Right);
+    let mid_book = app.reading_at().unwrap();
+    assert!(mid_book > (0, 0));
+    app.close_reader();
+
+    app.do_action(Action::MarkFinished(id.clone()), None);
+    assert!(app.lib.get(&id).unwrap().is_finished());
+    app.go(Screen::Book(id.clone()));
+    draw(&mut app);
+    key(&mut app, Key::Enter);
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert!(app.reading_at().is_none_or(|p| p == (0, 0)));
+}
+
+#[test]
+fn settings_opened_from_a_note_keep_the_note_page_and_all_notes_way_back() {
+    let home = Home::new("settings-from-note");
+    let mut app = read(&home, &home.long_book());
+    let id = app.lib.books[0].id.clone();
+    let mark = app.engine.create_highlight_from_range(&id, 0, 10, 25, "yellow").unwrap();
+    app.engine.update_highlight_note(&mark.id, "Opening thought").unwrap();
+
+    // Read onward to chapter 2 and save reading progress there.
+    app.go_to((2, 0), false);
+    app.close_reader();
+    let saved_chapter = Place::from(&app.lib.get(&id).unwrap().progress.as_ref().unwrap().locator).chapter;
+    assert_eq!(saved_chapter, 2);
+
+    // Jump from Notes to the mark in chapter 0, then visit Settings and return.
+    app.go(Screen::Notes);
+    draw(&mut app);
+    press(&mut app, &Action::OpenMark { book_id: id.clone(), mark_id: mark.id });
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert_eq!(app.reader.as_ref().unwrap().place.chapter, 0);
+    assert_eq!(app.reader.as_ref().unwrap().back_to, Some(Screen::Notes));
+
+    app.do_action(Action::OpenSettings, None);
+    app.do_action(Action::Choose(Choice::Size(Size::Large)), None);
+    app.do_action(Action::LeaveSettings, None);
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert_eq!(app.reader.as_ref().unwrap().place.chapter, 0);
+    assert_eq!(app.reader.as_ref().unwrap().back_to, Some(Screen::Notes));
+
+    // Closing returns to All notes without overwriting chapter 2 reading progress.
+    app.do_action(Action::Close, None);
+    assert_eq!(app.screen(), &Screen::Notes);
+    let after_chapter = Place::from(&app.lib.get(&id).unwrap().progress.as_ref().unwrap().locator).chapter;
+    assert_eq!(after_chapter, 2);
+}
+
+#[test]
+fn chapters_in_one_file_have_their_own_places_and_contents() {
+    use std::io::{Cursor, Write};
+    let home = Home::new("fragment-toc");
+    let part_one: String = (0..900).map(|i| format!("alpha{i} ")).collect();
+    let part_two: String = (0..900).map(|i| format!("omega{i} ")).collect();
+    let xhtml = format!(
+        "<html xmlns='http://www.w3.org/1999/xhtml'><body>\
+         <h1 id='one'>Part One</h1><p>{part_one}</p>\
+         <h1 id='two' style='page-break-before: always'>Part Two</h1><p>{part_two}needleword</p>\
+         </body></html>"
+    );
+    let nav = "<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops'>\
+               <body><nav epub:type='toc'><ol>\
+               <li><a href='all.xhtml#one'>Part One</a></li>\
+               <li><a href='all.xhtml#two'>Part Two</a></li>\
+               </ol></nav></body></html>";
+    let opf = "<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'>\
+               <metadata xmlns:dc='http://purl.org/dc/elements/1.1/'>\
+               <dc:identifier id='id'>urn:test:frag</dc:identifier>\
+               <dc:title>Anthology</dc:title><dc:language>en</dc:language></metadata>\
+               <manifest>\
+               <item id='c0' href='all.xhtml' media-type='application/xhtml+xml'/>\
+               <item id='nav' href='nav.xhtml' properties='nav' media-type='application/xhtml+xml'/>\
+               </manifest><spine><itemref idref='c0'/></spine></package>";
+    let container = "<container xmlns='urn:oasis:names:tc:opendocument:xmlns:container' version='1.0'>\
+                     <rootfiles><rootfile full-path='c.opf' media-type='application/oebps-package+xml'/>\
+                     </rootfiles></container>";
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("mimetype", b"application/epub+zip".as_slice()),
+        ("META-INF/container.xml", container.as_bytes()),
+        ("c.opf", opf.as_bytes()),
+        ("all.xhtml", xhtml.as_bytes()),
+        ("nav.xhtml", nav.as_bytes()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let epub = home.write("anthology.epub", &zip.finish().unwrap().into_inner());
+    let mut app = read(&home, &epub);
+    let first_page = app.reading_at().unwrap();
+
+    // Jump to the second #fragment TOC entry inside the same XHTML file.
+    app.do_action(Action::Panel(Panel::Contents), None);
+    draw(&mut app);
+    press(&mut app, &Action::Contents(1));
+    let second_page = app.reading_at().unwrap();
+    assert!(second_page > first_page, "{first_page:?} -> {second_page:?}");
+
+    // Mouse back button pops the TOC jump history before closing the book.
+    app.input(Input::NavigateBack);
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert_eq!(app.reading_at(), Some(first_page));
+
+    // Find groups hits in the second fragment under "Part Two".
+    app.set_described(true);
+    key(&mut app, Key::Command('f'));
+    app.input(Input::Text("needleword".into()));
+    draw(&mut app);
+    wait_for_text(&mut app);
+    draw(&mut app);
+    let described = app.describe();
+    assert!(
+        described.nodes.iter().any(|n| n.name.contains("Part Two")),
+        "{:?}",
+        described.nodes
+    );
+}
+
+#[test]
+fn small_windows_and_mouse_controls_stay_clear_and_reachable() {
+    let home = Home::new("small-windows");
+    let (mut app, id) = with_book(&home, &home.long_book());
+
+    // At 720x560 minimum size, Edit shelf buttons are clipped above Done rather than overlapping it.
+    app.go(Screen::Edit(id.clone()));
+    draw_at(&mut app, 720, 560);
+    let done = app.zones.iter().find(|z| matches!(z.action, Action::Go(Screen::Book(_)))).unwrap().area;
+    for zone in app.zones.iter().filter(|z| matches!(z.action, Action::MoveTo { .. } | Action::NameShelf)) {
+        let overlap = zone.area.meet(&done);
+        assert!(overlap.w <= 0.0 || overlap.h <= 0.0, "Edit overlap: {:?} vs {:?}", zone.area, done);
+    }
+
+    // At 1000x768 two-page mode, right-page mark tools fit inside the window.
+    app.do_action(Action::Choose(Choice::Pages(Pages::Two)), None);
+    app.open_reader(&id, false);
+    key(&mut app, Key::Right);
+    draw_at(&mut app, 1000, 768);
+    let mark = app.engine.create_highlight_from_range(&id, 0, 1200, 1220, "yellow").unwrap();
+    app.close_reader();
+    app.open_reader(&id, false);
+    draw_at(&mut app, 1000, 768);
+    // Find which page holds the mark and open it on the right-hand side if possible.
+    while app.reader.as_ref().is_some_and(|r| !r.marks.all.is_empty()) {
+        app.open_mark(&mark.id);
+        draw_at(&mut app, 1000, 768);
+        if app.zones.iter().any(|z| z.action == Action::RemoveMark) {
+            break;
+        }
+        let before = app.reading_at();
+        app.turn(1);
+        if app.reading_at() == before {
+            break;
+        }
+    }
+    let remove = app.zones.iter().find(|z| z.action == Action::RemoveMark).unwrap().area;
+    assert!(remove.x >= 0.0 && remove.x + remove.w <= 1000.0, "{remove:?}");
+
+    // Dragging the Size knob with a mouse changes text size, and Ctrl+Backspace deletes a word.
+    app.do_action(Action::Panel(Panel::Type), None);
+    draw_at(&mut app, 1000, 768);
+    let track = app.tracks.iter().find(|(_, t)| *t == crate::reader::Track::Size).unwrap().0;
+    app.input(Input::Move(track.x + 2.0, track.y + track.h * 0.5));
+    app.input(Input::Press);
+    app.input(Input::Move(track.x + track.w - 2.0, track.y + track.h * 0.5));
+    app.input(Input::Release);
+    assert_eq!(app.settings.size, Size::Huge);
+
+    app.go(Screen::Edit(id));
+    draw_at(&mut app, 1000, 768);
+    app.field = Some(FieldId::Title);
+    app.fields.insert(FieldId::Title, Field::new("One two three"));
+    app.input(Input::Key(Key::WordBackspace));
+    assert_eq!(app.field_text(FieldId::Title), "One two ");
 }

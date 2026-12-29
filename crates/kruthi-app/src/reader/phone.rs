@@ -6,7 +6,7 @@ use super::controls::Track;
 use super::{entry_at, Leaf, Panel, Sheet};
 use crate::app::{Action, App, FieldId, Screen, ScrollId};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
-use crate::library::place_words;
+use crate::library::{numerals, place_words};
 use crate::settings::Paper;
 
 /// Space at both sides of everything but the words of the book.
@@ -24,8 +24,14 @@ const SHADOW: f32 = 16.0;
 /// How far down a finger pulls the panel to put it away.
 const PULLED: f32 = 70.0;
 /// Fingers are less exact than a mouse, and links and marks in books can be small.
-pub(super) const NEAR: [(f32, f32); 9] = [
+pub(super) const NEAR: [(f32, f32); 15] = [
     (0.0, 0.0),
+    (-5.0, 0.0),
+    (5.0, 0.0),
+    (0.0, -6.0),
+    (0.0, 6.0),
+    (-5.0, -6.0),
+    (5.0, -6.0),
     (0.0, -10.0),
     (0.0, 10.0),
     (-10.0, 0.0),
@@ -45,7 +51,8 @@ impl App {
         let top = self.page_top();
         let foot = self.number_top() - 22.0;
         let lines = ((foot - top) / leading).floor().max(4.0);
-        let size = size * self.settings.face.scale();
+        let scale = if self.open_book_is_kannada() { 1.0 } else { self.settings.face.scale() };
+        let size = size * scale;
         let viewport = Viewport {
             width,
             height: lines * leading + 0.5,
@@ -141,6 +148,14 @@ impl App {
         let turns = shift != 0.0
             && (is_thrown || is_far && !is_back)
             && self.beside(shift, &sheet).is_some();
+        if !self.is_phone() {
+            self.phone.shift = 0.0;
+            self.phone.settling = None;
+            if turns {
+                self.turn(if shift < 0.0 { 1 } else { -1 });
+            }
+            return;
+        }
         self.phone.settling = Some(match turns {
             true if shift < 0.0 => 1,
             true => -1,
@@ -197,14 +212,22 @@ impl App {
 
     pub(crate) fn is_on_panel(&self, y: f32) -> bool {
         let is_open = self.reader.as_ref().is_some_and(|r| r.panel == Some(Panel::Type));
-        is_open && y > self.cv.height - PANEL - self.phone.insets.bottom
+        let panel_h = if self.open_book_is_kannada() { PANEL + 60.0 } else { PANEL };
+        is_open && y > self.cv.height - panel_h - self.phone.insets.bottom
     }
 
     /// The name of the chapter that has a page.
-    fn chapter_name(&self, chapter: u32) -> Option<&str> {
-        let contents = &self.reader.as_ref()?.contents;
-        let (_, entry) = &contents[entry_at(contents, chapter)?];
-        Some(entry.title.trim()).filter(|t| !t.is_empty())
+    fn chapter_name(&mut self, (chapter, page): (u32, u32)) -> Option<String> {
+        let sheet = self.sheet();
+        let id = self.reader.as_ref()?.book_id.clone();
+        let offset = self
+            .engine
+            .get_page(&id, chapter, page, sheet.viewport)
+            .map_or(0, |c| c.char_offset_end.saturating_sub(1).max(c.char_offset_start));
+        let reader = self.reader.as_ref()?;
+        let (_, entry) = &reader.contents[entry_at(&reader.contents, &reader.toc_places, (chapter, offset))?];
+        let title = entry.title.trim();
+        (!title.is_empty()).then(|| title.to_string())
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────────
@@ -298,8 +321,8 @@ impl App {
         let content = self.engine.get_page(&reader.book_id, chapter, page, sheet.viewport);
         let items = content.map(|c| c.items).unwrap_or_default();
         let ends = items.iter().filter_map(|item| match item {
-            DisplayItemDto::TextRun { baseline, .. } => {
-                Some(sheet.top + baseline + sheet.leading * 0.3)
+            DisplayItemDto::TextRun { y, height, baseline, font_size_px, .. } => {
+                Some(sheet.top + (y + height).max(baseline + font_size_px * 0.65))
             }
             _ => None,
         });
@@ -343,7 +366,7 @@ impl App {
             place_words(before + page + 1, pages.iter().sum(), &title)
         });
         let left = self.cv.width - SIDE - self.text_width(&words, SMALL);
-        let name = self.chapter_name(chapter).unwrap_or(&title).to_string();
+        let name = self.chapter_name((chapter, page)).unwrap_or_else(|| title.clone());
         let name = self.cv.setter.shorten(&name, SMALL, left - SIDE - 24.0);
         self.cv.text_in(shift + SIDE, self.number_top(), 26.0, &name, SMALL, quiet);
         self.cv.text_in(shift + left, self.number_top(), 26.0, &words, SMALL, quiet);
@@ -453,9 +476,10 @@ impl App {
                 self.is_moving = true;
             }
         }
-        let top = h - PANEL - below + self.phone.lowered.round();
+        let panel_h = if self.open_book_is_kannada() { PANEL + 60.0 } else { PANEL };
+        let top = h - panel_h - below + self.phone.lowered.round();
         // Its foot is out of sight, with the corners there.
-        let area = Rect::new(-1.0, top, w + 2.0, PANEL + below + 40.0);
+        let area = Rect::new(-1.0, top, w + 2.0, panel_h + below + 40.0);
         self.draw_raised(area, 20.0);
         self.zone(area, Action::Nothing);
         let handle: Ink = palette.quiet.faded(0.4);
@@ -482,8 +506,14 @@ impl App {
     fn draw_phone_contents(&mut self, pages: Option<&[u32]>) {
         let palette = self.palette();
         let (w, h, insets) = (self.cv.width, self.cv.height, self.phone.insets);
+        let at_place = self.active_toc_place();
+        let entry_pages = self.toc_entry_pages(pages);
+        let book_title = self
+            .current_index()
+            .map(|i| self.lib.books[i].title.clone())
+            .unwrap_or_default();
         let Some(reader) = &self.reader else { return };
-        let (contents, here) = (reader.contents.clone(), reader.place.chapter);
+        let (contents, toc_places) = (reader.contents.clone(), reader.toc_places.clone());
         self.zone(self.cv.clip(), Action::Nothing);
         let list = Rect::new(0.0, insets.top + 60.0, w, h - insets.top - 60.0);
         let (t, small) = (Type::size(16.0), SMALL);
@@ -491,7 +521,7 @@ impl App {
         let total: f32 =
             contents.iter().map(|(_, e)| height(&e.title)).sum::<f32>() + insets.bottom + 24.0 + self.bookmarks_height(46.0);
         let at = self.scrolled(ScrollId::Contents, list, false, total - list.h);
-        let current = entry_at(&contents, here);
+        let current = entry_at(&contents, &toc_places, at_place);
         self.cv.push_clip(list);
         let mut y = self.draw_bookmarks(SIDE, w - SIDE, list.y - at, 46.0, SMALL);
         for (i, (depth, entry)) in contents.iter().enumerate() {
@@ -501,12 +531,8 @@ impl App {
                 continue;
             }
             let ink = if Some(i) == current { palette.ink } else { palette.quiet };
-            // The start of a file is known. A place inside one is found when it is chosen.
-            let page = pages
-                .zip(entry.spine_index)
-                .filter(|_| entry.fragment.is_none())
-                .map(|(pages, c)| pages.iter().take(c as usize).sum::<u32>() + 1);
-            let number = page.map(|p| p.to_string()).unwrap_or_default();
+            let page = entry_pages.get(i).copied().flatten();
+            let number = page.map(|p| numerals(p, &book_title)).unwrap_or_default();
             let right = w - SIDE - self.text_width(&number, small);
             let left = SIDE + (*depth).min(4) as f32 * 18.0;
             let title = self.cv.setter.shorten(&entry.title, t, right - left - 16.0);

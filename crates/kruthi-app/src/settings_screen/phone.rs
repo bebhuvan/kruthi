@@ -55,6 +55,7 @@ impl App {
         let words = if has_book { "Back to the book" } else { "Shelves" };
         self.button((SIDE, row, 44.0), words, BODY, palette.ink, Action::LeaveSettings);
 
+        let said = self.cv.said.take();
         let (points, leading) = self.settings.measures(true);
         let t = self.sample_type(points);
         let space = self.text_width("a b", t) - self.text_width("ab", t);
@@ -88,6 +89,7 @@ impl App {
         y += leading + 8.0;
         self.cv.text_in(SIDE, y, points * 1.9, line, kannada, palette.ink);
         y += points * 1.9 + 16.0;
+        self.cv.said = said;
         // The page below is always white.
         self.cv.rule(0.0, bottom - 1.0, w, Paper::White.palette().line);
         y
@@ -107,8 +109,8 @@ impl App {
         });
         y = self.phone_offer("Type", &faces, y, 15.0);
         let kannada = Kannada::ALL
-            .map(|k| ("ಕನ್ನಡ", Type::size(19.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
-        y = self.phone_offer("Kannada", &kannada, y, 34.0);
+            .map(|k| (k.label(), Type::size(16.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
+        y = self.phone_offer("Kannada", &kannada, y, 20.0);
         let (quiet, right) = (palette.quiet, self.cv.width - SIDE);
         self.cv.text_in(SIDE, y + 12.0, 22.0, "Size", SMALL, quiet);
         self.draw_sizes(SIDE, right, y + 34.0);

@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use crate::app::{Action, App, ScrollId};
-use crate::canvas::{Face, Rect, Type};
+use crate::canvas::{Face, Kannada, Rect, Type};
 use crate::settings::{Align, Apart, Choice, Lines, Margins, Paper, Size, Weight};
 
 const SMALL: Type = Type::size(12.0);
@@ -27,30 +27,45 @@ pub(crate) enum Track {
 }
 
 impl App {
+    pub(crate) fn open_book_is_kannada(&self) -> bool {
+        self.current_index().is_some_and(|i| self.lib.books[i].is_kannada)
+    }
+
     /// A card for each typeface, with letters set in it. On a phone they are in one row that
     /// moves, and elsewhere in rows of three. Returns where they end.
     fn draw_faces(&mut self, left: f32, right: f32, top: f32) -> f32 {
-        if !self.is_phone() {
+        let mut end = if !self.is_phone() {
             let width = (right - left - 2.0 * GAP) / 3.0;
             for (i, face) in Face::ALL.into_iter().enumerate() {
                 let (row, column) = ((i / 3) as f32, (i % 3) as f32);
                 let (x, y) = (left + column * (width + GAP), top + row * (CARDS + GAP));
                 self.draw_face(face, Rect::new(x, y, width, CARDS));
             }
-            return top + 2.0 * CARDS + GAP;
+            top + 2.0 * CARDS + GAP
+        } else {
+            let whole = self.cv.width;
+            let area = Rect::new(0.0, top - 1.0, whole, CARDS + 2.0);
+            let count = Face::ALL.len() as f32;
+            let limit = left + count * (CARD + GAP) - GAP + left - whole;
+            let at = self.scrolled(ScrollId::Faces, area, true, limit);
+            self.cv.push_clip(area);
+            for (i, face) in Face::ALL.into_iter().enumerate() {
+                let x = left + i as f32 * (CARD + GAP) - at;
+                self.draw_face(face, Rect::new(x, top, CARD, CARDS));
+            }
+            self.cv.pop_clip();
+            top + CARDS
+        };
+        if self.open_book_is_kannada() {
+            let y = end + GAP;
+            let width = (right - left - 2.0 * GAP) / 3.0;
+            for (i, kannada) in Kannada::ALL.into_iter().enumerate() {
+                let x = left + i as f32 * (width + GAP);
+                self.draw_kannada_face(kannada, Rect::new(x, y, width, 50.0));
+            }
+            end = y + 50.0;
         }
-        let whole = self.cv.width;
-        let area = Rect::new(0.0, top - 1.0, whole, CARDS + 2.0);
-        let count = Face::ALL.len() as f32;
-        let limit = left + count * (CARD + GAP) - GAP + left - whole;
-        let at = self.scrolled(ScrollId::Faces, area, true, limit);
-        self.cv.push_clip(area);
-        for (i, face) in Face::ALL.into_iter().enumerate() {
-            let x = left + i as f32 * (CARD + GAP) - at;
-            self.draw_face(face, Rect::new(x, top, CARD, CARDS));
-        }
-        self.cv.pop_clip();
-        top + CARDS
+        end
     }
 
     /// Begin the row of typefaces where the chosen one can be seen.
@@ -73,6 +88,21 @@ impl App {
         let x = card.x + (card.w - self.text_width(&name, SMALL)) * 0.5;
         self.cv.text(x, card.y + 61.0, &name, SMALL, ink);
         self.zone(card, Action::Choose(Choice::Face(face)));
+    }
+
+    fn draw_kannada_face(&mut self, kannada: Kannada, card: Rect) {
+        let palette = self.palette();
+        let is_on = kannada == self.settings.kannada;
+        let ink = if is_on { palette.ink } else { palette.quiet };
+        let edge = if is_on { palette.ink } else { palette.line };
+        self.cv.round_outline(card, 10.0, if is_on { 1.5 } else { 1.0 }, edge);
+        let t = Type::size(16.0).kannada(kannada);
+        let x = card.x + (card.w - self.text_width("ಕನ್ನಡ", t)) * 0.5;
+        self.cv.text(x, card.y + 23.0, "ಕನ್ನಡ", t, palette.ink);
+        let name = self.cv.setter.shorten(kannada.short_name(), SMALL, card.w - 8.0);
+        let x = card.x + (card.w - self.text_width(&name, SMALL)) * 0.5;
+        self.cv.text(x, card.y + 41.0, &name, SMALL, ink);
+        self.zone(card, Action::Choose(Choice::Kannada(kannada)));
     }
 
     /// The sizes of type along a line, between a small letter and a large one.

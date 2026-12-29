@@ -39,6 +39,9 @@ final class Native {
     /** Add books, with one path on each line. */
     static native void add(long app, String files);
 
+    /** Add a dictionary file that was chosen for looking up words. */
+    static native void dictionary(long app, String file);
+
     static native void cover(long app, String book, String file);
 
     /** Open the book that was read last. Only the first call since the app was opened does. */

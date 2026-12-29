@@ -71,14 +71,18 @@ impl App {
         let has_banner = self.removed_shelf.is_some() || (!is_naming && self.notice.is_some());
         let start = self.down(if has_banner { 150.0 } else { 110.0 });
         let rows_h: f32 = rows.iter().enumerate().map(|(i, row)| height(self, i, row)).sum();
-        let foot = if is_naming { 124.0 } else { 58.0 };
+        let foot = if is_naming { 132.0 } else { 58.0 };
         let insets = self.phone.insets;
         let total = start + rows_h + foot + insets.bottom.max(insets.keyboard) + 12.0;
         let whole = self.cv.clip();
         let mut at = self.scrolled(ScrollId::Shelves, whole, false, total - whole.h);
         if is_naming && insets.keyboard > 0.0 {
-            let field_bottom = start + rows_h + 104.0;
-            at = at.max(field_bottom - (whole.h - insets.keyboard));
+            let field_bottom = start + rows_h + foot;
+            let needed = (field_bottom - (whole.h - insets.keyboard)).max(0.0);
+            if at < needed {
+                at = needed;
+                self.scroll_from(ScrollId::Shelves, at);
+            }
         }
         let mut y = start - at;
         for (i, row) in rows.iter().enumerate() {
@@ -123,11 +127,17 @@ impl App {
             ("Notes", Action::Go(Screen::Notes)),
             ("Settings", Action::OpenSettings),
         ];
-        let gap = if self.cv.width < 360.0 { 14.0 } else { 20.0 };
+        let (t, gap) = if self.cv.width < 345.0 {
+            (TINY, 10.0)
+        } else if self.cv.width < 375.0 {
+            (SMALL, 13.0)
+        } else {
+            (BODY, 20.0)
+        };
         let mut x = SIDE;
         for (i, (words, action)) in places.into_iter().enumerate() {
             let ink = if i == 0 { palette.ink } else { palette.quiet };
-            x += self.button((x, top, 44.0), words, BODY, ink, action) + gap;
+            x += self.button((x, top, 44.0), words, t, ink, action) + gap;
         }
         self.nav_signs(self.cv.width - SIDE, top + 22.0);
     }
@@ -367,6 +377,7 @@ impl App {
         self.draw_cover(index, book.cover, r, settled);
         if self.growth.is_none() {
             self.draw_part_read(index, settled);
+            self.zone(settled, Action::Read { book_id: id.to_string(), from_start: !book.is_being_read() });
         }
 
         let read = |from_start| Action::Read { book_id: id.to_string(), from_start };
@@ -397,8 +408,14 @@ impl App {
             size *= 0.93;
         };
         let mut y = line + 16.0;
-        for text in title.iter().take(4) {
-            self.cv.text_in(SIDE - 1.0, y, size * leading, text, t, ink);
+        for (i, text) in title.iter().take(4).enumerate() {
+            let is_cut = i == 3 && title.len() > 4;
+            let shown = if is_cut {
+                self.cv.setter.shorten(&format!("{text}…"), t, room)
+            } else {
+                text.clone()
+            };
+            self.cv.text_in(SIDE - 1.0, y, size * leading, &shown, t, ink);
             y += size * leading;
         }
         y += 6.0;
@@ -418,7 +435,19 @@ impl App {
                 y += height;
             }
         }
-        let home = Some(("Shelves", palette.ink, Action::Go(Screen::Shelves)));
+        let back_name = match &self.before_book {
+            Some(Screen::All) => "All books".to_string(),
+            Some(Screen::Notes) => "Notes".to_string(),
+            Some(Screen::Shelf(kind)) => self
+                .lib
+                .rows()
+                .into_iter()
+                .find(|r| r.kind == *kind)
+                .map(|r| self.cv.setter.shorten(&r.name, BODY, (w * 0.45).max(80.0)))
+                .unwrap_or_else(|| "Shelves".into()),
+            _ => "Shelves".to_string(),
+        };
+        let home = Some((back_name.as_str(), palette.ink, Action::LeaveBook));
         self.top_row(home, &[("Next", Action::Step(1))], self.down(50.0));
     }
 
@@ -540,17 +569,37 @@ impl App {
         let natural = self.text_width(shown, Type::size(32.0)).max(1.0);
         let t = Type::size((32.0 * (room - 6.0) / natural).clamp(18.0, 32.0));
         let top = self.down(112.0);
+        if books.is_empty() {
+            self.cv.text_in(SIDE, top, 48.0, &name, t, palette.ink);
+            let mut y = top + 64.0;
+            for sentence in &report {
+                for text in self.cv.setter.wrap(sentence, BODY, room) {
+                    self.cv.text_in(SIDE, y, 25.0, &text, BODY, palette.quiet);
+                    y += 25.0;
+                }
+                y += 10.0;
+            }
+            let pick = Action::Request(Request::PickFiles);
+            self.link((SIDE, y + 12.0, 44.0), "Choose files", LARGE, palette.ink, pick);
+            let home = Some(("Shelves", palette.ink, Action::Go(Screen::Shelves)));
+            self.top_row(home, &[("Add", Action::Request(Request::PickFiles))], self.down(50.0));
+            return;
+        }
 
-        let line = self.down(440.0);
+        let line = self
+            .down(440.0)
+            .min(h - self.phone.insets.bottom - 240.0)
+            .max(top + 172.0);
+        let max_tall = (line - top - 56.0).clamp(110.0, 225.0);
         self.cv.rule(0.0, line, w, palette.line);
-        let strip = Rect::new(0.0, line - 226.0, w, 350.0);
+        let strip = Rect::new(0.0, line - max_tall - 4.0, w, max_tall + 128.0);
         let total = 2.0 * SIDE - 20.0 + books.len() as f32 * 170.0;
         let at = self.scrolled(ScrollId::Arrivals, strip, true, total - w);
         let mut x = SIDE - at;
         for &index in &books {
             // All of one width here, so tall ones reach higher and wide ones less high.
             let ratio = self.lib.books[index].cover_ratio();
-            let tall = (150.0 / ratio).min(225.0);
+            let tall = (150.0 / ratio).min(max_tall);
             let r = Rect::new(x, line - tall, tall * ratio, tall);
             if self.cv.shows(&Rect::new(x, strip.y, 150.0, strip.h)) {
                 let id = self.lib.books[index].id.clone();
@@ -574,7 +623,8 @@ impl App {
         }
 
         // Below the books: where they can go, though they can be read without, and what was left out.
-        let area = Rect::new(0.0, line + 136.0, w, (h - line - 136.0).max(0.0));
+        let choices_y = (line + 128.0).min(h - self.phone.insets.bottom - 88.0);
+        let area = Rect::new(0.0, choices_y, w, (h - choices_y).max(0.0));
         let limit = self.phone.below - area.h;
         let at = self.scrolled(ScrollId::Choices, area, false, limit);
         self.cv.push_clip(area);
@@ -624,7 +674,9 @@ impl App {
                 self.cv.text_in(SIDE, y, 32.0, &text, t, palette.ink);
                 y += 32.0;
             }
-            self.link((SIDE, y, 46.0), "Undo", t, palette.ink, Action::UndoPut);
+            let undo = self.link((SIDE, y, 46.0), "Undo", t, palette.ink, Action::UndoPut);
+            let done = Action::Go(Screen::Shelves);
+            self.button((SIDE + undo + 28.0, y, 46.0), "Done", t, palette.quiet, done);
             return y + 46.0 - top;
         }
         let ask = match count {
@@ -647,9 +699,20 @@ impl App {
         let Some(index) = self.lib.index(id) else { return self.leave_for(Screen::Shelves) };
         let book = self.lib.books[index].clone();
         let insets = self.phone.insets;
-        let whole = self.cv.clip();
+        let room = w - 2.0 * SIDE;
+        let notice_lines = self
+            .notice
+            .as_ref()
+            .map(|n| self.cv.setter.wrap(n, TINY, room))
+            .unwrap_or_default();
+        let top_bar = self.down(98.0) + if notice_lines.is_empty() {
+            0.0
+        } else {
+            notice_lines.len().min(2) as f32 * 18.0 + 8.0
+        };
+        let body = Rect::new(0.0, top_bar, w, (h - top_bar).max(0.0));
         let limit = self.phone.below + insets.bottom.max(insets.keyboard) + 16.0 - h;
-        let mut at = self.scrolled(ScrollId::Edit, whole, false, limit);
+        let mut at = self.scrolled(ScrollId::Edit, body, false, limit);
         // The keyboard must not cover what is being typed.
         let field = match self.field {
             Some(FieldId::Title | FieldId::Author) => Some(self.down(466.0)),
@@ -657,11 +720,15 @@ impl App {
             _ => None,
         };
         if let Some(bottom) = field.filter(|_| insets.keyboard > 0.0) {
-            at = at.max(bottom + 14.0 - (h - insets.keyboard));
+            let needed = (bottom + 14.0 - (h - insets.keyboard)).max(0.0);
+            if at < needed {
+                at = needed;
+                self.scroll_from(ScrollId::Edit, at);
+            }
         }
         let y = |app: &App, design: f32| app.down(design) - at;
-        let room = w - 2.0 * SIDE;
 
+        self.cv.push_clip(body);
         let line = y(self, 350.0);
         self.cv.rule(0.0, line, w, palette.line);
         let tall = (160.0 / book.cover_ratio()).min(240.0);
@@ -720,15 +787,16 @@ impl App {
             self.flow(top, t, 24.0, 48.0, &words)
         };
         self.phone.below = top + at + height;
+        self.cv.pop_clip();
 
-        let bar = Rect::new(0.0, 0.0, w, self.down(98.0));
+        let bar = Rect::new(0.0, 0.0, w, top_bar);
         self.cv.fill(bar, palette.page);
         self.zone(bar, Action::Nothing);
         let remove = Some(("Remove", RED, Action::Remove(id.to_string())));
         let done = Action::Go(self.before_edit(id));
         self.top_row(remove, &[("Done", done)], self.down(50.0));
-        if let Some(notice) = self.notice.clone() {
-            self.cv.text_in(SIDE, self.down(92.0), 20.0, &notice, TINY, RED);
+        for (i, line) in notice_lines.into_iter().take(2).enumerate() {
+            self.cv.text_in(SIDE, self.down(92.0) + i as f32 * 18.0, 18.0, &line, TINY, RED);
         }
     }
 

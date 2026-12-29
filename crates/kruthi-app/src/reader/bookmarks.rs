@@ -156,11 +156,11 @@ impl App {
         let palette = self.palette();
         let is_on = !self.bookmarks_here(sheet).is_empty();
         let x = sheet.x[usize::from(sheet.is_double)] + sheet.width - RIBBON.0 * 0.5;
-        let area = Rect::new(x - 20.0, 56.0, 40.0, 34.0);
+        let area = Rect::new(x - 20.0, 58.0, 40.0, 32.0);
         let ink = match (is_on, self.is_under_mouse(&area)) {
             (true, _) => palette.red,
-            (_, true) => palette.quiet,
-            _ => palette.line,
+            (_, true) => palette.ink,
+            _ => palette.quiet.faded(0.42),
         };
         self.draw_ribbon((x, 60.0), ink, is_on);
         self.zone(area, Action::ToggleBookmark);

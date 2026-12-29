@@ -558,3 +558,116 @@ fn the_first_page_after_a_cover_is_remembered_on_a_phone() {
     assert!(reopened.is_book_open());
     assert_eq!(reopened.reading_at(), Some((0, 0)));
 }
+
+#[test]
+fn an_android_tablet_turns_pages_holds_words_and_hides_folder_buttons() {
+    use crate::app::Action;
+    let home = Home::new("android-tablet");
+    let mut app = home.open();
+    app.can_drop = false;
+    app.has_folders = false;
+    app.set_insets(Insets { top: 36.0, bottom: 24.0, keyboard: 0.0 });
+    draw_at(&mut app, 768, 1024);
+    assert!(!app.is_phone());
+    assert!(app.zones.iter().any(|z| z.action == Action::Request(crate::app::Request::PickFiles)));
+    assert!(!app.zones.iter().any(|z| z.action == Action::Request(crate::app::Request::PickFolder)));
+
+    app.do_action(Action::OpenSettings, None);
+    draw_at(&mut app, 768, 1024);
+    assert!(!app.zones.iter().any(|z| matches!(z.action, Action::Request(crate::app::Request::OpenFolder(_)))));
+
+    receive(&mut app, vec![home.long_book()]);
+    draw_at(&mut app, 768, 1024);
+    assert_eq!(app.screen(), &Screen::Reading);
+    let before = app.reading_at();
+    app.touch(Touch::Down, 680.0, 500.0, 0.0);
+    for i in 1..=10 {
+        let part = i as f32 / 10.0;
+        app.touch(Touch::Move, 680.0 - 540.0 * part, 500.0, part * 0.2);
+    }
+    app.touch(Touch::Up, 140.0, 500.0, 0.2);
+    draw_at(&mut app, 768, 1024);
+    assert!(app.reading_at() > before, "tablet swipe turns the page");
+
+    // Holding a word on an Android tablet selects it and opens tools.
+    app.touch(Touch::Down, 220.0, 320.0, 0.0);
+    let start = std::time::Instant::now();
+    while !app.take_caught_word() {
+        assert!(start.elapsed().as_secs() < 5, "tablet word hold timed out");
+        let due = app.wake_at().expect("tablet waits for word hold");
+        std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+        app.tick();
+    }
+    app.touch(Touch::Up, 220.0, 320.0, 0.5);
+    draw_at(&mut app, 768, 1024);
+    assert!(app.zones.iter().any(|z| z.action == Action::CopyPassage));
+}
+
+#[test]
+fn going_back_remembers_where_a_book_came_from_and_wrong_dictionary_keeps_book_open() {
+    use crate::app::Action;
+    let home = Home::new("phone-origins");
+    let mut app = open(&home);
+    receive(&mut app, vec![home.book(), home.long_book()]);
+    let unread_id = app.lib.books[0].id.clone();
+    let read_id = app.lib.books[1].id.clone();
+    app.open_reader(&read_id, false);
+    draw(&mut app);
+
+    // Choosing a non-dictionary file for Meaning keeps the open book open with a friendly notice.
+    let not_dict = home.write("wrong.txt", b"not a dictionary");
+    app.add_dictionary(not_dict);
+    assert_eq!(app.screen(), &Screen::Reading);
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("not a dictionary")));
+
+    app.go(Screen::Shelves);
+    draw(&mut app);
+    assert_eq!(app.screen(), &Screen::Shelves);
+
+    // Pressing New shelf on Shelves allows Android Back to cancel naming instead of exiting.
+    let (x, y) = place_of(&app, |a| *a == Action::NameShelf);
+    tap(&mut app, x, y);
+    assert!(app.can_go_back());
+    assert!(app.back());
+    assert_eq!(app.screen(), &Screen::Shelves);
+    assert_eq!(app.typing(), None);
+
+    // Opening a book from a shelf page returns to that shelf page on Back.
+    let shelf = app.engine.create_shelf("Classics").unwrap();
+    app.do_action(Action::MoveTo { book_id: unread_id.clone(), shelf_id: Some(shelf.id.clone()) }, None);
+    app.go(Screen::Shelf(ShelfKind::Named(shelf.id.clone())));
+    draw(&mut app);
+    let (x, y) = place_of(&app, |a| *a == Action::OpenBook(unread_id.clone()));
+    tap(&mut app, x, y);
+    assert_eq!(app.screen(), &Screen::Book(unread_id));
+    assert!(app.back());
+    assert_eq!(app.screen(), &Screen::Shelf(ShelfKind::Named(shelf.id)));
+}
+
+#[test]
+fn compact_phones_fit_mark_tools_and_arrivals_choices() {
+    use crate::app::Action;
+    let home = Home::new("compact-phones");
+    let mut app = open(&home);
+    receive(&mut app, vec![home.book(), home.long_book()]);
+    assert_eq!(app.screen(), &Screen::Arrivals);
+    for (w, h) in [(320, 568), (360, 640)] {
+        draw_at(&mut app, w, h);
+        let new_shelf = app.zones.iter().find(|z| z.action == Action::NameShelf).unwrap().area;
+        assert!(new_shelf.h >= 24.0 && new_shelf.y < f32::from(h), "{w}x{h}: {new_shelf:?}");
+    }
+
+    let id = app.lib.books[0].id.clone();
+    app.open_reader(&id, true);
+    let mark = app.engine.create_highlight_from_range(&id, 0, 0, 10, "yellow").unwrap();
+    app.engine.update_highlight_note(&mark.id, "Short note").unwrap();
+    app.close_reader();
+    app.open_reader(&id, true);
+    for (w, h) in [(320, 568), (360, 640)] {
+        draw_at(&mut app, w, h);
+        app.open_mark(&mark.id);
+        draw_at(&mut app, w, h);
+        let remove = app.zones.iter().find(|z| z.action == Action::RemoveMark).unwrap().area;
+        assert!(remove.x + remove.w <= f32::from(w) + 2.0, "{w}x{h}: {remove:?}");
+    }
+}

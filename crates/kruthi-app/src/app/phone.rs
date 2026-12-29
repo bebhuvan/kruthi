@@ -89,8 +89,6 @@ pub(crate) struct Phone {
     pub lowered: f32,
     /// The buttons above the page are shown.
     pub has_buttons: bool,
-    /// The book was found in the list of all books.
-    from_all: bool,
     /// Height of what scrolls, as it was last drawn.
     pub below: f32,
     /// How far the page has moved up, to keep a marked passage in sight above what covers it.
@@ -235,6 +233,9 @@ impl App {
     // ── Going back ───────────────────────────────────────────────────────────
 
     pub fn can_go_back(&self) -> bool {
+        if self.field == Some(FieldId::ShelfName) {
+            return true;
+        }
         match self.screen {
             Screen::Shelves => false,
             Screen::Add => !self.lib.books.is_empty(),
@@ -260,13 +261,7 @@ impl App {
                     self.field = None;
                 }
             }
-            Screen::Book(_) if self.phone.from_all => {
-                // With what was being looked for.
-                let sought = self.fields.get(&FieldId::Find).cloned().unwrap_or_default();
-                self.go(Screen::All);
-                self.fields.insert(FieldId::Find, sought);
-                self.field = None;
-            }
+            Screen::Book(_) => self.leave_book(),
             Screen::Settings => self.leave_settings(),
             Screen::Edit(id) => {
                 let back = self.before_edit(&id);
@@ -279,8 +274,7 @@ impl App {
 
     /// Where the page for putting a book right was opened from.
     pub(crate) fn before_edit(&self, id: &str) -> Screen {
-        let is_new = self.import.new.len() > 1 && self.import.new.iter().any(|n| n == id);
-        if is_new { Screen::Arrivals } else { Screen::Book(id.to_string()) }
+        if self.edit_from_arrivals { Screen::Arrivals } else { Screen::Book(id.to_string()) }
     }
 
     // ── Touch ────────────────────────────────────────────────────────────────
@@ -295,8 +289,7 @@ impl App {
                 let gesture = if was_moving { Gesture::Caught } else { Gesture::Open };
                 let start = (x, y);
                 let speed = (0.0, 0.0);
-                let is_on_page = self.is_phone()
-                    && self.screen == Screen::Reading
+                let is_on_page = self.screen == Screen::Reading
                     && !self.has_panel()
                     && !self.is_writing()
                     && self.zone_at(x, y).is_none()
@@ -474,7 +467,6 @@ impl App {
         }
         if self.screen != before {
             match self.screen {
-                Screen::Book(_) => self.phone.from_all = before == Screen::All,
                 // The list comes first, and the keyboard when it is asked for.
                 Screen::All | Screen::Notes => self.field = None,
                 Screen::Reading => self.phone.has_buttons = false,

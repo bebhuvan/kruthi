@@ -1622,12 +1622,14 @@ impl<'a> CascadeIndex<'a> {
                 // What the book sets apart, such as a dedication, keeps its place.
                 let is_text = matches!(block.text_align, TextAlign::Left | TextAlign::Justify);
                 if is_text {
-                    // The few words of a heading are never spread out.
-                    block.text_align = if is_heading_or_figure && align == TextAlign::Justify {
-                        TextAlign::Left
-                    } else {
-                        align
-                    };
+                    // Headings, figures and hanging-indented verse lines are never spread out.
+                    let is_hanging = block.text_indent_em < -0.05;
+                    block.text_align =
+                        if (is_heading_or_figure || is_hanging) && align == TextAlign::Justify {
+                            TextAlign::Left
+                        } else {
+                            align
+                        };
                 }
             }
             if let Some(c) = reader_style.text_color {

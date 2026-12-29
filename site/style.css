@@ -145,7 +145,7 @@ article p{text-align:justify}article p+p{text-indent:1.5em}
 article .verse{text-align:left;line-height:39.5px}
 .close,.turn button{position:absolute;font-size:20px;line-height:44px}
 .close{right:var(--edge);top:14px}
-.turn button{right:var(--edge);bottom:16px;background:var(--page)}.turn button:first-child{right:calc(var(--edge) + 80px)}
+.turn button{right:var(--edge);bottom:16px;background:var(--page)}.turn button:first-child{right:calc(var(--edge) + 108px)}
 .close:hover,.turn button:hover{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.28em}
 ::view-transition-group(cover){animation-duration:.42s;animation-timing-function:cubic-bezier(.2,.7,.1,1)}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.25s}
@@ -155,7 +155,7 @@ article .verse{text-align:left;line-height:39.5px}
   #download{display:flex;flex-direction:column;background:#303075}
   .get{position:static;order:-1;width:auto;padding:clamp(44px,8vw,80px) var(--edge) 0;z-index:1}.get p{max-width:26em}
   #download picture img{height:118vw;object-position:50% 100%;-webkit-mask:linear-gradient(#0000,#000 7%);mask:linear-gradient(#0000,#000 7%)}
-  footer{width:auto;right:var(--edge);bottom:22px;font-size:15px;line-height:20px}
+  footer{position:static;width:auto;padding:18px var(--edge) 28px;background:#26245e;font-size:15px;line-height:20px}
 }
 @media(max-width:860px){
   header{height:72px;font-size:18px}nav{gap:clamp(13px,4.6vw,18px)}

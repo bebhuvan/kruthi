@@ -2,10 +2,12 @@
 
 mod phone;
 
-use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, EDGE, NAV};
+use std::collections::VecDeque;
+
+use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, EDGE};
 use crate::canvas::{is_kannada, Face, Ink, Kannada, Rect, Type};
 use crate::settings::{clock, Align, Choice, Colour, Covers, Finished, Night, Pages, Palette, Paper, Settings, Start};
-use crate::reader::{CONTROL_ROW, PICTURE};
+use crate::reader::{Leaf, Place, CONTROL_ROW, PICTURE};
 
 const SMALL: Type = Type::size(14.0);
 const BODY: Type = Type::size(15.0);
@@ -38,11 +40,23 @@ const CREDITS: [&str; 2] = [
     "Books without a cover get a plain one, drawn by Kruthi.",
 ];
 
+/// Where to return in a book that was left for [`Screen::Settings`].
+#[derive(Debug, Clone)]
+pub(crate) struct ReaderReturn {
+    pub book_id: String,
+    pub place: Place,
+    pub at_cover: bool,
+    pub back_to: Option<Screen>,
+    pub history: VecDeque<Place>,
+    pub keep_unsaved: bool,
+}
+
 /// What the page of settings shows besides the settings.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SettingsPage {
     /// The book that was left to come here.
     pub book: Option<String>,
+    pub reader_return: Option<ReaderReturn>,
     pub shows_credits: bool,
     /// The hour being chosen: when the night begins, or when it ends.
     pub hour: Option<NightEnd>,
@@ -70,24 +84,55 @@ type Offer = (&'static str, Type, bool, Choice);
 impl App {
     /// Leave the open book for the settings, which lead back to it.
     pub(crate) fn open_settings(&mut self) {
-        let book = self.reader.as_ref().map(|r| r.book_id.clone());
+        let reader_return = self.reader.as_ref().map(|r| ReaderReturn {
+            book_id: r.book_id.clone(),
+            place: r.place,
+            at_cover: r.at == Leaf::Cover,
+            back_to: r.back_to.clone(),
+            history: r.history.clone(),
+            keep_unsaved: r.moved_at.is_none(),
+        });
+        let book = reader_return.as_ref().map(|r| r.book_id.clone());
         if book.is_some() {
             self.close_reader();
         }
         self.load_notebook();
         self.notebook.show_all();
         self.fields.remove(&FieldId::FindNotes);
-        self.settings_page = SettingsPage { book, ..SettingsPage::default() };
+        self.settings_page = SettingsPage { book, reader_return, ..SettingsPage::default() };
         self.scroll_from(ScrollId::Settings, 0.0);
         self.go(Screen::Settings);
     }
 
     /// Back to the book, or to the shelves.
     pub(crate) fn leave_settings(&mut self) {
+        let ret = self.settings_page.reader_return.take();
         match self.settings_page.book.take() {
             Some(id) => {
                 self.go(Screen::Book(id.clone()));
                 self.open_reader(&id, false);
+                if let Some(ret) = ret.filter(|_| self.screen == Screen::Reading) {
+                    if ret.at_cover {
+                        let has_cover = self.reader.as_ref().is_some_and(|r| r.starts_with_cover)
+                            || self.current_index().is_some_and(|i| self.lib.books[i].cover_is_picture());
+                        if has_cover {
+                            if let Some(r) = &mut self.reader {
+                                r.at = Leaf::Cover;
+                                r.place = Place::default();
+                            }
+                        }
+                    } else {
+                        let sheet = self.sheet();
+                        self.show_place(ret.place, &sheet);
+                    }
+                    if let Some(r) = &mut self.reader {
+                        r.back_to = ret.back_to;
+                        r.history = ret.history;
+                        if ret.keep_unsaved {
+                            r.moved_at = None;
+                        }
+                    }
+                }
             }
             None => self.go(Screen::Shelves),
         }
@@ -142,12 +187,13 @@ impl App {
             self.draw_sample(Rect::new(column, 0.0, w - column, h));
         }
         // Wherever the mouse is, there is nothing else that its wheel could move.
-        let around = Rect::new(0.0, NAV, w, h - NAV);
-        let area = Rect::new(0.0, NAV, column, h - NAV);
+        let nav_top = self.nav_top();
+        let around = Rect::new(0.0, nav_top, w, h - nav_top);
+        let area = Rect::new(0.0, nav_top, column, h - nav_top);
         let limit = (self.settings_page.length + 48.0 - h).max(0.0);
         let at = self.scrolled(ScrollId::Settings, around, false, limit);
         self.cv.push_clip(area);
-        let end = self.draw_choices_of(116.0 - at, column, &palette) + at;
+        let end = self.draw_choices_of(nav_top + 32.0 - at, column, &palette) + at;
         self.cv.pop_clip();
         // How long the page is depends on what is open in it, so it is known afterwards.
         let is_settled = (self.settings_page.length - end).abs() <= 0.5;
@@ -179,7 +225,7 @@ impl App {
         });
         y = self.offer("Type", &faces, y, room);
         let kannada = Kannada::ALL
-            .map(|k| ("ಕನ್ನಡ", Type::size(19.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
+            .map(|k| (k.label(), Type::size(17.0).kannada(k), k == settings.kannada, Choice::Kannada(k)));
         y = self.offer("Kannada", &kannada, y, room);
         y = self.draw_page_settings(y, left);
         y = self.draw_papers(y + 12.0, room, palette) + 12.0;
@@ -201,16 +247,18 @@ impl App {
         y = self.offer("Finished books", &finished, y, room);
 
         y = self.divide(y, column, palette);
-        self.name_setting("Your books", y + 8.0);
-        let open = "Open the folder";
-        let folder = self.folders.books();
-        let most = room - self.text_width(open, BODY) - 30.0;
-        let place = self.cv.setter.shorten(&from_home(&folder), BODY, most);
-        let x = left + self.cv.text_in(left, y + 8.0, ROW, &place, BODY, palette.ink) + 30.0;
-        let action = Action::Request(Request::OpenFolder(folder));
-        self.hover_button((x, y + 8.0, ROW), open, BODY, palette.ink, action);
-        let words = "Kruthi keeps its own copy of every book you add.";
-        y = self.paragraph(words, left, y + 8.0 + ROW, room, palette.quiet) + 8.0;
+        if self.has_folders {
+            self.name_setting("Your books", y + 8.0);
+            let open = "Open the folder";
+            let folder = self.folders.books();
+            let most = room - self.text_width(open, BODY) - 30.0;
+            let place = self.cv.setter.shorten(&from_home(&folder), BODY, most);
+            let x = left + self.cv.text_in(left, y + 8.0, ROW, &place, BODY, palette.ink) + 30.0;
+            let action = Action::Request(Request::OpenFolder(folder));
+            self.hover_button((x, y + 8.0, ROW), open, BODY, palette.ink, action);
+            let words = "Kruthi keeps its own copy of every book you add.";
+            y = self.paragraph(words, left, y + 8.0 + ROW, room, palette.quiet) + 8.0;
+        }
         self.name_setting("Your notes", y + 8.0);
         if self.notebook.is_empty() {
             self.cv.text_in(left, y + 8.0, ROW, "None yet", BODY, palette.quiet);
@@ -219,6 +267,10 @@ impl App {
             self.hover_button((left, y + 8.0, ROW), words, BODY, palette.ink, Action::SaveNotes);
         }
         y += ROW + 16.0;
+        if !self.has_folders {
+            let words = "Kruthi keeps its own copy of every book you add.";
+            y = self.paragraph(words, left, y - 8.0, room, palette.quiet) + 8.0;
+        }
 
         y = self.divide(y, column, palette);
         self.name_setting("Kruthi", y + 8.0);
@@ -396,6 +448,7 @@ impl App {
 
     /// A page as it will look, with a marked passage and a note.
     fn draw_sample(&mut self, area: Rect) {
+        let said = self.cv.said.take();
         let paper = self.paper();
         let palette = paper.palette();
         self.cv.push_clip(area);
@@ -468,6 +521,7 @@ impl App {
             y += leading * 1.2;
         }
         self.cv.pop_clip();
+        self.cv.said = said;
     }
 }
 

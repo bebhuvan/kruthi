@@ -142,9 +142,11 @@ pub(crate) struct Reader {
     key: String,
     chapters: u32,
     /// The book's first page is a picture of its cover.
-    starts_with_cover: bool,
+    pub(crate) starts_with_cover: bool,
     /// Entries of the table of contents, with their depth.
     contents: Vec<(usize, TocEntryDto)>,
+    /// Where each entry of `contents` starts, including `#fragment` sections inside one file.
+    toc_places: Vec<Option<Place>>,
     pub panel: Option<Panel>,
     note: Option<MarginNote>,
     pub marks: Marks,
@@ -154,8 +156,8 @@ pub(crate) struct Reader {
     /// Words that were found and gone to, until the page is turned: chapter, start and end.
     pub hit: Option<(u32, u32, u32)>,
     /// Where closing the book leads, if not to its own screen.
-    back_to: Option<Screen>,
-    history: VecDeque<Place>,
+    pub(crate) back_to: Option<Screen>,
+    pub(crate) history: VecDeque<Place>,
     /// When the page was turned, if the place has not been saved since.
     pub moved_at: Option<Instant>,
     wheel: f32,
@@ -193,12 +195,23 @@ pub(crate) struct Sheet {
     key: String,
 }
 
-/// The entry of the contents that a file of the book belongs to: the last one that starts in it
-/// or before it. Where several start in the same file, the first of them names it.
-fn entry_at(contents: &[(usize, TocEntryDto)], chapter: u32) -> Option<usize> {
-    let starts = |(_, e): &(usize, TocEntryDto)| e.spine_index.filter(|&c| c <= chapter);
-    let last = contents.iter().filter_map(starts).max()?;
-    contents.iter().position(|entry| starts(entry) == Some(last))
+/// The entry of the contents that a place in the book belongs to: the last one that starts at
+/// or before `(chapter, offset)`. Where several start at the exact same place, the first names it.
+fn entry_at(
+    contents: &[(usize, TocEntryDto)],
+    places: &[Option<Place>],
+    at: (u32, u32),
+) -> Option<usize> {
+    let key = |i: usize| {
+        places
+            .get(i)
+            .and_then(|p| *p)
+            .map(|p| (p.chapter, p.offset))
+            .or_else(|| contents[i].1.spine_index.map(|c| (c, 0)))
+            .filter(|&k| k <= at)
+    };
+    let last = (0..contents.len()).filter_map(key).max()?;
+    (0..contents.len()).position(|i| key(i) == Some(last))
 }
 
 fn flatten(entries: Vec<TocEntryDto>, depth: usize, out: &mut Vec<(usize, TocEntryDto)>) {
@@ -232,9 +245,10 @@ impl App {
             (width, [(w - width) * 0.5; 2])
         };
         let (width, x) = (width.floor(), x.map(f32::round));
-        let top = TOP;
+        let top = TOP + self.phone.insets.top;
         let lines = ((h - top - 88.0) / leading).floor().max(4.0);
-        let size = size * self.settings.face.scale();
+        let scale = if self.open_book_is_kannada() { 1.0 } else { self.settings.face.scale() };
+        let size = size * scale;
         let viewport = Viewport {
             width,
             height: lines * leading + 0.5,
@@ -321,6 +335,22 @@ impl App {
         let place = progress.map(|p| Place::from(&p.locator));
         let mut contents = Vec::new();
         flatten(summary.toc, 0, &mut contents);
+        let peek_sheet = self.sheet();
+        let toc_places: Vec<Option<Place>> = contents
+            .iter()
+            .map(|(_, entry)| {
+                if entry.fragment.is_none() {
+                    entry.spine_index.map(|c| Place::from((c, 0)))
+                } else {
+                    self.engine
+                        .resolve_toc_entry(&id, entry, peek_sheet.viewport)
+                        .ok()
+                        .flatten()
+                        .map(|p| Place::from(&p))
+                        .or_else(|| entry.spine_index.map(|c| Place::from((c, 0))))
+                }
+            })
+            .collect();
         self.scroll_from(ScrollId::Contents, 0.0);
         self.fields.remove(&FieldId::FindInBook);
         self.reader = Some(Reader {
@@ -331,6 +361,7 @@ impl App {
             chapters: summary.chapter_count.max(1),
             starts_with_cover: false,
             contents,
+            toc_places,
             panel: None,
             note: None,
             marks: Marks::default(),
@@ -421,7 +452,7 @@ impl App {
         part.clamp(0.0, 0.99)
     }
 
-    fn current_index(&self) -> Option<usize> {
+    pub(crate) fn current_index(&self) -> Option<usize> {
         self.lib.index(&self.reader.as_ref()?.book_id)
     }
 
@@ -523,7 +554,7 @@ impl App {
     }
 
     /// Show the page that has a character, without moving the place that is remembered.
-    fn show_place(&mut self, place: Place, sheet: &Sheet) {
+    pub(crate) fn show_place(&mut self, place: Place, sheet: &Sheet) {
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
         let chapter = place.chapter.min(reader.chapters - 1);
@@ -700,8 +731,14 @@ impl App {
 
     /// The page under a point, and the character of the link there.
     fn link_at(&mut self, x: f32, y: f32) -> Option<(Leaf, u32)> {
-        let (leaf, hit) = self.hit(x, y)?;
-        hit.link_href.is_some().then_some((leaf, hit.char_offset))
+        for (dx, dy) in [(0.0, 0.0), (-4.0, 0.0), (4.0, 0.0), (0.0, -4.0), (0.0, 4.0)] {
+            if let Some((leaf, hit)) = self.hit(x + dx, y + dy) {
+                if hit.link_href.is_some() {
+                    return Some((leaf, hit.char_offset));
+                }
+            }
+        }
+        None
     }
 
     pub(crate) fn press_page(&mut self, x: f32, y: f32) {
@@ -840,7 +877,8 @@ impl App {
                     self.draw_contents(area, pages.as_deref());
                 }
                 let right = w - EDGE - self.text_width("Done", BODY);
-                self.button((right, 14.0, 44.0), "Done", BODY, palette.ink, Action::Panel(panel));
+                let top_y = 14.0 + self.phone.insets.top;
+                self.button((right, top_y, 44.0), "Done", BODY, palette.ink, Action::Panel(panel));
             }
             Some(Panel::Type) => {
                 self.draw_reading_buttons();
@@ -874,33 +912,34 @@ impl App {
         let Some(reader) = &self.reader else { return };
         let (can_go_back, is_open) = (!reader.history.is_empty(), reader.panel == Some(Panel::Type));
         let home = if reader.back_to == Some(Screen::Notes) { "All notes" } else { "Shelves" };
+        let top_y = 14.0 + self.phone.insets.top;
         let mut left = EDGE;
-        left += self.button((left, 14.0, 44.0), home, SMALL, palette.quiet, Action::Close) + 28.0;
+        left += self.button((left, top_y, 44.0), home, SMALL, palette.quiet, Action::Close) + 28.0;
         if can_go_back {
-            left += self.button((left, 14.0, 44.0), "Back", SMALL, palette.quiet, Action::GoBack) + 28.0;
+            left += self.button((left, top_y, 44.0), "Back", SMALL, palette.quiet, Action::GoBack) + 28.0;
         }
         let aa = Type::size(17.0);
         let mut right = w - EDGE - self.text_width("Aa", aa);
         let ink = if is_open { palette.ink } else { palette.quiet };
-        self.button((right, 14.0, 44.0), "Aa", aa, ink, Action::Panel(Panel::Type));
+        self.button((right, top_y, 44.0), "Aa", aa, ink, Action::Panel(Panel::Type));
         right -= 28.0 + self.text_width("Notes", SMALL);
         // Quieter while they are hidden.
         if self.settings.hides_notes {
-            self.button((right, 14.0, 44.0), "Notes", SMALL, palette.quiet, Action::ToggleNotes);
+            self.button((right, top_y, 44.0), "Notes", SMALL, palette.quiet, Action::ToggleNotes);
         } else {
-            self.link((right, 14.0, 44.0), "Notes", SMALL, palette.quiet, Action::ToggleNotes);
+            self.link((right, top_y, 44.0), "Notes", SMALL, palette.quiet, Action::ToggleNotes);
         }
         right -= 28.0 + self.text_width("Find", SMALL);
-        self.button((right, 14.0, 44.0), "Find", SMALL, palette.quiet, Action::Panel(Panel::Find));
+        self.button((right, top_y, 44.0), "Find", SMALL, palette.quiet, Action::Panel(Panel::Find));
         right -= 28.0 + self.text_width("Contents", SMALL);
         let contents = Action::Panel(Panel::Contents);
-        self.button((right, 14.0, 44.0), "Contents", SMALL, palette.quiet, contents);
+        self.button((right, top_y, 44.0), "Contents", SMALL, palette.quiet, contents);
         // In the middle of the window, with as much room at both sides.
-        let room = 2.0 * (w * 0.5 - left.max(w - right)) - 24.0;
+        let room = 2.0 * (w * 0.5 - left.max(w - right)) - 56.0;
         if room > 80.0 {
             let title = self.cv.setter.shorten(&self.lib.books[index].title, SMALL, room);
             let x = (w - self.text_width(&title, SMALL)) * 0.5;
-            self.cv.text_in(x, 14.0, 44.0, &title, SMALL, palette.quiet);
+            self.cv.text_in(x, top_y, 44.0, &title, SMALL, palette.quiet);
         }
     }
 
@@ -1008,14 +1047,15 @@ impl App {
         let mut all_ready = true;
         let mut at = 0usize;
         let mut batch_start = 0usize;
-        let mut batch_key: Option<(u16, u32, Ink)> = None;
+        let mut batch_key: Option<(u16, u32, u32, Ink)> = None;
         let flush = |cv: &mut crate::canvas::Canvas,
                      batch_start: &mut usize,
                      batch_end: usize,
-                     batch_key: &mut Option<(u16, u32, Ink)>| {
-            if let Some((_, _, ink)) = batch_key.take() {
+                     batch_key: &mut Option<(u16, u32, u32, Ink)>| {
+            if let Some((_, _, b_bits, ink)) = batch_key.take() {
                 if batch_end > *batch_start {
-                    cv.glyph_batch(&runs[*batch_start..batch_end], (origin_x, origin_y), bolder, ink);
+                    let run_bolder = f32::from_bits(b_bits);
+                    cv.glyph_batch(&runs[*batch_start..batch_end], (origin_x, origin_y), run_bolder, ink);
                 }
             }
             *batch_start = batch_end;
@@ -1024,12 +1064,22 @@ impl App {
             let is_text = matches!(item, DisplayItemDto::TextRun { .. });
             let is_link =
                 matches!(item, DisplayItemDto::TextRun { link_href: Some(_), .. });
+            let is_bold = matches!(
+                item,
+                DisplayItemDto::TextRun { style, .. }
+                    if style.font_weight == kruthi_core::FontWeight::Bold
+            );
             let ink = if is_link { palette.blue } else { palette.ink };
             if !is_text {
                 flush(&mut self.cv, &mut batch_start, at, &mut batch_key);
             }
             while at < runs.len() && runs[at].item_index as usize <= i {
-                let key = (runs[at].font.0, runs[at].font_size_px.to_bits(), ink);
+                let extra = if is_bold && crate::canvas::is_single_weight_font(runs[at].font.0) {
+                    0.022
+                } else {
+                    0.0
+                };
+                let key = (runs[at].font.0, runs[at].font_size_px.to_bits(), (bolder + extra).to_bits(), ink);
                 if batch_key != Some(key) {
                     flush(&mut self.cv, &mut batch_start, at, &mut batch_key);
                     batch_key = Some(key);
@@ -1069,11 +1119,12 @@ impl App {
                 }
                 true
             }
-            DisplayItemDto::Rule { x, y, width, .. } => {
-                self.cv.rule(left + x, top + y, *width, palette.ink);
+            // Bars beside quotations (`width <= 6.0`) are left out: they are indented already.
+            DisplayItemDto::Rule { x, y, width, .. } if *width > 6.0 => {
+                self.cv.rule(left + x, top + y, *width, palette.quiet.faded(0.45));
                 true
             }
-            // Bars beside quotations are left out: they are set in already.
+            DisplayItemDto::Rule { .. } => true,
             DisplayItemDto::Rect { x, y, width, height, .. } if *width > 6.0 => {
                 let r = Rect::new(left + x, top + y, *width, *height);
                 self.cv.fill(r, palette.ink.faded(0.06));
@@ -1086,7 +1137,15 @@ impl App {
                 let picture = file.and_then(|f| self.picture(f, Some(src.clone()), r));
                 match picture {
                     Some(picture) => {
-                        self.cv.picture(&picture, r, self.picture_opacity());
+                        let is_night = self.paper() == Paper::Night;
+                        if is_night && crate::canvas::pixmap_has_transparency(&picture) {
+                            let pad = 6.0;
+                            let mat = Rect::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad);
+                            self.cv.round_fill(mat, 6.0, Ink::new(0xd4d8dd).faded(0.86));
+                            self.cv.picture(&picture, r, 0.92);
+                        } else {
+                            self.cv.picture(&picture, r, self.picture_opacity());
+                        }
                         true
                     }
                     None if !alt.is_empty() && r.h >= sheet.leading => {
@@ -1175,8 +1234,10 @@ impl App {
         let palette = self.palette();
         let (w, h) = (self.cv.width, self.cv.height);
         // Pressing anything else puts the panel away.
-        self.zone(Rect::new(0.0, 58.0, w, h), Action::Panel(Panel::Type));
-        let area = Rect::new((w - EDGE - 340.0).max(8.0), 62.0, 340.0, 462.0);
+        let top_y = 62.0 + self.phone.insets.top;
+        let panel_h = if self.open_book_is_kannada() { 522.0 } else { 462.0 };
+        self.zone(Rect::new(0.0, top_y - 4.0, w, h), Action::Panel(Panel::Type));
+        let area = Rect::new((w - EDGE - 340.0).max(8.0), top_y, 340.0, panel_h);
         self.draw_raised(area, 14.0);
         self.zone(area, Action::Nothing);
         let (x, right) = (area.x + 22.0, area.x + area.w - 22.0);
@@ -1199,19 +1260,67 @@ impl App {
         self.cv.round_outline(area, radius, 1.0, palette.line);
     }
 
+    /// Page numbers for every entry of the open book's table of contents, once counted.
+    pub(super) fn toc_entry_pages(&mut self, pages: Option<&[u32]>) -> Vec<Option<u32>> {
+        let Some(reader) = &self.reader else { return Vec::new() };
+        let contents = reader.contents.clone();
+        let toc_places = reader.toc_places.clone();
+        let Some(index) = self.current_index() else { return vec![None; contents.len()] };
+        let has_fragments = contents.iter().any(|(_, e)| e.fragment.is_some());
+        let frag_counts = if has_fragments {
+            let places: Vec<Place> = toc_places.iter().map(|p| p.unwrap_or_default()).collect();
+            self.pages_of(index, places)
+        } else {
+            None
+        };
+        contents
+            .iter()
+            .enumerate()
+            .map(|(i, (_, entry))| {
+                if entry.fragment.is_some() {
+                    frag_counts.as_ref().and_then(|c| c.places.get(i).copied().flatten())
+                } else {
+                    pages
+                        .zip(entry.spine_index)
+                        .map(|(pages, c)| pages.iter().take(c as usize).sum::<u32>() + 1)
+                }
+            })
+            .collect()
+    }
+
+    /// End offset of the open leaf, so `entry_at` highlights subsections starting mid-page.
+    pub(super) fn active_toc_place(&mut self) -> (u32, u32) {
+        let sheet = self.sheet();
+        let Some(reader) = &self.reader else { return (0, 0) };
+        let (id, at, fallback) = (reader.book_id.clone(), reader.at, reader.place);
+        if let Leaf::Page { chapter, page } = at {
+            if let Ok(content) = self.engine.get_page(&id, chapter, page, sheet.viewport) {
+                return (chapter, content.char_offset_end.saturating_sub(1).max(content.char_offset_start));
+            }
+        }
+        (fallback.chapter, fallback.offset)
+    }
+
     fn draw_contents(&mut self, area: Rect, pages: Option<&[u32]>) {
         let palette = self.palette();
+        let at_place = self.active_toc_place();
+        let entry_pages = self.toc_entry_pages(pages);
+        let book_title = self
+            .current_index()
+            .map(|i| self.lib.books[i].title.clone())
+            .unwrap_or_default();
         let Some(reader) = &self.reader else { return };
         let contents = reader.contents.clone();
-        let here = reader.place.chapter;
+        let toc_places = reader.toc_places.clone();
         let x = area.x + if area.x > 0.0 { 48.0 } else { EDGE };
         let right = area.x + area.w - EDGE;
-        let list = Rect::new(area.x, TOP, area.w, area.h - TOP);
+        let list_top = TOP + self.phone.insets.top;
+        let list = Rect::new(area.x, list_top, area.w, area.h - list_top);
         let t = Type::size(16.0);
         let height = |entry: &TocEntryDto| if is_kannada(&entry.title) { 42.0 } else { 36.0 };
         let total: f32 = contents.iter().map(|(_, e)| height(e)).sum::<f32>() + 48.0 + self.bookmarks_height(38.0);
         let at = self.scrolled(ScrollId::Contents, list, false, total - list.h);
-        let current = entry_at(&contents, here);
+        let current = entry_at(&contents, &toc_places, at_place);
         self.cv.push_clip(list);
         let mut y = self.draw_bookmarks(x, right, list.y - at, 38.0, SMALL);
         for (i, (depth, entry)) in contents.iter().enumerate() {
@@ -1221,12 +1330,8 @@ impl App {
                 continue;
             }
             let ink = if Some(i) == current { palette.ink } else { palette.quiet };
-            // The start of a file is known. A place inside one is found when it is chosen.
-            let page = pages
-                .zip(entry.spine_index)
-                .filter(|_| entry.fragment.is_none())
-                .map(|(pages, c)| pages.iter().take(c as usize).sum::<u32>() + 1);
-            let number = page.map(|p| p.to_string()).unwrap_or_default();
+            let page = entry_pages.get(i).copied().flatten();
+            let number = page.map(|p| numerals(p, &book_title)).unwrap_or_default();
             let number_width = self.text_width(&number, BODY);
             let left = x + (*depth).min(5) as f32 * 28.0;
             let title = self.cv.setter.shorten(&entry.title, t, right - left - number_width - 24.0);

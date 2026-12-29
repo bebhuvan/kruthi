@@ -53,6 +53,8 @@ pub enum Input {
     /// Text that an input method is still putting together, shown where it will be typed.
     Compose(String),
     Drop(PathBuf),
+    /// The back button of a mouse.
+    NavigateBack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,8 @@ pub enum Key {
     Enter,
     Escape,
     Backspace,
+    /// Ctrl or Option with Backspace.
+    WordBackspace,
     Delete,
     Tab,
     BackTab,
@@ -148,6 +152,7 @@ pub(crate) enum Action {
     TurnBack,
     TurnOn,
     Close,
+    LeaveBook,
     GoBack,
     Panel(Panel),
     Choose(Choice),
@@ -168,6 +173,7 @@ pub(crate) enum Action {
     Mark(Colour),
     WriteOnPassage,
     WriteNote(String),
+    FinishNote,
     CopyPassage,
     LookUp,
     GetDictionary,
@@ -273,6 +279,17 @@ impl Field {
                 self.text.replace_range(from..self.caret, "");
                 self.caret = from;
             }
+            Key::WordBackspace => {
+                let trimmed = self.text[..self.caret].trim_end();
+                let is_break = |c: char| c.is_whitespace() || matches!(c, '-' | '—' | '–' | '/');
+                let from = trimmed
+                    .char_indices()
+                    .rev()
+                    .find(|&(_, c)| is_break(c))
+                    .map_or(0, |(i, c)| i + c.len_utf8());
+                self.text.replace_range(from..self.caret, "");
+                self.caret = from;
+            }
             Key::Delete => {
                 let to = self.after();
                 self.text.replace_range(self.caret..to, "");
@@ -374,6 +391,10 @@ pub struct App {
     pub(crate) pictures: Pictures,
 
     pub(crate) screen: Screen,
+    /// Where [`Screen::Book`] was opened from, so going back returns there.
+    pub(crate) before_book: Option<Screen>,
+    /// Whether [`Screen::Edit`] was opened from [`Screen::Arrivals`].
+    pub(crate) edit_from_arrivals: bool,
     /// The book last looked at.
     pub(crate) current: Option<String>,
     pub(crate) reader: Option<Reader>,
@@ -389,6 +410,8 @@ pub struct App {
     pub(crate) notice: Option<String>,
     /// Files can be dropped on the window. Not every system can.
     pub can_drop: bool,
+    /// Folders can be chosen or opened in a file manager. Not on Android.
+    pub has_folders: bool,
     /// Things for the window to do.
     pub requests: Vec<Request>,
 
@@ -405,6 +428,7 @@ pub struct App {
     pub(crate) chosen: Option<(Action, usize)>,
     pub(crate) field: Option<FieldId>,
     pub(crate) fields: HashMap<FieldId, Field>,
+    field_areas: HashMap<FieldId, (Rect, Type, f32)>,
     typing: Option<Typing>,
     /// See [`Input::Compose`].
     pub(crate) composing: String,
@@ -415,6 +439,7 @@ pub struct App {
     scroll_areas: Vec<(Rect, ScrollId, bool)>,
     /// What a finger can be drawn along on this frame.
     pub(crate) tracks: Vec<(Rect, Track)>,
+    active_track: Option<(Track, Rect)>,
 
     /// When the cover started to grow, and from where.
     pub(crate) growth: Option<(Instant, Rect)>,
@@ -463,6 +488,8 @@ impl App {
             turned: None,
             settings,
             screen: if lib.books.is_empty() { Screen::Add } else { Screen::Shelves },
+            before_book: None,
+            edit_from_arrivals: false,
             lib,
             folders,
             pictures: Pictures::default(),
@@ -476,6 +503,7 @@ impl App {
             removed_shelf: None,
             notice: None,
             can_drop: true,
+            has_folders: true,
             requests: Vec::new(),
             zones: Vec::new(),
             hover_areas: Vec::new(),
@@ -486,12 +514,14 @@ impl App {
             chosen: None,
             field: None,
             fields: HashMap::new(),
+            field_areas: HashMap::new(),
             typing: None,
             composing: String::new(),
             caret_area: None,
             scrolls: HashMap::new(),
             scroll_areas: Vec::new(),
             tracks: Vec::new(),
+            active_track: None,
             growth: None,
             last_frame: now,
             next_hour: now,
@@ -531,6 +561,15 @@ impl App {
         }
         self.import.running += 1;
         self.workers.import(paths);
+    }
+
+    /// Add a dictionary file that was chosen for looking up words.
+    pub fn add_dictionary(&mut self, path: PathBuf) {
+        if !kruthi_core::is_dictionary(&path) {
+            self.take_dictionary(None);
+            return;
+        }
+        self.add(vec![path]);
     }
 
     /// Show what an import brought. One book is read at once, and several stand in a row.
@@ -578,6 +617,7 @@ impl App {
         self.hover_areas.clear();
         self.scroll_areas.clear();
         self.tracks.clear();
+        self.field_areas.clear();
         self.counts_wanted.clear();
         self.caret_area = None;
         self.cv.begin(size.0, size.1, scale);
@@ -868,6 +908,11 @@ impl App {
         self.cv.setter.width(text, t)
     }
 
+    /// Height of the top navigation bar, including any system status bar above it.
+    pub(crate) fn nav_top(&self) -> f32 {
+        NAV + self.phone.insets.top
+    }
+
     /// The main places.
     pub(crate) fn nav(&mut self) {
         self.nav_within(self.cv.width);
@@ -875,24 +920,36 @@ impl App {
 
     /// The same, in the left part of the window.
     pub(crate) fn nav_within(&mut self, width: f32) {
-        let Palette { ink, quiet, .. } = self.palette();
+        let Palette { page, ink, quiet, .. } = self.palette();
+        let top_inset = self.phone.insets.top;
+        if top_inset > 0.0 {
+            self.cv.fill(Rect::new(0.0, 0.0, width, top_inset), page);
+        }
+        let top = 22.0 + top_inset;
+        if self.lib.books.is_empty() {
+            let mut x = EDGE;
+            for (name, action, screen) in [
+                ("Add books", Action::Go(Screen::Add), Screen::Add),
+                ("Settings", Action::OpenSettings, Screen::Settings),
+            ] {
+                let ink = if self.screen == screen { ink } else { quiet };
+                x += self.button((x, top, 44.0), name, Type::size(15.0), ink, action) + 32.0;
+            }
+            return;
+        }
         let places = [
             ("Shelves", Action::Go(Screen::Shelves), Screen::Shelves),
             ("All books", Action::Go(Screen::All), Screen::All),
             ("Notes", Action::Go(Screen::Notes), Screen::Notes),
             ("Settings", Action::OpenSettings, Screen::Settings),
         ];
-        // Without books, only the settings are of any use.
-        let skipped = if self.lib.books.is_empty() { places.len() - 1 } else { 0 };
         let mut x = EDGE;
-        for (name, action, screen) in places.into_iter().skip(skipped) {
+        for (name, action, screen) in places {
             let ink = if self.screen == screen { ink } else { quiet };
-            x += self.button((x, 22.0, 44.0), name, Type::size(15.0), ink, action) + 32.0;
+            x += self.button((x, top, 44.0), name, Type::size(15.0), ink, action) + 32.0;
         }
-        if skipped == 0 {
-            let edge = if width < self.cv.width { 40.0 } else { EDGE };
-            self.nav_signs(width - edge, 44.0);
-        }
+        let edge = if width < self.cv.width { 40.0 } else { EDGE };
+        self.nav_signs(width - edge, 44.0 + top_inset);
     }
 
     /// The signs for searching and for adding books, up to `right`.
@@ -965,12 +1022,17 @@ impl App {
         let is_active = self.field == Some(id);
         let to_caret = self.text_width(&field.text[..field.caret], t);
         // Keep the caret in sight in text that is wider than the field.
-        let shift = (to_caret + 4.0 - area.w).max(0.0);
+        let shift = if is_active { (to_caret + 4.0 - area.w).max(0.0) } else { 0.0 };
+        self.field_areas.insert(id, (area, t, shift));
         self.cv.push_clip(Rect::new(area.x - 4.0, area.y - area.h, area.w + 8.0, area.h * 3.0));
         if field.text.is_empty() {
             self.cv.text(area.x, baseline, hint, t, quiet);
+        } else if !is_active && self.text_width(&field.text, t) > area.w {
+            let shortened = self.cv.setter.shorten(&field.text, t, area.w);
+            self.cv.text(area.x, baseline, &shortened, t, ink);
+        } else {
+            self.cv.text(area.x - shift, baseline, &field.text, t, ink);
         }
-        self.cv.text(area.x - shift, baseline, &field.text, t, ink);
         if is_active {
             let caret = Rect::new(
                 area.x - shift + to_caret,
@@ -1106,7 +1168,9 @@ impl App {
             Cover::Plain(i) => {
                 if self.cv.shows(&r) {
                     let (title, author) = (book.title.clone(), book.author.clone());
+                    let said = self.cv.said.take();
                     covers::draw_plain(&mut self.cv, &PLAIN[i], &title, &author, r);
+                    self.cv.said = said;
                     self.cv.outline(r, COVER_EDGE);
                 }
                 return;
@@ -1193,6 +1257,11 @@ impl App {
             Input::Move(x, y) => {
                 let old = self.mouse;
                 self.mouse = Some((x, y));
+                if let Some((Track::Size, area)) = self.active_track {
+                    self.slide_size(((x - area.x) / area.w.max(1.0)).clamp(0.0, 1.0));
+                    self.dirty = true;
+                    return;
+                }
                 self.point_at(x, y);
                 let is_dragging = self.reader.as_ref().is_some_and(|r| r.marks.is_dragging());
                 self.drag_to(x, y);
@@ -1204,6 +1273,7 @@ impl App {
                 }
             }
             Input::Leave => {
+                self.active_track = None;
                 let old = self.mouse.take();
                 if old.is_some_and(|(ox, oy)| self.hover_areas.iter().any(|r| r.has(ox, oy))) {
                     self.dirty = true;
@@ -1211,6 +1281,18 @@ impl App {
             }
             Input::Press => {
                 self.chosen = None;
+                if let Some((x, y)) = self.mouse {
+                    let hit = self.tracks.iter().find(|(area, track)| {
+                        *track == Track::Size
+                            && Rect::new(area.x - 8.0, area.y, area.w + 16.0, area.h).has(x, y)
+                    });
+                    if let Some(&(area, track)) = hit {
+                        self.active_track = Some((track, area));
+                        self.slide_size(((x - area.x) / area.w.max(1.0)).clamp(0.0, 1.0));
+                        self.pressed = None;
+                        return;
+                    }
+                }
                 let zone = self.mouse.and_then(|(x, y)| self.zone_at(x, y)).cloned();
                 self.pressed = zone.map(|z| z.action);
                 // Pressing anything else ends the naming of a shelf.
@@ -1237,6 +1319,9 @@ impl App {
             }
             Input::Release => {
                 let pressed = self.pressed.take();
+                if self.active_track.take().is_some() {
+                    return;
+                }
                 if self.end_drag() {
                     return;
                 }
@@ -1263,6 +1348,17 @@ impl App {
                 self.composing = if self.field.is_some() { text } else { String::new() };
             }
             Input::Drop(path) => self.add(vec![path]),
+            Input::NavigateBack => {
+                let has_link_back = self.screen == Screen::Reading
+                    && !self.has_panel()
+                    && !self.is_writing()
+                    && self.reader.as_ref().is_some_and(|r| !r.history.is_empty());
+                if has_link_back {
+                    self.go_back();
+                } else {
+                    self.key(Key::Escape);
+                }
+            }
         }
     }
 
@@ -1448,9 +1544,14 @@ impl App {
             (Screen::Book(_), Key::Left) => self.do_action(Action::Step(-1), None),
             (Screen::Book(_), Key::Right) => self.do_action(Action::Step(1), None),
             (Screen::Book(id), Key::Enter) => {
-                self.do_action(Action::Read { book_id: id, from_start: false }, None);
+                let from_start = self.lib.get(&id).is_none_or(|b| !b.is_being_read());
+                self.do_action(Action::Read { book_id: id, from_start }, None);
             }
-            (Screen::Edit(id), Key::Escape) => self.go(Screen::Book(id)),
+            (Screen::Book(_), Key::Escape) => self.leave_book(),
+            (Screen::Edit(id), Key::Escape) => {
+                let back = self.before_edit(&id);
+                self.go(back);
+            }
             (Screen::Shelves, Key::Escape) => {}
             (Screen::Settings, Key::Escape) => self.leave_settings(),
             (_, Key::Escape) => self.go(Screen::Shelves),
@@ -1532,6 +1633,23 @@ impl App {
         self.do_action(zone.action, zone.cover);
     }
 
+    /// Return from [`Screen::Book`] to where it was opened from.
+    pub(crate) fn leave_book(&mut self) {
+        match self.before_book.take() {
+            Some(Screen::All) => {
+                let sought = self.fields.get(&FieldId::Find).cloned().unwrap_or_default();
+                let on_phone = self.is_phone();
+                self.go(Screen::All);
+                self.fields.insert(FieldId::Find, sought);
+                if on_phone {
+                    self.field = None;
+                }
+            }
+            Some(screen @ (Screen::Shelf(_) | Screen::Notes)) => self.go(screen),
+            _ => self.go(Screen::Shelves),
+        }
+    }
+
     /// Show another screen.
     pub(crate) fn go(&mut self, screen: Screen) {
         self.leave_field();
@@ -1540,7 +1658,18 @@ impl App {
         self.growth = None;
         self.notice = None;
         self.removed_shelf = None;
+        self.turned = None;
         self.chosen = None;
+        if matches!(screen, Screen::Book(_))
+            && matches!(self.screen, Screen::Shelves | Screen::Shelf(_) | Screen::All | Screen::Notes)
+        {
+            self.before_book = Some(self.screen.clone());
+        } else if !matches!(screen, Screen::Book(_) | Screen::Edit(_) | Screen::Reading | Screen::Removed(_)) {
+            self.before_book = None;
+        }
+        if matches!(screen, Screen::Edit(_)) && !matches!(self.screen, Screen::Edit(_) | Screen::Removed(_)) {
+            self.edit_from_arrivals = self.screen == Screen::Arrivals;
+        }
         if self.screen == Screen::Arrivals && screen != Screen::Arrivals {
             self.fields.remove(&FieldId::ShelfName);
         }
@@ -1611,7 +1740,9 @@ impl App {
                 self.go(Screen::Book(id));
                 self.growth = cover.map(|r| (Instant::now(), r));
             }
-            Action::TurnRound(id) => self.turned = Some(id),
+            Action::TurnRound(id) => {
+                self.turned = (self.turned.as_ref() != Some(&id)).then_some(id);
+            }
             Action::MarkFinished(id) => {
                 let progress = self.lib.get(&id).and_then(|b| b.progress.as_ref());
                 let place = progress.map_or(Place::default(), |p| Place::from(&p.locator)).locator();
@@ -1776,7 +1907,8 @@ impl App {
                 }
             }
             Action::Focus(id) => {
-                if self.field != Some(id) {
+                let was_active = self.field == Some(id);
+                if !was_active {
                     self.leave_field();
                     self.field = Some(id);
                 }
@@ -1785,6 +1917,30 @@ impl App {
                     let row = ((y - typing.area.y) / typing.leading).max(0.0) as usize;
                     let line = (typing.first + row).min(typing.lines.len() - 1);
                     return self.put_caret(id, line, x);
+                }
+                if id == FieldId::ShelfName && matches!(self.screen, Screen::Edit(_)) {
+                    self.scroll_to(ScrollId::Edit, f32::MAX / 4.0);
+                }
+                let placed = self
+                    .mouse
+                    .filter(|_| self.composing.is_empty())
+                    .zip(self.field_areas.get(&id).copied());
+                if let (Some(((x, _), (area, t, shift))), Some(text)) =
+                    (placed, self.fields.get(&id).map(|f| f.text.clone()))
+                {
+                    let is_shortened = !was_active && self.text_width(&text, t) > area.w;
+                    let caret = if is_shortened && x >= area.x + area.w - 24.0 {
+                        text.len()
+                    } else {
+                        let from = area.x - shift;
+                        let places = letters(&text).map(|(i, _)| i).chain([text.len()]);
+                        let distance = |i: &usize| (from + self.text_width(&text[..*i], t) - x).abs();
+                        places.min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap_or(text.len())
+                    };
+                    if let Some(field) = self.fields.get_mut(&id) {
+                        field.caret = caret;
+                    }
+                    return;
                 }
                 if let Some(field) = self.fields.get_mut(&id) {
                     field.caret = field.text.len();
@@ -1798,6 +1954,7 @@ impl App {
                     self.go(Screen::Shelves);
                 }
             }
+            Action::LeaveBook => self.leave_book(),
             Action::GoBack => self.go_back(),
             Action::Panel(panel) => self.toggle_panel(panel),
             Action::Choose(choice) => self.choose(choice),
@@ -1823,6 +1980,7 @@ impl App {
             }
             Action::WriteOnPassage => self.write_on_passage(),
             Action::WriteNote(id) => self.write_note(&id),
+            Action::FinishNote => self.leave_field(),
             Action::CopyPassage => self.copy_passage(),
             Action::LookUp => self.look_up(),
             Action::ReadAloud => self.toggle_aloud(),
