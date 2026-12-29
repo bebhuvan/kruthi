@@ -144,7 +144,7 @@ pub(crate) struct Reader {
     /// The book's first page is a picture of its cover.
     pub(crate) starts_with_cover: bool,
     /// Entries of the table of contents, with their depth.
-    contents: Vec<(usize, TocEntryDto)>,
+    pub(crate) contents: Vec<(usize, TocEntryDto)>,
     /// Where each entry of `contents` starts, including `#fragment` sections inside one file.
     toc_places: Vec<Option<Place>>,
     pub panel: Option<Panel>,
@@ -843,12 +843,15 @@ impl App {
         let has_list = matches!(panel, Some(Panel::Contents | Panel::Find));
         if !has_list || sheet.is_double {
             let mut shown = vec![(at, 0)];
-            self.draw_leaf(at, 0, &sheet, pages.as_deref());
+            self.draw_leaf(at, 0, &sheet);
             if sheet.is_double && !has_list {
                 if let Some(right) = self.after(at, &sheet) {
-                    self.draw_leaf(right, 1, &sheet, pages.as_deref());
+                    self.draw_leaf(right, 1, &sheet);
                     shown.push((right, 1));
                 }
+            }
+            if !self.is_phone() && self.aloud.is_none() {
+                self.draw_reading_foot(&shown, &sheet, has_list, pages.as_deref());
             }
             self.draw_read_line(h - READ_LINE, &sheet);
             if self.aloud.is_some() {
@@ -943,13 +946,12 @@ impl App {
         }
     }
 
-    fn draw_leaf(&mut self, leaf: Leaf, side: usize, sheet: &Sheet, pages: Option<&[u32]>) {
+    fn draw_leaf(&mut self, leaf: Leaf, side: usize, sheet: &Sheet) {
         let Leaf::Page { chapter, page } = leaf else { return self.draw_front_cover(sheet) };
         let palette = self.palette();
         let Some(reader) = &self.reader else { return };
         let id = reader.book_id.clone();
         let x = sheet.x[side];
-        let foot = self.cv.height - 50.0;
         match self.engine.get_page(&id, chapter, page, sheet.viewport) {
             Ok(content) => {
                 self.draw_marks((chapter, page), side, sheet);
@@ -1018,17 +1020,96 @@ impl App {
                 self.cv.text_in(x, sheet.top, sheet.leading, words, BODY, palette.quiet);
             }
         }
-        if self.is_phone() || self.aloud.is_some() {
+    }
+
+    /// The name of the chapter that has a page.
+    pub(super) fn chapter_name(&mut self, (chapter, page): (u32, u32), sheet: &Sheet) -> Option<String> {
+        let id = self.reader.as_ref()?.book_id.clone();
+        let offset = self
+            .engine
+            .get_page(&id, chapter, page, sheet.viewport)
+            .map_or(0, |c| c.char_offset_end.saturating_sub(1).max(c.char_offset_start));
+        let reader = self.reader.as_ref()?;
+        let (_, entry) = &reader.contents[entry_at(&reader.contents, &reader.toc_places, (chapter, offset))?];
+        let title = entry.title.trim();
+        (!title.is_empty()).then(|| title.to_string())
+    }
+
+    /// Page numbers and the name of the chapter along the foot of the window.
+    fn draw_reading_foot(
+        &mut self,
+        shown: &[(Leaf, usize)],
+        sheet: &Sheet,
+        has_list: bool,
+        pages: Option<&[u32]>,
+    ) {
+        let quiet = self.palette().quiet;
+        let foot = self.cv.height - 50.0;
+        let title = self
+            .current_index()
+            .map_or_else(String::new, |i| self.lib.books[i].title.clone());
+        let page_of = |(chapter, page): (u32, u32)| {
+            pages.map(|pages| {
+                let before: u32 = pages.iter().take(chapter as usize).sum();
+                (before + page + 1, pages.iter().sum::<u32>())
+            })
+        };
+        if !sheet.is_double || has_list {
+            let Some(&(Leaf::Page { chapter, page }, _)) = shown.first() else { return };
+            let words = page_of((chapter, page))
+                .map_or_else(String::new, |(n, all)| place_words(n, all, &title));
+            let right_left = sheet.x[0] + sheet.width - self.text_width(&words, SMALL);
+            if let Some(name) = self.chapter_name((chapter, page), sheet) {
+                let room = (right_left - sheet.x[0] - 24.0).max(0.0);
+                if room > 40.0 {
+                    let name = self.cv.setter.shorten(&name, SMALL, room);
+                    self.cv.text_in(sheet.x[0], foot, 28.0, &name, SMALL, quiet);
+                }
+            }
+            if !words.is_empty() {
+                self.cv.text_in(right_left, foot, 28.0, &words, SMALL, quiet);
+            }
             return;
         }
-        if let Some(pages) = pages {
-            let before: u32 = pages.iter().take(chapter as usize).sum();
-            let (page, all) = (before + page + 1, pages.iter().sum());
-            let title = self.current_index().map_or("", |i| self.lib.books[i].title.as_str());
-            // At the outer edges of a spread, and on the left of a single page.
-            let words = if side == 1 { numerals(page, title) } else { place_words(page, all, title) };
-            let left = if side == 1 { x + sheet.width - self.text_width(&words, SMALL) } else { x };
-            self.cv.text_in(left, foot, 28.0, &words, SMALL, palette.quiet);
+        let mut left_taken = 0.0;
+        let mut right_taken = 0.0;
+        let mut left_chapter = None;
+        let mut right_chapter = None;
+        if let Some(&(Leaf::Page { chapter, page }, _)) = shown.first() {
+            left_chapter = self.chapter_name((chapter, page), sheet);
+            if let Some((n, all)) = page_of((chapter, page)) {
+                let words = place_words(n, all, &title);
+                left_taken = self.text_width(&words, SMALL);
+                self.cv.text_in(sheet.x[0], foot, 28.0, &words, SMALL, quiet);
+            }
+        }
+        if let Some(&(Leaf::Page { chapter, page }, 1)) = shown.get(1) {
+            right_chapter = self.chapter_name((chapter, page), sheet);
+            if let Some((n, _)) = page_of((chapter, page)) {
+                let words = numerals(n, &title);
+                right_taken = self.text_width(&words, SMALL);
+                let x = sheet.x[1] + sheet.width - right_taken;
+                self.cv.text_in(x, foot, 28.0, &words, SMALL, quiet);
+            }
+        }
+        let chapter = match (left_chapter, right_chapter) {
+            (Some(l), Some(r)) if l != r => Some(format!("{l}  ·  {r}")),
+            (Some(l), _) => Some(l),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        };
+        if let Some(name) = chapter {
+            let spread_left = sheet.x[0];
+            let spread_right = sheet.x[1] + sheet.width;
+            let mid = (spread_left + spread_right) * 0.5;
+            let from_left = mid - (spread_left + left_taken + 24.0);
+            let from_right = (spread_right - right_taken - 24.0) - mid;
+            let room = 2.0 * from_left.min(from_right);
+            if room > 60.0 {
+                let name = self.cv.setter.shorten(&name, SMALL, room);
+                let x = mid - self.text_width(&name, SMALL) * 0.5;
+                self.cv.text_in(x, foot, 28.0, &name, SMALL, quiet);
+            }
         }
     }
 

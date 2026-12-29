@@ -868,8 +868,8 @@ fn finished_books_show_their_spines() {
     let rows = app.lib.rows();
     let last = rows.last().unwrap();
     assert_eq!((&last.kind, last.books.as_slice()), (&ShelfKind::Finished, &[0][..]));
-    // Its own shelf is empty for now, but it still belongs there.
-    assert!(rows.iter().any(|r| r.name == "Sea" && r.books.is_empty()));
+    // Its own shelf keeps the book too, and cannot be removed from Shelves as if it were empty.
+    assert!(rows.iter().any(|r| r.name == "Sea" && r.books == [0]));
     app.go(Screen::Shelves);
     draw(&mut app);
     assert!(!app.zones.iter().any(|z| z.action == Action::RemoveShelf(shelf.clone())));
@@ -1203,21 +1203,16 @@ fn shelves_are_made_renamed_removed_and_restored() {
     assert_eq!(app.lib.shelves.len(), 1);
     let shelf_id = app.lib.shelves[0].id.clone();
 
-    // Put the book on "Essays" and start reading it, so "Essays" shows 0 books (Issue #13).
+    // Put the book on "Essays" and start reading it: "Essays" still shows its book (Issues #13, #14).
     app.do_action(Action::MoveTo { book_id: id.clone(), shelf_id: Some(shelf_id.clone()) }, None);
     app.open_reader(&id, false);
     key(&mut app, Key::Right);
     app.close_reader();
     app.go(Screen::Shelves);
-    app.set_described(true);
+    assert!(app.lib.rows().iter().any(|r| r.name == "Essays" && r.books == [0]));
     press(&mut app, &Action::Go(Screen::Shelf(ShelfKind::Named(shelf_id.clone()))));
     draw(&mut app);
-    let described = app.describe();
-    assert!(
-        described.nodes.iter().any(|n| n.name.contains("1 book from this shelf is in Reading.")),
-        "{:?}",
-        described.nodes
-    );
+    assert!(app.zones.iter().any(|z| z.action == Action::OpenBook(id.clone())));
 
     // Rename the shelf in place.
     press(&mut app, &Action::NameShelf);
@@ -1441,4 +1436,143 @@ fn small_windows_and_mouse_controls_stay_clear_and_reachable() {
     app.fields.insert(FieldId::Title, Field::new("One two three"));
     app.input(Input::Key(Key::WordBackspace));
     assert_eq!(app.field_text(FieldId::Title), "One two ");
+}
+
+#[test]
+fn custom_shelves_show_assigned_books_while_reading_and_finished() {
+    let home = Home::new("custom-shelves-paused");
+    let make = |name: &str, seed: u64| {
+        let config = StressConfig { chapters: 2, words_per_chapter: 900, seed, version: EpubVersion::V3 };
+        home.write(name, &generate_stress_epub(&config).unwrap())
+    };
+    let first_epub = make("first.epub", 11);
+    let second_epub = make("second.epub", 22);
+    let third_epub = make("third.epub", 33);
+
+    let (mut app, first) = with_book(&home, &first_epub);
+    add(&mut app, &second_epub);
+    add(&mut app, &third_epub);
+    let ids: Vec<String> = app.lib.books.iter().map(|b| b.id.clone()).collect();
+    let second = ids.iter().find(|&id| *id != first).unwrap().clone();
+
+    let paused = app.engine.create_shelf("Paused").unwrap().id;
+    let empty = app.engine.create_shelf("Empty").unwrap().id;
+    app.reload();
+
+    // Start reading both books, then put them on "Paused" as in Issue #14.
+    for id in [&first, &second] {
+        app.open_reader(id, false);
+        key(&mut app, Key::Right);
+        app.close_reader();
+        app.do_action(Action::MoveTo { book_id: id.clone(), shelf_id: Some(paused.clone()) }, None);
+    }
+
+    app.go(Screen::Shelves);
+    app.set_described(true);
+    draw_at(&mut app, 1440, 1400);
+    let paused_row = app.lib.rows().into_iter().find(|r| r.name == "Paused").unwrap();
+    assert_eq!(paused_row.books.len(), 2);
+    let described = app.describe();
+    assert!(described.nodes.iter().any(|n| n.name == "Paused 2 books"), "{:?}", described.nodes);
+    // An unused custom shelf can be removed directly from Shelves, while "Paused" cannot.
+    assert!(app.zones.iter().any(|z| z.action == Action::RemoveShelf(empty.clone())));
+    assert!(!app.zones.iter().any(|z| z.action == Action::RemoveShelf(paused.clone())));
+
+    // Stepping through books visits each book once even when it stands on both Reading and Paused.
+    app.go(Screen::Book(first.clone()));
+    let mut visited = Vec::new();
+    for _ in 0..3 {
+        let Screen::Book(current) = app.screen().clone() else { panic!("expected Book screen") };
+        visited.push(current);
+        app.do_action(Action::Step(1), None);
+    }
+    visited.sort();
+    visited.dedup();
+    assert_eq!(visited.len(), 3);
+}
+
+#[test]
+fn the_current_chapter_is_shown_while_reading() {
+    let home = Home::new("reading-chapter-name");
+    let mut app = read(&home, &home.long_book());
+    let first_chapter = app.reader.as_ref().unwrap().contents[0].1.title.clone();
+    let second_chapter = app.reader.as_ref().unwrap().contents[1].1.title.clone();
+    assert_ne!(first_chapter, second_chapter);
+
+    app.set_described(true);
+    draw_at(&mut app, 1440, 900);
+    let described = app.describe();
+    assert!(described.nodes.iter().any(|n| n.name.contains(&first_chapter)), "{:?}", described.nodes);
+
+    // Single-page mode shows the current chapter in the footer as well, and updates across chapters.
+    draw_at(&mut app, 760, 700);
+    let described = app.describe();
+    assert!(described.nodes.iter().any(|n| n.name == first_chapter), "{:?}", described.nodes);
+
+    app.go_to((1, 0), false);
+    draw_at(&mut app, 760, 700);
+    let described = app.describe();
+    assert!(described.nodes.iter().any(|n| n.name == second_chapter), "{:?}", described.nodes);
+}
+
+#[test]
+fn notes_and_fields_select_copy_cut_and_replace_all_text() {
+    let home = Home::new("note-select-all");
+    let mut app = read(&home, &home.long_book());
+    let id = app.lib.books[0].id.clone();
+    let mark = app.engine.create_highlight_from_range(&id, 0, 10, 30, "yellow").unwrap();
+    app.engine.update_highlight_note(&mark.id, "First thought on this passage").unwrap();
+    app.close_reader();
+    app.open_reader(&id, false);
+    draw(&mut app);
+
+    app.write_note(&mark.id);
+    draw(&mut app);
+    assert_eq!(app.field, Some(FieldId::Note));
+    assert_eq!(app.field_text(FieldId::Note), "First thought on this passage");
+
+    // Ctrl+A selects all text in the note; Ctrl+C copies the selected note text (not the book passage).
+    app.requests.clear();
+    key(&mut app, Key::Command('a'));
+    assert_eq!(
+        app.fields.get(&FieldId::Note).and_then(Field::selected_text),
+        Some("First thought on this passage")
+    );
+    draw(&mut app);
+    key(&mut app, Key::Command('c'));
+    assert_eq!(app.requests, vec![Request::Copy("First thought on this passage".into())]);
+
+    // Typing after Ctrl+A replaces the selected note text cleanly.
+    app.input(Input::Text("Fresh note".into()));
+    assert_eq!(app.field_text(FieldId::Note), "Fresh note");
+
+    // Shift+Left selects the last word and Ctrl+X cuts it to the clipboard.
+    app.requests.clear();
+    for _ in 0..4 {
+        key(&mut app, Key::SelectLeft);
+    }
+    key(&mut app, Key::Command('x'));
+    assert_eq!(app.requests, vec![Request::Copy("note".into())]);
+    assert_eq!(app.field_text(FieldId::Note), "Fresh ");
+
+    // Ctrl+A followed by Backspace clears the note.
+    key(&mut app, Key::Command('a'));
+    key(&mut app, Key::Backspace);
+    assert_eq!(app.field_text(FieldId::Note), "");
+    key(&mut app, Key::Enter);
+
+    // Single-line fields also support mouse drag selection and Ctrl+A replacement.
+    app.go(Screen::Edit(id));
+    draw(&mut app);
+    let title_zone = app.zones.iter().find(|z| z.action == Action::Focus(FieldId::Title)).unwrap().area;
+    press(&mut app, &Action::Focus(FieldId::Title));
+    draw(&mut app);
+    app.input(Input::Move(title_zone.x + 2.0, title_zone.y + title_zone.h * 0.5));
+    app.input(Input::Press);
+    app.input(Input::Move(title_zone.x + title_zone.w - 2.0, title_zone.y + title_zone.h * 0.5));
+    app.input(Input::Release);
+    assert!(app.fields.get(&FieldId::Title).and_then(Field::selected_text).is_some());
+    key(&mut app, Key::Command('a'));
+    app.input(Input::Text("Renamed Book".into()));
+    assert_eq!(app.field_text(FieldId::Title), "Renamed Book");
 }

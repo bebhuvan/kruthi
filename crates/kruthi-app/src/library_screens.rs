@@ -74,21 +74,6 @@ fn capital(text: &str) -> String {
     chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-pub(super) fn elsewhere_words(reading: usize, finished: usize) -> Option<String> {
-    let verb = |n| if n == 1 { "is" } else { "are" };
-    match (reading, finished) {
-        (0, 0) => None,
-        (r, 0) => Some(format!("{} from this shelf {} in Reading.", capital(&count_words(r)), verb(r))),
-        (0, f) => Some(format!("{} from this shelf {} in Finished.", capital(&count_words(f)), verb(f))),
-        (r, f) => Some(format!(
-            "{} from this shelf {} in Reading, and {} in Finished.",
-            capital(&count_words(r)),
-            verb(r),
-            count_words(f),
-        )),
-    }
-}
-
 pub(super) fn removed_shelf_words(name: &str, had_books: bool) -> String {
     if had_books {
         format!("{name} was removed. Its books stay here.")
@@ -121,8 +106,11 @@ impl App {
             _ => 172.0,
         };
         // Below the books are two lines for the title, and one for the place in the book.
-        let below = |row: &Row| if row.kind == ShelfKind::Now { 72.0 } else { 52.0 };
-        let height = |app: &App, i: usize, row: &Row| HEAD + tall(app, i, row) + below(row) + 28.0;
+        let has_places = |app: &App, row: &Row| {
+            row.books.iter().any(|&i| app.lib.books[i].is_being_read())
+        };
+        let below = |app: &App, row: &Row| if has_places(app, row) { 72.0 } else { 52.0 };
+        let height = |app: &App, i: usize, row: &Row| HEAD + tall(app, i, row) + below(app, row) + 28.0;
         let is_naming = self.field == Some(FieldId::ShelfName);
         let banner = if self.removed_shelf.is_some() { 44.0 } else { 0.0 };
         let foot = if is_naming { 120.0 } else { 68.0 };
@@ -208,6 +196,13 @@ impl App {
                 self.draw_standing(index, Rect::new(x, line - tall, width, tall), false);
             }
             x += width + gap;
+        }
+        if let ShelfKind::Named(id) = &row.kind {
+            if self.lib.is_unused(id) {
+                let place = (EDGE, line + 8.0, 40.0);
+                let words = "Remove this shelf";
+                self.button(place, words, SMALL, palette.quiet, Action::RemoveShelf(id.clone()));
+            }
         }
     }
 
@@ -330,15 +325,7 @@ impl App {
             _ => None,
         };
         let is_naming = named_id.is_some() && self.field == Some(FieldId::ShelfName);
-        let elsewhere = named_id.as_deref().and_then(|id| {
-            let (reading, finished) = self.lib.elsewhere_on(id);
-            elsewhere_words(reading, finished)
-        });
-        let note = self
-            .notice
-            .clone()
-            .map(|words| (words, RED))
-            .or_else(|| elsewhere.map(|words| (words, palette.quiet)));
+        let note = self.notice.clone().map(|words| (words, RED));
         let start_y = match (named_id.is_some(), note.is_some()) {
             (false, false) => 92.0,
             (false, true) => 122.0,

@@ -216,20 +216,6 @@ impl App {
         is_open && y > self.cv.height - panel_h - self.phone.insets.bottom
     }
 
-    /// The name of the chapter that has a page.
-    fn chapter_name(&mut self, (chapter, page): (u32, u32)) -> Option<String> {
-        let sheet = self.sheet();
-        let id = self.reader.as_ref()?.book_id.clone();
-        let offset = self
-            .engine
-            .get_page(&id, chapter, page, sheet.viewport)
-            .map_or(0, |c| c.char_offset_end.saturating_sub(1).max(c.char_offset_start));
-        let reader = self.reader.as_ref()?;
-        let (_, entry) = &reader.contents[entry_at(&reader.contents, &reader.toc_places, (chapter, offset))?];
-        let title = entry.title.trim();
-        (!title.is_empty()).then(|| title.to_string())
-    }
-
     // ── Drawing ──────────────────────────────────────────────────────────────
 
     pub(crate) fn draw_phone_reading(&mut self) {
@@ -347,17 +333,23 @@ impl App {
             return;
         };
         let moved = Sheet { x: sheet.x.map(|x| x + shift), ..sheet.clone() };
-        self.draw_leaf(leaf, 0, &moved, None);
+        self.draw_leaf(leaf, 0, &moved);
         self.draw_stars((chapter, page), &moved);
         self.draw_phone_ribbon(leaf, shift, sheet);
         // While a finger is on the line, the words follow it and not the page.
         if self.phone.seek.is_none() && self.aloud.is_none() {
-            self.draw_foot((chapter, page), shift, pages);
+            self.draw_foot((chapter, page), shift, sheet, pages);
         }
     }
 
     /// The chapter and the number of a page.
-    fn draw_foot(&mut self, (chapter, page): (u32, u32), shift: f32, pages: Option<&[u32]>) {
+    fn draw_foot(
+        &mut self,
+        (chapter, page): (u32, u32),
+        shift: f32,
+        sheet: &Sheet,
+        pages: Option<&[u32]>,
+    ) {
         let quiet = self.palette().quiet;
         let Some(index) = self.current_index() else { return };
         let title = self.lib.books[index].title.clone();
@@ -366,7 +358,7 @@ impl App {
             place_words(before + page + 1, pages.iter().sum(), &title)
         });
         let left = self.cv.width - SIDE - self.text_width(&words, SMALL);
-        let name = self.chapter_name((chapter, page)).unwrap_or_else(|| title.clone());
+        let name = self.chapter_name((chapter, page), sheet).unwrap_or_else(|| title.clone());
         let name = self.cv.setter.shorten(&name, SMALL, left - SIDE - 24.0);
         self.cv.text_in(shift + SIDE, self.number_top(), 26.0, &name, SMALL, quiet);
         self.cv.text_in(shift + left, self.number_top(), 26.0, &words, SMALL, quiet);
@@ -392,7 +384,7 @@ impl App {
         let area = Rect::new(left, y - 20.0, right - left, 52.0);
         self.tracks.push((area, Track::Book));
         if let Some(place) = self.phone.seek.and_then(|part| Self::page_at(part, pages)) {
-            self.draw_foot(place, 0.0, Some(pages));
+            self.draw_foot(place, 0.0, sheet, Some(pages));
         }
     }
 

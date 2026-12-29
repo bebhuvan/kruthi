@@ -318,34 +318,36 @@ impl Library {
         self.index(book_id).map(|i| &self.books[i])
     }
 
-    /// The shelves from top to bottom. Every book is on exactly one of them.
+    /// The shelves from top to bottom. Reading and Finished also appear on their own rows, while
+    /// every named shelf keeps all the books put on it.
     pub fn rows(&self) -> Vec<Row> {
         let mut now: Vec<usize> =
             (0..self.books.len()).filter(|&i| self.books[i].is_being_read()).collect();
         now.sort_by_key(|&i| {
             std::cmp::Reverse(self.books[i].progress.as_ref().map_or(0, |p| p.updated_at))
         });
-        let is_on = |book: &Book, shelf: Option<&str>| {
-            let known = book.card.shelf_id.as_deref();
-            book.progress.is_none() && known == shelf
-        };
-        let on = |shelf: Option<&str>| -> Vec<usize> {
-            (0..self.books.len()).filter(|&i| is_on(&self.books[i], shelf)).collect()
-        };
         let mut rows = Vec::new();
         if !now.is_empty() {
             rows.push(Row { kind: ShelfKind::Now, name: "Reading".into(), books: now });
         }
-        let mut new = on(None);
+        let mut new: Vec<usize> = (0..self.books.len())
+            .filter(|&i| {
+                let book = &self.books[i];
+                book.progress.is_none() && book.card.shelf_id.is_none()
+            })
+            .collect();
         if !new.is_empty() {
             new.sort_by_key(|&i| std::cmp::Reverse(self.books[i].added_at));
             rows.push(Row { kind: ShelfKind::New, name: "New".into(), books: new });
         }
         for shelf in &self.shelves {
+            let books = (0..self.books.len())
+                .filter(|&i| self.books[i].card.shelf_id.as_deref() == Some(shelf.id.as_str()))
+                .collect();
             rows.push(Row {
                 kind: ShelfKind::Named(shelf.id.clone()),
                 name: shelf.name.clone(),
-                books: on(Some(&shelf.id)),
+                books,
             });
         }
         let mut finished: Vec<usize> =
@@ -361,14 +363,6 @@ impl Library {
     /// Whether no book belongs to a shelf, not even one that is being read or finished.
     pub fn is_unused(&self, shelf_id: &str) -> bool {
         !self.books.iter().any(|b| b.card.shelf_id.as_deref() == Some(shelf_id))
-    }
-
-    /// How many books of a shelf are on Reading and Finished for the time being.
-    pub fn elsewhere_on(&self, shelf_id: &str) -> (usize, usize) {
-        let belongs = |b: &&Book| b.card.shelf_id.as_deref() == Some(shelf_id);
-        let reading = self.books.iter().filter(belongs).filter(|b| b.is_being_read()).count();
-        let finished = self.books.iter().filter(belongs).filter(|b| b.is_finished()).count();
-        (reading, finished)
     }
 
     /// Books that belong to a shelf, including those on Reading or Finished.

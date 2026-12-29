@@ -372,13 +372,19 @@ fn run_beside(command: &mut std::process::Command) -> bool {
 
 fn named_key(key: &NamedKey, shift: bool) -> Option<Key> {
     Some(match key {
+        NamedKey::ArrowLeft if shift => Key::SelectLeft,
         NamedKey::ArrowLeft => Key::Left,
+        NamedKey::ArrowRight if shift => Key::SelectRight,
         NamedKey::ArrowRight => Key::Right,
+        NamedKey::ArrowUp if shift => Key::SelectUp,
         NamedKey::ArrowUp => Key::Up,
+        NamedKey::ArrowDown if shift => Key::SelectDown,
         NamedKey::ArrowDown => Key::Down,
         NamedKey::PageUp => Key::PageUp,
         NamedKey::PageDown => Key::PageDown,
+        NamedKey::Home if shift => Key::SelectHome,
         NamedKey::Home => Key::Home,
+        NamedKey::End if shift => Key::SelectEnd,
         NamedKey::End => Key::End,
         NamedKey::Enter => Key::Enter,
         NamedKey::Escape => Key::Escape,

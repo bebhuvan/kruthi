@@ -67,6 +67,12 @@ pub enum Key {
     PageDown,
     Home,
     End,
+    SelectLeft,
+    SelectRight,
+    SelectUp,
+    SelectDown,
+    SelectHome,
+    SelectEnd,
     Enter,
     Escape,
     Backspace,
@@ -240,15 +246,58 @@ pub(crate) struct Field {
     pub text: String,
     /// Byte position of the caret.
     pub caret: usize,
+    /// Byte position where a selection began, if words are chosen.
+    pub anchor: Option<usize>,
 }
 
 impl Field {
     pub fn new(text: &str) -> Self {
-        Self { text: text.to_string(), caret: text.len() }
+        Self { text: text.to_string(), caret: text.len(), anchor: None }
+    }
+
+    pub fn selection(&self) -> Option<Range<usize>> {
+        let anchor = self.anchor.filter(|&a| a != self.caret)?;
+        Some(anchor.min(self.caret)..anchor.max(self.caret))
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selection().and_then(|r| self.text.get(r))
+    }
+
+    pub fn select_all(&mut self) {
+        if !self.text.is_empty() {
+            self.anchor = Some(0);
+            self.caret = self.text.len();
+        }
+    }
+
+    pub fn delete_selection(&mut self) -> bool {
+        let Some(range) = self.selection() else {
+            self.anchor = None;
+            return false;
+        };
+        self.text.replace_range(range.clone(), "");
+        self.caret = range.start;
+        self.anchor = None;
+        true
+    }
+
+    pub fn move_to(&mut self, to: usize, select: bool) {
+        if select {
+            let anchor = *self.anchor.get_or_insert(self.caret);
+            self.caret = to;
+            if self.caret == anchor {
+                self.anchor = None;
+            }
+        } else {
+            self.anchor = None;
+            self.caret = to;
+        }
     }
 
     /// Returns whether there was room for all of it, up to `limit` letters and signs.
     fn insert(&mut self, text: &str, limit: usize) -> bool {
+        self.delete_selection();
         let room = limit.saturating_sub(self.text.chars().count());
         let mut rest = text.chars().filter_map(in_paragraph);
         let text: String = rest.by_ref().take(room).collect();
@@ -268,11 +317,24 @@ impl Field {
     /// Returns `false` for a key that means nothing here.
     fn key(&mut self, key: Key) -> bool {
         match key {
-            Key::Left => self.caret = self.before(),
-            Key::Right => self.caret = self.after(),
-            Key::Home => self.caret = 0,
-            Key::End => self.caret = self.text.len(),
+            Key::Left => {
+                let to = self.selection().map_or_else(|| self.before(), |s| s.start);
+                self.move_to(to, false);
+            }
+            Key::Right => {
+                let to = self.selection().map_or_else(|| self.after(), |s| s.end);
+                self.move_to(to, false);
+            }
+            Key::Home => self.move_to(0, false),
+            Key::End => self.move_to(self.text.len(), false),
+            Key::SelectLeft => self.move_to(self.before(), true),
+            Key::SelectRight => self.move_to(self.after(), true),
+            Key::SelectHome => self.move_to(0, true),
+            Key::SelectEnd => self.move_to(self.text.len(), true),
             Key::Backspace => {
+                if self.delete_selection() {
+                    return true;
+                }
                 // One sign at a time, so that a vowel sign can be corrected.
                 let last = self.text[..self.caret].char_indices().next_back();
                 let from = last.map_or(0, |(i, _)| i);
@@ -280,6 +342,9 @@ impl Field {
                 self.caret = from;
             }
             Key::WordBackspace => {
+                if self.delete_selection() {
+                    return true;
+                }
                 let trimmed = self.text[..self.caret].trim_end();
                 let is_break = |c: char| c.is_whitespace() || matches!(c, '-' | '—' | '–' | '/');
                 let from = trimmed
@@ -291,6 +356,9 @@ impl Field {
                 self.caret = from;
             }
             Key::Delete => {
+                if self.delete_selection() {
+                    return true;
+                }
                 let to = self.after();
                 self.text.replace_range(self.caret..to, "");
             }
@@ -429,6 +497,7 @@ pub struct App {
     pub(crate) field: Option<FieldId>,
     pub(crate) fields: HashMap<FieldId, Field>,
     field_areas: HashMap<FieldId, (Rect, Type, f32)>,
+    dragging_field: Option<FieldId>,
     typing: Option<Typing>,
     /// See [`Input::Compose`].
     pub(crate) composing: String,
@@ -515,6 +584,7 @@ impl App {
             field: None,
             fields: HashMap::new(),
             field_areas: HashMap::new(),
+            dragging_field: None,
             typing: None,
             composing: String::new(),
             caret_area: None,
@@ -1007,7 +1077,8 @@ impl App {
     /// A field with what an input method is putting together at its caret.
     pub(crate) fn composed_field(&mut self, id: FieldId) -> Field {
         let mut field = self.fields.entry(id).or_default().clone();
-        if self.field == Some(id) {
+        if self.field == Some(id) && !self.composing.is_empty() {
+            field.delete_selection();
             field.text.insert_str(field.caret, &self.composing);
             field.caret += self.composing.len();
         }
@@ -1025,6 +1096,13 @@ impl App {
         let shift = if is_active { (to_caret + 4.0 - area.w).max(0.0) } else { 0.0 };
         self.field_areas.insert(id, (area, t, shift));
         self.cv.push_clip(Rect::new(area.x - 4.0, area.y - area.h, area.w + 8.0, area.h * 3.0));
+        let selection = is_active.then(|| field.selection()).flatten();
+        if let Some(sel) = &selection {
+            let from = area.x - shift + self.text_width(&field.text[..sel.start], t);
+            let to = area.x - shift + self.text_width(&field.text[..sel.end], t);
+            let mark = Rect::new(from, baseline - t.size * 0.78, (to - from).max(2.0), t.size * 1.04);
+            self.cv.fill(mark, ink.faded(0.14));
+        }
         if field.text.is_empty() {
             self.cv.text(area.x, baseline, hint, t, quiet);
         } else if !is_active && self.text_width(&field.text, t) > area.w {
@@ -1040,7 +1118,9 @@ impl App {
                 (t.size / 32.0).clamp(1.5, 4.0),
                 t.size * 0.86,
             );
-            self.cv.fill(caret, ink);
+            if selection.is_none() {
+                self.cv.fill(caret, ink);
+            }
             self.caret_area = Some(caret);
             if !self.composing.is_empty() {
                 let from = field.caret - self.composing.len();
@@ -1066,6 +1146,7 @@ impl App {
         let red = self.palette().red;
         let t = self.typed();
         let field = self.composed_field(id);
+        let selection = (self.field == Some(id)).then(|| field.selection()).flatten();
         let at = line_at(&lines, field.caret);
         let room = (area.h / leading).round().max(1.0) as usize;
         let first = (at + 1).saturating_sub(room);
@@ -1079,12 +1160,26 @@ impl App {
         for (i, line) in typing.lines.iter().enumerate().skip(first).take(room) {
             let y = area.y + (i - first) as f32 * leading;
             let x = self.typed_x(&typing, &field.text, i);
+            let baseline = y + self.cv.setter.baseline(t, leading);
+            if let Some(sel) = selection.as_ref().filter(|s| s.start < line.end && s.end > line.start) {
+                let from = sel.start.max(line.start);
+                let mut to = sel.end.min(line.end);
+                if typing.is_right && i + 1 < typing.lines.len() {
+                    let trimmed = line.start + field.text[line.clone()].trim_end().len();
+                    to = to.min(trimmed);
+                }
+                let left = x + self.text_width(&field.text[line.start..from], t);
+                let width = self.text_width(&field.text[from..to.max(from)], t).max(2.0);
+                let mark = Rect::new(left, baseline - t.size * 0.78, width, t.size * 1.04);
+                self.cv.fill(mark, red.faded(0.16));
+            }
             self.cv.text_in(x, y, leading, &field.text[line.clone()], t, red);
             if i == at {
                 let x = x + self.text_width(&field.text[line.start..field.caret], t);
-                let baseline = y + self.cv.setter.baseline(t, leading);
                 let caret = Rect::new(x, baseline - t.size * 0.76, 1.5, t.size * 0.98);
-                self.cv.fill(caret, red);
+                if selection.is_none() {
+                    self.cv.fill(caret, red);
+                }
                 self.caret_area = Some(caret);
                 if !composing.is_empty() {
                     let width = self.text_width(&composing, t);
@@ -1118,7 +1213,7 @@ impl App {
     }
 
     /// Move the caret to the place in a line that is nearest to `x`.
-    fn put_caret(&mut self, id: FieldId, line: usize, x: f32) {
+    fn put_caret(&mut self, id: FieldId, line: usize, x: f32, select: bool) {
         if !self.composing.is_empty() {
             return; // The lines are not those of the text yet.
         }
@@ -1135,12 +1230,37 @@ impl App {
         let caret = places.min_by(|a, b| distance(a).total_cmp(&distance(b)));
         let caret = range.start + caret.unwrap_or(0);
         if let Some(field) = self.fields.get_mut(&id) {
-            field.caret = caret;
+            field.move_to(caret, select);
+        }
+    }
+
+    /// Put or extend the caret in a field at `(x, y)`.
+    fn place_field_caret(&mut self, id: FieldId, x: f32, y: f32, select: bool) {
+        if id == FieldId::Note {
+            let Some(typing) = &self.typing else { return };
+            if typing.lines.is_empty() {
+                return;
+            }
+            let row = ((y - typing.area.y) / typing.leading).floor().max(0.0) as usize;
+            let line = (typing.first + row).min(typing.lines.len() - 1);
+            return self.put_caret(id, line, x, select);
+        }
+        if !self.composing.is_empty() {
+            return;
+        }
+        let Some((area, t, shift)) = self.field_areas.get(&id).copied() else { return };
+        let Some(text) = self.fields.get(&id).map(|f| f.text.clone()) else { return };
+        let from = area.x - shift;
+        let places = letters(&text).map(|(i, _)| i).chain([text.len()]);
+        let distance = |i: &usize| (from + self.text_width(&text[..*i], t) - x).abs();
+        let caret = places.min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap_or(text.len());
+        if let Some(field) = self.fields.get_mut(&id) {
+            field.move_to(caret, select);
         }
     }
 
     /// One line up or down in a text of several lines.
-    fn move_caret(&mut self, id: FieldId, by: i32) {
+    fn move_caret(&mut self, id: FieldId, by: i32, select: bool) {
         if !self.composing.is_empty() {
             return; // The lines are not those of the text yet.
         }
@@ -1150,13 +1270,13 @@ impl App {
         if to < 0 || to as usize >= typing.lines.len() {
             let end = field.text.len();
             if let Some(field) = self.fields.get_mut(&id) {
-                field.caret = if by < 0 { 0 } else { end };
+                field.move_to(if by < 0 { 0 } else { end }, select);
             }
             return;
         }
         let before = &field.text[typing.lines[at].start..field.caret];
         let x = self.typed_x(typing, &field.text, at) + self.text_width(before, self.typed());
-        self.put_caret(id, to as usize, x);
+        self.put_caret(id, to as usize, x, select);
     }
 
     /// Draw the cover of a book, or its colour until the picture is ready.
@@ -1262,6 +1382,11 @@ impl App {
                     self.dirty = true;
                     return;
                 }
+                if let Some(id) = self.dragging_field {
+                    self.place_field_caret(id, x, y, true);
+                    self.dirty = true;
+                    return;
+                }
                 self.point_at(x, y);
                 let is_dragging = self.reader.as_ref().is_some_and(|r| r.marks.is_dragging());
                 self.drag_to(x, y);
@@ -1274,6 +1399,7 @@ impl App {
             }
             Input::Leave => {
                 self.active_track = None;
+                self.dragging_field = None;
                 let old = self.mouse.take();
                 if old.is_some_and(|(ox, oy)| self.hover_areas.iter().any(|r| r.has(ox, oy))) {
                     self.dirty = true;
@@ -1281,6 +1407,7 @@ impl App {
             }
             Input::Press => {
                 self.chosen = None;
+                self.dragging_field = None;
                 if let Some((x, y)) = self.mouse {
                     let hit = self.tracks.iter().find(|(area, track)| {
                         *track == Track::Size
@@ -1295,6 +1422,14 @@ impl App {
                 }
                 let zone = self.mouse.and_then(|(x, y)| self.zone_at(x, y)).cloned();
                 self.pressed = zone.map(|z| z.action);
+                if let (Some(Action::Focus(id)), Some((x, y))) = (self.pressed.clone(), self.mouse) {
+                    if self.field == Some(id) {
+                        self.place_field_caret(id, x, y, false);
+                        self.dragging_field = Some(id);
+                        self.pressed = None;
+                        return;
+                    }
+                }
                 // Pressing anything else ends the naming of a shelf.
                 if self.field == Some(FieldId::ShelfName)
                     && matches!(self.screen, Screen::Edit(_) | Screen::Shelves | Screen::Shelf(_))
@@ -1320,6 +1455,9 @@ impl App {
             Input::Release => {
                 let pressed = self.pressed.take();
                 if self.active_track.take().is_some() {
+                    return;
+                }
+                if self.dragging_field.take().is_some() {
                     return;
                 }
                 if self.end_drag() {
@@ -1478,6 +1616,39 @@ impl App {
             Key::FullScreen => return self.requests.push(Request::ToggleFullScreen),
             Key::Command('q' | 'w') => return self.requests.push(Request::Quit),
             Key::Command('o') => return self.requests.push(Request::PickFiles),
+            Key::Command('a') if self.field.is_some() => {
+                self.composing.clear();
+                if let Some(field) = self.field.and_then(|id| self.fields.get_mut(&id)) {
+                    field.select_all();
+                }
+                return;
+            }
+            Key::Command('c') if self.field.is_some() => {
+                if let Some(text) = self
+                    .field
+                    .and_then(|id| self.fields.get(&id))
+                    .and_then(Field::selected_text)
+                    .map(str::to_string)
+                {
+                    self.requests.push(Request::Copy(text));
+                }
+                return;
+            }
+            Key::Command('x') if self.field.is_some() => {
+                if let Some(id) = self.field {
+                    self.composing.clear();
+                    let cut = self.fields.get_mut(&id).and_then(|field| {
+                        let text = field.selected_text()?.to_string();
+                        field.delete_selection();
+                        Some(text)
+                    });
+                    if let Some(text) = cut {
+                        self.requests.push(Request::Copy(text));
+                        self.field_changed(id);
+                    }
+                }
+                return;
+            }
             Key::Command('v') if self.field.is_some() => return self.requests.push(Request::Paste),
             Key::Command('c') if self.screen == Screen::Reading => return self.copy_passage(),
             Key::Command('f') if self.screen != Screen::Reading => return self.go(Screen::All),
@@ -1494,8 +1665,12 @@ impl App {
             _ => self.chosen = None,
         }
         if let Some(id) = self.field {
-            if id == FieldId::Note && matches!(key, Key::Up | Key::Down) {
-                return self.move_caret(id, if key == Key::Up { -1 } else { 1 });
+            if id == FieldId::Note
+                && matches!(key, Key::Up | Key::Down | Key::SelectUp | Key::SelectDown)
+            {
+                let by = if matches!(key, Key::Up | Key::SelectUp) { -1 } else { 1 };
+                let select = matches!(key, Key::SelectUp | Key::SelectDown);
+                return self.move_caret(id, by, select);
             }
             if let Some(field) = self.fields.get_mut(&id) {
                 let before = field.text.clone();
@@ -1752,7 +1927,12 @@ impl App {
                 self.reload();
             }
             Action::Step(by) => {
-                let order: Vec<usize> = self.lib.rows().into_iter().flat_map(|r| r.books).collect();
+                let mut order = Vec::new();
+                for index in self.lib.rows().into_iter().flat_map(|r| r.books) {
+                    if !order.contains(&index) {
+                        order.push(index);
+                    }
+                }
                 let is_current = |&i: &usize| Some(&self.lib.books[i].id) == self.current.as_ref();
                 let at = order.iter().position(is_current).unwrap_or(0) as i32;
                 if !order.is_empty() {
@@ -1913,10 +2093,8 @@ impl App {
                     self.field = Some(id);
                 }
                 if id == FieldId::Note {
-                    let (Some(typing), Some((x, y))) = (&self.typing, self.mouse) else { return };
-                    let row = ((y - typing.area.y) / typing.leading).max(0.0) as usize;
-                    let line = (typing.first + row).min(typing.lines.len() - 1);
-                    return self.put_caret(id, line, x);
+                    let Some((x, y)) = self.mouse else { return };
+                    return self.place_field_caret(id, x, y, false);
                 }
                 if id == FieldId::ShelfName && matches!(self.screen, Screen::Edit(_)) {
                     self.scroll_to(ScrollId::Edit, f32::MAX / 4.0);
@@ -1938,12 +2116,12 @@ impl App {
                         places.min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap_or(text.len())
                     };
                     if let Some(field) = self.fields.get_mut(&id) {
-                        field.caret = caret;
+                        field.move_to(caret, false);
                     }
                     return;
                 }
                 if let Some(field) = self.fields.get_mut(&id) {
-                    field.caret = field.text.len();
+                    field.move_to(field.text.len(), false);
                 }
             }
             Action::TurnBack => self.turn(-1),

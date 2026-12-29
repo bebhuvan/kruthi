@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use super::{capital, count_words, ease, elsewhere_words, in_words, removed_shelf_words, Spines, NAME, RED};
+use super::{capital, count_words, ease, in_words, removed_shelf_words, Spines, NAME, RED};
 use crate::app::{Action, App, FieldId, Request, Screen, ScrollId, Zone};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::covers::{Cover, PLAIN, PLAIN_RATIO};
@@ -65,8 +65,11 @@ impl App {
             0 => 176.0,
             _ => 116.0,
         };
-        let below = |row: &Row| if row.kind == ShelfKind::Now { 70.0 } else { 52.0 };
-        let height = |app: &App, i: usize, row: &Row| HEAD + tall(app, i, row) + below(row) + 26.0;
+        let has_places = |app: &App, row: &Row| {
+            row.books.iter().any(|&i| app.lib.books[i].is_being_read())
+        };
+        let below = |app: &App, row: &Row| if has_places(app, row) { 70.0 } else { 52.0 };
+        let height = |app: &App, i: usize, row: &Row| HEAD + tall(app, i, row) + below(app, row) + 26.0;
         let is_naming = self.field == Some(FieldId::ShelfName);
         let has_banner = self.removed_shelf.is_some() || (!is_naming && self.notice.is_some());
         let start = self.down(if has_banner { 150.0 } else { 110.0 });
@@ -224,15 +227,7 @@ impl App {
             _ => None,
         };
         let is_naming = named_id.is_some() && self.field == Some(FieldId::ShelfName);
-        let elsewhere = named_id.as_deref().and_then(|id| {
-            let (reading, finished) = self.lib.elsewhere_on(id);
-            elsewhere_words(reading, finished)
-        });
-        let note = self
-            .notice
-            .clone()
-            .map(|words| (words, RED))
-            .or_else(|| elsewhere.map(|words| (words, palette.quiet)));
+        let note = self.notice.clone().map(|words| (words, RED));
         let room = (w - 2.0 * SIDE).max(60.0);
         let note_lines = note
             .as_ref()

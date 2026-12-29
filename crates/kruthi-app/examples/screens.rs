@@ -133,6 +133,7 @@ fn main() {
                 "tab" => Key::Tab,
                 "end" => Key::End,
                 "home" => Key::Home,
+                "select-all" => Key::Command('a'),
                 other => panic!("no key {other}"),
             })),
             "wait" => {

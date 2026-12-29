@@ -205,7 +205,7 @@ impl App {
             units += c.len_utf16();
             side.extend(super::in_paragraph(c));
         }
-        let field = Field { caret: before.len(), text: before + &after };
+        let field = Field { caret: before.len(), text: before + &after, anchor: None };
         if self.fields.insert(id, field.clone()).is_none_or(|old| old.text != field.text) {
             self.field_changed(id);
         }
