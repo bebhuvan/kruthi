@@ -328,10 +328,10 @@ xkbcommon-dl 0.4.2  (MIT)  https://github.com/rust-windowing/xkbcommon-dl
 xkeysym 0.2.1  (MIT OR Apache-2.0 OR Zlib)  https://github.com/notgull/xkeysym
 yoke 0.8.4  (Unicode-3.0)  https://github.com/unicode-org/icu4x
 yoke-derive 0.8.4  (Unicode-3.0)  https://github.com/unicode-org/icu4x
-zbus 5.19.0  (MIT)  https://github.com/z-galaxy/zbus/
+zbus 5.19.1  (MIT)  https://github.com/z-galaxy/zbus/
 zbus-lockstep 0.5.2  (MIT)  https://github.com/luukvanderduim/zbus-lockstep
 zbus-lockstep-macros 0.5.2  (MIT)  https://github.com/luukvanderduim/zbus-lockstep
-zbus_macros 5.19.0  (MIT)  https://github.com/z-galaxy/zbus/
+zbus_macros 5.19.1  (MIT)  https://github.com/z-galaxy/zbus/
 zbus_names 4.3.5  (MIT)  https://github.com/z-galaxy/zbus/
 zbus_xml 5.2.1  (MIT)  https://github.com/z-galaxy/zbus/
 zcheapstr 1.4.0  (MIT)  https://github.com/z-galaxy/zcheapstr/
@@ -8977,7 +8977,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 ================================================================================
-For zbus 5.19.0, zbus_macros 5.19.0, zbus_names 4.3.5, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1:
+For zbus 5.19.1, zbus_macros 5.19.1, zbus_names 4.3.5, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1:
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
