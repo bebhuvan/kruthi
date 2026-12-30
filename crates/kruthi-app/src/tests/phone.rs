@@ -671,3 +671,117 @@ fn compact_phones_fit_mark_tools_and_arrivals_choices() {
         assert!(remove.x + remove.w <= f32::from(w) + 2.0, "{w}x{h}: {remove:?}");
     }
 }
+
+#[test]
+fn bottom_highlights_on_pages_with_paragraphs_stay_visible_above_the_picker() {
+    let home = Home::new("bottom-highlight-visible");
+    let mut app = open(&home);
+    app.set_insets(Insets { top: 32.0, bottom: 24.0, keyboard: 0.0 });
+    receive(&mut app, vec![home.long_book()]);
+    assert_eq!(app.screen(), &Screen::Reading);
+
+    // Check across several pages with paragraph gaps that highlighting the very bottom words of the
+    // page always raises the page far enough that `last_whole_line` keeps the passage visible.
+    for page_index in [0_u32, 1, 2] {
+        app.close_what_covers_the_page();
+        app.reader.as_mut().unwrap().at = crate::reader::Leaf::Page { chapter: 0, page: page_index };
+        draw_at(&mut app, 384, 854);
+        let id = app.lib.books[0].id.clone();
+        let sheet = app.sheet();
+        let content = app.engine.get_page(&id, 0, page_index, sheet.viewport).unwrap();
+        let end = content.char_offset_end.saturating_sub(1);
+        let start = end.saturating_sub(18);
+        let mark = app.engine.create_highlight_from_range(&id, 0, start, end, "yellow").unwrap();
+        app.close_reader();
+        app.open_reader(&id, false);
+        app.reader.as_mut().unwrap().at = crate::reader::Leaf::Page { chapter: 0, page: page_index };
+        draw_at(&mut app, 384, 854);
+
+        app.open_mark(&mark.id);
+        draw_at(&mut app, 384, 854);
+        assert!(app.phone.raised > 0.0, "page {page_index} was not raised");
+
+        let swatch_top = app
+            .zones
+            .iter()
+            .find(|z| z.action == Action::Mark(Colour::Green))
+            .unwrap()
+            .area
+            .y;
+        let raised_sheet = app.sheet();
+        let rects = app
+            .engine
+            .passage_rects(&id, 0, page_index, raised_sheet.viewport, start, end)
+            .unwrap();
+        let last = rects.last().unwrap();
+        let passage_bottom = raised_sheet.top + last.y + last.height;
+        assert!(
+            passage_bottom <= swatch_top - 8.0,
+            "page {page_index}: passage bottom {passage_bottom} hidden by picker at {swatch_top}"
+        );
+
+        // Changing colour while raised updates the mark and keeps it visible above the swatches.
+        let (gx, gy) = place_of(&app, |a| *a == Action::Mark(Colour::Green));
+        app.touch(Touch::Down, gx, gy, 0.0);
+        app.touch(Touch::Up, gx, gy, 0.05);
+        draw_at(&mut app, 384, 854);
+        assert_eq!(
+            app.reader.as_ref().unwrap().marks.all.iter().find(|m| m.id == mark.id).unwrap().colour,
+            Colour::Green
+        );
+
+        // Opening the note editor with the soft keyboard lifts the passage above the note sheet too.
+        app.open_mark(&mark.id);
+        draw_at(&mut app, 384, 854);
+        let (nx, ny) = place_of(&app, |a| *a == Action::WriteOnPassage);
+        app.touch(Touch::Down, nx, ny, 0.0);
+        app.touch(Touch::Up, nx, ny, 0.05);
+        app.set_insets(Insets { top: 32.0, bottom: 24.0, keyboard: 300.0 });
+        draw_at(&mut app, 384, 854);
+        let done_top = app
+            .zones
+            .iter()
+            .find(|z| z.action == Action::FinishNote)
+            .unwrap()
+            .area
+            .y;
+        let note_sheet = app.sheet();
+        let last = app
+            .engine
+            .passage_rects(&id, 0, page_index, note_sheet.viewport, start, end)
+            .unwrap()
+            .into_iter()
+            .last()
+            .unwrap();
+        assert!(
+            note_sheet.top + last.y + last.height <= done_top,
+            "page {page_index}: passage hidden behind note editor ({} > {})",
+            note_sheet.top + last.y + last.height,
+            done_top
+        );
+        app.leave_field();
+        app.set_insets(Insets { top: 32.0, bottom: 24.0, keyboard: 0.0 });
+    }
+
+    // Narrow single-page desktop windows also raise bottom highlights above the bottom mark bar.
+    app.set_insets(Insets::default());
+    app.close_what_covers_the_page();
+    draw_at(&mut app, 760, 620);
+    let id = app.lib.books[0].id.clone();
+    let sheet = app.sheet();
+    let crate::reader::Leaf::Page { chapter, page } = app.reader.as_ref().unwrap().at else {
+        panic!("expected text page");
+    };
+    let content = app.engine.get_page(&id, chapter, page, sheet.viewport).unwrap();
+    let end = content.char_offset_end.saturating_sub(1);
+    let start = end.saturating_sub(18);
+    let mark = app.engine.create_highlight_from_range(&id, chapter, start, end, "yellow").unwrap();
+    app.engine.update_highlight_note(&mark.id, "A long note on the bottom line of a narrow desktop window that expands the bottom bar.").unwrap();
+    app.close_reader();
+    app.open_reader(&id, false);
+    app.reader.as_mut().unwrap().at = crate::reader::Leaf::Page { chapter, page };
+    draw_at(&mut app, 760, 620);
+    app.open_mark(&mark.id);
+    draw_at(&mut app, 760, 620);
+    assert!(app.phone.raised > 0.0, "narrow desktop page should raise clear of bottom bar");
+}

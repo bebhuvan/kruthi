@@ -117,7 +117,8 @@ fn a_damaged_copy_is_repaired_by_adding_the_book_again() {
 #[test]
 fn a_library_that_was_moved_still_opens() {
     let home = Home::new("moved");
-    let app = read(&home, &home.long_book());
+    let mut app = read(&home, &home.long_book());
+    while app.wait_for_work() {}
     drop(app);
     std::fs::rename(home.0.join("library"), home.0.join("elsewhere")).unwrap();
     let app = App::new(Folders::new(home.0.join("elsewhere")).unwrap(), Arc::new(|| {})).unwrap();

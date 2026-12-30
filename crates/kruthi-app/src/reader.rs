@@ -186,11 +186,11 @@ pub(crate) struct Sheet {
     /// Left edges of the text of both pages.
     x: [f32; 2],
     /// Top of the text.
-    top: f32,
+    pub(crate) top: f32,
     width: f32,
     /// From one line to the next.
     leading: f32,
-    viewport: Viewport,
+    pub(crate) viewport: Viewport,
     pub style: ReaderStyle,
     key: String,
 }
@@ -245,8 +245,8 @@ impl App {
             (width, [(w - width) * 0.5; 2])
         };
         let (width, x) = (width.floor(), x.map(f32::round));
-        let top = TOP + self.phone.insets.top;
-        let lines = ((h - top - 88.0) / leading).floor().max(4.0);
+        let base_top = TOP + self.phone.insets.top;
+        let lines = ((h - base_top - 88.0) / leading).floor().max(4.0);
         let scale = if self.open_book_is_kannada() { 1.0 } else { self.settings.face.scale() };
         let size = size * scale;
         let viewport = Viewport {
@@ -261,6 +261,7 @@ impl App {
         };
         let style = self.page_style(size, leading, width);
         let key = self.page_key(width, lines);
+        let top = base_top - self.phone.raised;
         Sheet { is_double, x, top, width, leading, viewport, style, key }
     }
 
@@ -326,6 +327,7 @@ impl App {
     }
 
     fn try_open(&mut self, book_id: &str, from_start: bool) -> Result<(), KruthiError> {
+        self.phone.raised = 0.0;
         let file = self.lib.get(book_id).map(|b| b.file.clone()).unwrap_or_default();
         let summary = self.engine.open_book(&file.to_string_lossy())?;
         let id = summary.book_id;
@@ -409,6 +411,7 @@ impl App {
             return;
         }
         self.stop_aloud();
+        self.phone.raised = 0.0;
         self.save_place();
         if let Some(reader) = self.reader.take() {
             self.engine.close_book(&reader.book_id);
@@ -816,7 +819,8 @@ impl App {
     // ── Drawing ──────────────────────────────────────────────────────────────
 
     pub(crate) fn draw_reading(&mut self) {
-        let sheet = self.sheet();
+        let mut covered = self.raise_desktop_page();
+        let mut sheet = self.sheet();
         self.engine.set_reader_style(sheet.style.clone());
         let has_cover = self.current_index().is_some_and(|i| self.lib.books[i].cover_is_picture());
         let Some(reader) = &mut self.reader else { return self.go(Screen::Shelves) };
@@ -833,6 +837,8 @@ impl App {
                 let place = reader.place;
                 self.show_place(place, &sheet);
             }
+            covered = self.raise_desktop_page();
+            sheet = self.sheet();
         }
         let Some(reader) = &self.reader else { return };
         let (at, panel) = (reader.at, reader.panel);
@@ -842,18 +848,31 @@ impl App {
 
         let has_list = matches!(panel, Some(Panel::Contents | Panel::Find));
         if !has_list || sheet.is_double {
+            let base_top = TOP + self.phone.insets.top;
+            let draw_clipped_leaf = |app: &mut Self, leaf: Leaf, side: usize| {
+                if let Some(covered) = covered {
+                    let end = app.last_whole_line(leaf, &sheet, covered - 4.0);
+                    app.cv.push_clip(Rect::new(0.0, base_top, w, (end - base_top).max(0.0)));
+                    app.draw_leaf(leaf, side, &sheet);
+                    app.cv.pop_clip();
+                } else {
+                    app.draw_leaf(leaf, side, &sheet);
+                }
+            };
             let mut shown = vec![(at, 0)];
-            self.draw_leaf(at, 0, &sheet);
+            draw_clipped_leaf(self, at, 0);
             if sheet.is_double && !has_list {
                 if let Some(right) = self.after(at, &sheet) {
-                    self.draw_leaf(right, 1, &sheet);
+                    draw_clipped_leaf(self, right, 1);
                     shown.push((right, 1));
                 }
             }
-            if !self.is_phone() && self.aloud.is_none() {
-                self.draw_reading_foot(&shown, &sheet, has_list, pages.as_deref());
+            if covered.is_none() {
+                if !self.is_phone() && self.aloud.is_none() {
+                    self.draw_reading_foot(&shown, &sheet, has_list, pages.as_deref());
+                }
+                self.draw_read_line(h - READ_LINE, &sheet);
             }
-            self.draw_read_line(h - READ_LINE, &sheet);
             if self.aloud.is_some() {
                 self.draw_aloud(&sheet);
             }

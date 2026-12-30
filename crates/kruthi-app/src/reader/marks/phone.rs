@@ -31,6 +31,7 @@ impl App {
 
     /// Put away what can be done with a passage. Returns whether that was shown.
     pub(in crate::reader) fn close_marks(&mut self) -> bool {
+        self.phone.raised = 0.0;
         if self.is_writing() {
             self.leave_field();
             return true;
@@ -155,26 +156,14 @@ impl App {
     /// Move the page up as far as it takes to see the open passage. Returns the top of what
     /// covers the page.
     pub(in crate::reader) fn raise_page(&mut self) -> Option<f32> {
+        self.phone.raised = 0.0;
         if self.reader.as_ref().is_some_and(|r| r.marks.is_choosing()) {
             return None; // Not while a finger is on it.
         }
-        self.phone.raised = 0.0;
-        let (top, (on, start, end)) = self.covered()?;
-        let reader = self.reader.as_ref()?;
-        let Leaf::Page { chapter, page } = reader.at else { return Some(top) };
-        if chapter != on {
-            return Some(top);
-        }
-        let (id, sheet) = (reader.book_id.clone(), self.sheet());
-        self.engine.set_reader_style(sheet.style.clone());
-        let rects = self.engine.passage_rects(&id, chapter, page, sheet.viewport, start, end);
-        let rects = rects.unwrap_or_default();
-        if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
-            let shown = ((top - 4.0 - sheet.top) / sheet.leading).floor().max(1.0);
-            let first = (first.y / sheet.leading).floor();
-            let after = ((last.y + last.height) / sheet.leading).round();
-            self.phone.raised = (after - shown).min(first).max(0.0) * sheet.leading;
-        }
+        let (top, passage) = self.covered()?;
+        let at = self.reader.as_ref()?.at;
+        let base_sheet = self.sheet();
+        self.phone.raised = self.raise_for_passage(at, passage, self.page_top(), top, &base_sheet);
         Some(top)
     }
 

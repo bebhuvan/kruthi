@@ -7,12 +7,12 @@
 mod meaning;
 mod phone;
 
-use kruthi_core::{CoreLocator, KruthiError};
+use kruthi_core::{CoreLocator, DisplayItemDto, KruthiError};
 
 #[cfg(test)]
 pub(crate) use self::meaning::Answer;
 use self::meaning::Lookup;
-use super::{Leaf, Sheet, BODY};
+use super::{Leaf, Panel, Sheet, BODY, TOP};
 use crate::app::{Action, App, Field, FieldId, Request, Screen, EDGE};
 use crate::canvas::{is_kannada, Ink, Rect, Type};
 use crate::settings::{Colour, Paper};
@@ -268,8 +268,11 @@ impl App {
     }
 
     fn take_hold(&mut self, x: f32, y: f32) -> Option<(u32, u32)> {
+        let base_top = if self.is_phone() { self.page_top() } else { TOP + self.phone.insets.top };
         let sheet = self.sheet();
-        if y < sheet.top - BESIDE || y > sheet.top + sheet.viewport.height + BESIDE {
+        if y < (base_top - 4.0).max(sheet.top - BESIDE)
+            || y > sheet.top + sheet.viewport.height + BESIDE
+        {
             return None;
         }
         let is_beside = |left: f32| x < left - BESIDE || x > left + sheet.width + BESIDE;
@@ -338,6 +341,10 @@ impl App {
     /// The mark under a point.
     pub(super) fn mark_at(&mut self, x: f32, y: f32) -> Option<String> {
         if self.settings.hides_notes || self.reader.as_ref()?.marks.all.is_empty() {
+            return None;
+        }
+        let base_top = if self.is_phone() { self.page_top() } else { TOP + self.phone.insets.top };
+        if y < base_top - 4.0 {
             return None;
         }
         let sheet = self.sheet();
@@ -543,6 +550,131 @@ impl App {
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────────
+
+    /// How far to move a page up so `passage` stays clear of a bottom sheet at `covered_top`,
+    /// snapped to a whole line at `base_top`.
+    pub(super) fn raise_for_passage(
+        &mut self,
+        leaf: Leaf,
+        (on, start, end): (u32, u32, u32),
+        base_top: f32,
+        covered_top: f32,
+        base_sheet: &Sheet,
+    ) -> f32 {
+        let Leaf::Page { chapter, page } = leaf else { return 0.0 };
+        if chapter != on {
+            return 0.0;
+        }
+        let Some(id) = self.reader.as_ref().map(|r| r.book_id.clone()) else { return 0.0 };
+        self.engine.set_reader_style(base_sheet.style.clone());
+        let rects = self
+            .engine
+            .passage_rects(&id, chapter, page, base_sheet.viewport, start, end)
+            .unwrap_or_default();
+        let (Some(first), Some(last)) = (rects.first(), rects.last()) else { return 0.0 };
+        let items = self
+            .engine
+            .get_page(&id, chapter, page, base_sheet.viewport)
+            .map(|c| c.items)
+            .unwrap_or_default();
+        let mut last_end = last.y + last.height;
+        let mut runs: Vec<(f32, f32)> = Vec::new();
+        for item in &items {
+            if let DisplayItemDto::TextRun { y, height, baseline, font_size_px, .. } = item {
+                let run_end = (y + height).max(baseline + font_size_px * 0.65);
+                if *y < last.y + last.height && *y + *height > last.y {
+                    last_end = last_end.max(run_end);
+                }
+                runs.push((*y, y + height));
+            }
+        }
+        let needed = base_top + last_end - (covered_top - 12.0);
+        if needed <= 0.0 {
+            return 0.0;
+        }
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut lines: Vec<(f32, f32)> = Vec::new();
+        for (top, bottom) in runs {
+            if let Some(prev) = lines.last_mut().filter(|p| top < p.1 - 2.0) {
+                prev.0 = prev.0.min(top);
+                prev.1 = prev.1.max(bottom);
+            } else {
+                lines.push((top, bottom));
+            }
+        }
+        let first_line_top = lines
+            .iter()
+            .rev()
+            .find(|&&(top, _)| top <= first.y + 2.0)
+            .map_or(first.y, |&(top, _)| top)
+            .max(0.0);
+        if needed >= first_line_top {
+            return first_line_top;
+        }
+        lines
+            .iter()
+            .map(|&(top, _)| top)
+            .find(|&top| top >= needed && top <= first_line_top)
+            .unwrap_or(first_line_top)
+    }
+
+    /// Raise a narrow desktop page when the bottom mark bar would cover the chosen passage.
+    pub(super) fn raise_desktop_page(&mut self) -> Option<f32> {
+        self.phone.raised = 0.0;
+        if self.is_phone() {
+            return None;
+        }
+        let base_sheet = self.sheet();
+        if Self::margin(&base_sheet, 0).is_some() {
+            return None;
+        }
+        let reader = self.reader.as_ref()?;
+        if matches!(reader.panel, Some(Panel::Contents | Panel::Find)) || reader.marks.is_choosing() {
+            return None;
+        }
+        let at = reader.at;
+        let below = self.phone.insets.keyboard.max(self.phone.insets.bottom);
+        let (covered_top, passage) = if let Some(mark) =
+            reader.marks.writing.as_ref().and_then(|id| reader.marks.get(id)).cloned()
+        {
+            let field = self.composed_field(FieldId::Note);
+            let leading = note_leading(&field.text);
+            let width = (base_sheet.x[usize::from(base_sheet.is_double)] + base_sheet.width
+                - base_sheet.x[0])
+                .max(base_sheet.width);
+            let lines = self.cv.setter.wrap_typed(&field.text, NOTE, width);
+            let height = lines.len().clamp(2, 6) as f32 * leading + 40.0;
+            let top = (self.cv.height - below - height).max(self.phone.insets.top);
+            (top, (mark.chapter, mark.start, mark.end))
+        } else {
+            let passage = reader.marks.passage.clone()?;
+            let note = passage
+                .mark
+                .as_ref()
+                .and_then(|id| reader.marks.get(id))
+                .map(|m| m.note.clone())
+                .unwrap_or_default();
+            let right = base_sheet.x[usize::from(base_sheet.is_double)] + base_sheet.width;
+            let bar_w = (right - base_sheet.x[0]).max(200.0);
+            let count = if note.trim().is_empty() {
+                0
+            } else {
+                self.cv.setter.wrap_typed(&note, NOTE, bar_w).len().min(6)
+            };
+            let height = count as f32 * note_leading(&note) + 72.0;
+            let top = (self.cv.height - below - height).max(self.phone.insets.top);
+            (top, (passage.chapter, passage.start, passage.end))
+        };
+        let base_top = TOP + self.phone.insets.top;
+        let mut raised = self.raise_for_passage(at, passage, base_top, covered_top, &base_sheet);
+        if raised == 0.0 && base_sheet.is_double {
+            if let Some(right) = self.after(at, &base_sheet) {
+                raised = self.raise_for_passage(right, passage, base_top, covered_top, &base_sheet);
+            }
+        }
+        self.phone.raised = raised;
+        (raised > 0.0).then_some(covered_top)
+    }
 
     fn margin(sheet: &Sheet, side: usize) -> Option<Margin> {
         let room = sheet.x[0] - BESIDE - 24.0;

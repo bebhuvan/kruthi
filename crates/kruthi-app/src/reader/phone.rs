@@ -223,8 +223,8 @@ impl App {
             return self.go(Screen::Shelves);
         }
         self.move_page();
-        let covered = self.raise_page();
-        let sheet = self.sheet();
+        let mut covered = self.raise_page();
+        let mut sheet = self.sheet();
         self.engine.set_reader_style(sheet.style.clone());
         let Some(reader) = &mut self.reader else { return };
         if reader.key != sheet.key {
@@ -235,6 +235,8 @@ impl App {
                 let place = reader.place;
                 self.show_place(place, &sheet);
             }
+            covered = self.raise_page();
+            sheet = self.sheet();
         }
         let Some(reader) = &self.reader else { return };
         let (at, panel) = (reader.at, reader.panel);
@@ -300,7 +302,7 @@ impl App {
 
     /// Where the last line that ends above a height ends. Lines are not evenly spaced, as there
     /// is room between paragraphs.
-    fn last_whole_line(&mut self, leaf: Leaf, sheet: &Sheet, above: f32) -> f32 {
+    pub(super) fn last_whole_line(&mut self, leaf: Leaf, sheet: &Sheet, above: f32) -> f32 {
         let (Leaf::Page { chapter, page }, Some(reader)) = (leaf, &self.reader) else {
             return above;
         };
